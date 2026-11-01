@@ -1,7 +1,9 @@
 // 填写执行器（content script 侧）：
 // 定位 → 跳过判定（用户取消 / 已有值保护）→ 按 control.type 分派驱动 → blur → readBack → 规范化比较。
-// P4.1：panel_select/region_cascade/date_panel 分派 src/drivers/panel（失败原因透传 data-role 上下文），
-//       其余仍走 native；region_cascade 回读比较带地区段等价。
+// P4.2：panel_select/region_cascade/date_panel 分派 src/drivers/panel 的真站校准驱动
+//       （openElSelect / fillSCascader / fillZhaopinDate，docs/adapter-zhaopin-dom-notes.md），
+//       失败原因透传驱动 Error 上下文（selector/弹层状态）；其余仍走 native；
+//       region_cascade 回读比较带地区段等价。
 // 执行态语义（协议 §3）：filled=已写入且回读一致（verified 来自真实回读）；
 // skipped=策略性跳过；failed=尝试但失败；stale=执行时字段已从 DOM 消失。
 // P2.3：opts.adhocValues 为 missing 现场补录「仅本次」的值，命中字段直接填充并同样回读，
@@ -9,7 +11,7 @@
 // 红线：不静默重试超过 1 次（P2.2 单次尝试）；绝不点击 submit/投递类按钮。
 
 import { blurControl, fillNative, optionEquivalents, readBackNative } from '../drivers/native';
-import { fillDateInput, fillRegionCascade, openPanelSelect, regionEquivalent } from '../drivers/panel';
+import { fillSCascader, fillZhaopinDate, openElSelect, regionEquivalent } from '../drivers/panel';
 import type { FillValue, ReportItem, ResolveResultItem } from '../messaging';
 import type { ControlInfo, FieldLocator, ParsedField } from '../parser/types';
 
@@ -47,17 +49,18 @@ export function verifyReadBack(control: ControlInfo, expected: string, actual: s
   return optionEquivalents(control, expected).some((e) => normText(e) === normText(actual));
 }
 
-/** P4.1 控件类型 → 驱动分派：panel_select/region_cascade/date_panel 走 panel 驱动（失败 throw
- *  带 data-role 上下文的 Error），其余走 native。识别依据：generic 解析器 detectCustomControlType
- *  （data-role 属性优先，回退 input[readonly]/aria-readonly 启发）已写入 control.type。 */
+/** P4.2 控件类型 → 驱动分派：panel_select/region_cascade/date_panel 走 panel 驱动的真站校准实现
+ *  （失败 throw 带 selector/弹层上下文的 Error），其余走 native。识别依据：generic 解析器
+ *  detectCustomControlType（Element Plus 结构特征优先，回退 data-role 属性与 readonly 启发）
+ *  已写入 control.type。 */
 async function fillByControlType(control: ControlInfo, locator: FieldLocator, value: string): Promise<boolean> {
   switch (control.type) {
     case 'panel_select':
-      return openPanelSelect(locator, value);
+      return openElSelect(locator, value);
     case 'region_cascade':
-      return fillRegionCascade(locator, value);
+      return fillSCascader(locator, value);
     case 'date_panel':
-      return fillDateInput(locator, value);
+      return fillZhaopinDate(locator, value);
     default:
       return fillNative(control, locator, value);
   }

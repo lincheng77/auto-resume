@@ -36,7 +36,7 @@ const REQUIRED_CLASS_RE = /(?:^|\s)(?:is-)?required(?:\s|$)/;
 const DOC_POSITION_FOLLOWING = 4;
 const DOC_POSITION_PRECEDING = 2;
 
-/** P4.1 自定义控件 data-role 约定 → 控件类型（docs/adapter-zhaopin-campus.md §4 + P4.1 任务书） */
+/** P4.1 自定义控件 data-role 约定 → 控件类型（P4.2 起 Element Plus 结构特征优先于本表，见 detectCustomControlType） */
 const PANEL_DATA_ROLE_MAP: Record<string, ControlType> = {
   'panel-select': 'panel_select',
   cascader: 'region_cascade',
@@ -141,15 +141,34 @@ function countEligibleControls(container: Element): number {
 // 逻辑字段单元：radio/checkbox 同名成员归并为一组，其余单控件一个单元
 // ---------------------------------------------------------------------------
 
+/** closest 选择器命中（选择器非法时视为未命中） */
+function closestMatches(el: Element, selector: string): boolean {
+  try {
+    return el.closest(selector) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * P4.1 自定义控件类型识别（docs/adapter-zhaopin-campus.md §4：编辑态全是自定义控件）。
+ * 自定义控件类型识别。
  * 识别序（fill/executor 的映射以此为准，control.type 分派 panel 驱动）：
- * 1. data-role 属性（确定性）：panel-select→panel_select、cascader→region_cascade、date-panel→date_panel；
- * 2. 回退启发：input[readonly] 或 aria-readonly="true" —— 日期类输入→date_panel，
- *    文本类输入→panel_select（智联下拉/级联外观一致，级联无法凭外观识别，必须显式 data-role="cascader"）。
- * 级联外的其他 data-role 值不属于本约定，返回 null 走原生识别。
+ * 1. P4.2 Element Plus 结构特征（真站校准，docs/adapter-zhaopin-dom-notes.md §1/§2；优先级高于 data-role）：
+ *    input 上溯 .el-select → panel_select；上溯 .el-date-editor → date_panel；
+ *    上溯 .s-cascader（或行 .el-form-item 内含 .s-cascader）→ region_cascade；
+ * 2. data-role 属性（P4.1 夹具约定）：panel-select→panel_select、cascader→region_cascade、date-panel→date_panel；
+ * 3. 回退启发：input[readonly] 或 aria-readonly="true" —— 日期类输入→date_panel，
+ *    文本类输入→panel_select（智联下拉/级联外观一致，级联无法凭外观识别，必须显式特征）。
+ * 以上均未命中的其他 data-role 值不属于本约定，返回 null 走原生识别。
  */
 export function detectCustomControlType(input: HTMLInputElement): ControlType | null {
+  // 1) Element Plus 结构特征（真站校准，优先级高于 data-role）
+  if (closestMatches(input, '.el-select')) return 'panel_select';
+  if (closestMatches(input, '.el-date-editor')) return 'date_panel';
+  if (closestMatches(input, '.s-cascader')) return 'region_cascade';
+  const row = input.closest('.el-form-item');
+  if (row && row.querySelector('.s-cascader')) return 'region_cascade'; // 行含 s-cascader（触发器未被包裹的站点变体）
+  // 2) data-role 约定（P4.1 夹具兼容）
   const role = (input.getAttribute('data-role') ?? '').trim().toLowerCase();
   if (role) {
     return PANEL_DATA_ROLE_MAP[role] ?? null;

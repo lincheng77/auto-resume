@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>网申表填写（智联校园风格夹具）</title>
+<title>网申表填写（智联 Element Plus + s-cascader 风格夹具）</title>
 <script>
   // 智联表单页 URL 模拟：适配器 detect 要求 pathname 以 /scrd/resume 开头（docs/adapter-zhaopin-campus.md §1）。
   // 夹具从 /fixtures/forms/zhaopin-like/ 服务，这里用 replaceState 把地址换成智联网申路径；
@@ -41,18 +41,52 @@
   .card-rows .card-row [data-role="card-label"] { width: 140px; color: #86909c; flex: none; }
   .card-rows .card-row [data-role="card-value"] { flex: 1; }
   .note { color: #86909c; }
-  .form-row { display: flex; align-items: center; margin-bottom: 14px; }
-  .form-row > label { width: 140px; flex: none; color: #4e5969; }
-  .form-row .req { color: #f53f3f; font-style: normal; margin-left: 2px; }
-  .form-row input { flex: 1; padding: 6px 10px; border: 1px solid #d0d3d9; border-radius: 4px; font-size: 14px; }
-  .form-row input[readonly] { background: #f7f8fa; cursor: pointer; }
-  .form-actions { margin-top: 20px; padding-top: 14px; border-top: 1px solid #f0f1f3; display: flex; gap: 12px; }
-  #popup-root .popup { position: fixed; z-index: 1000; background: #fff; border: 1px solid #d0d3d9; border-radius: 4px;
-    box-shadow: 0 6px 16px rgba(0, 0, 0, .12); min-width: 180px; max-height: 280px; overflow: auto; padding: 4px 0; }
-  #popup-root ul { list-style: none; margin: 0; padding: 0; }
-  #popup-root [data-role="option"] { padding: 7px 16px; cursor: pointer; white-space: nowrap; }
-  #popup-root [data-role="option"]:hover { background: #f2f3f5; }
-  #popup-root .popup-title { padding: 4px 16px; font-size: 12px; color: #86909c; }
+  /* ---- Element Plus 风格编辑表单（P4.2 真实类名结构，数据仍合成） ---- */
+  .el-form-item { display: flex; align-items: center; margin-bottom: 16px; }
+  .el-form-item__label { width: 140px; flex: none; color: #4e5969; text-align: right; padding-right: 10px; }
+  .el-form-item__content { flex: 1; min-width: 0; }
+  .el-form-item__content .req { color: #f53f3f; font-style: normal; margin-left: 2px; }
+  .el-input { display: block; }
+  .el-input__inner { width: 100%; padding: 6px 10px; border: 1px solid #d0d3d9; border-radius: 4px; font-size: 14px; background: #fff; }
+  .el-input__inner[readonly] { background: #f7f8fa; cursor: pointer; }
+  .el-button { padding: 6px 20px; border: 1px solid #d0d3d9; background: #fff; border-radius: 4px; cursor: pointer; font-size: 14px; }
+  .el-button--primary { background: #165dff; border-color: #165dff; color: #fff; }
+  .form-actions { margin-top: 20px; padding-top: 14px; border-top: 1px solid #f0f1f3; }
+  /* ---- body 级弹层（position:fixed，Element Plus el-popper / 自研 s-cascader，笔记 §2） ---- */
+  #popup-root .el-select-dropdown { position: fixed; z-index: 2000; background: #fff; border: 1px solid #e4e7ed;
+    border-radius: 4px; box-shadow: 0 6px 16px rgba(0, 0, 0, .12); min-width: 180px; max-height: 274px; overflow: auto; padding: 6px 0; }
+  #popup-root .el-select-dropdown__list { list-style: none; margin: 0; padding: 0; }
+  #popup-root .el-select-dropdown__item { padding: 6px 16px; cursor: pointer; white-space: nowrap; font-size: 14px; }
+  #popup-root .el-select-dropdown__item:hover { background: #f5f7fa; }
+  #popup-root .el-select-dropdown__item.selected { color: #165dff; font-weight: 600; }
+  #popup-root .s-cascader__panel { position: fixed; z-index: 2000; background: #fff; border: 1px solid #e4e7ed;
+    border-radius: 4px; box-shadow: 0 6px 16px rgba(0, 0, 0, .12); display: flex; }
+  #popup-root .s-cascader__first-level, #popup-root .s-cascader__second-level, #popup-root .s-cascader__third-level {
+    min-width: 170px; max-height: 280px; overflow: auto; border-right: 1px solid #f0f1f3; }
+  #popup-root .s-cascader__first-level:last-child, #popup-root .s-cascader__second-level:last-child,
+  #popup-root .s-cascader__third-level:last-child { border-right: none; }
+  #popup-root .s-cascader__option { display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 14px; cursor: pointer; white-space: nowrap; }
+  #popup-root .s-cascader__option:hover { background: #f5f7fa; }
+  #popup-root .s-cascader__option--selected { color: #165dff; font-weight: 600; }
+  #popup-root .s-cascader__option-icon { color: #c0c4cc; font-style: normal; margin-left: 12px; }
+  #popup-root .s-cascader__select-options { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
+  #popup-root .s-cascader__select-button-wrapper { padding: 4px 12px; border: 1px solid #d0d3d9; border-radius: 4px;
+    cursor: pointer; font-size: 13px; background: #fff; }
+  #popup-root .s-cascader__select-button-wrapper:hover { border-color: #165dff; color: #165dff; }
+  #popup-root .el-picker-panel { position: fixed; z-index: 2000; background: #fff; border: 1px solid #e4e7ed;
+    border-radius: 4px; box-shadow: 0 6px 16px rgba(0, 0, 0, .12); padding: 10px 14px; width: 322px; }
+  #popup-root .el-date-picker__header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  #popup-root .el-picker-panel__icon-btn { border: none; background: none; cursor: pointer; font-size: 14px; color: #606266; padding: 4px 6px; }
+  #popup-root .el-date-picker__header-label { font-size: 14px; color: #1d2129; font-weight: 600; margin: 0 4px; }
+  #popup-root .el-date-table { border-collapse: collapse; width: 100%; }
+  #popup-root .el-date-table td { text-align: center; padding: 1px; }
+  #popup-root .el-date-table td.available .el-date-table-cell { cursor: pointer; }
+  #popup-root .el-date-table td.available .el-date-table-cell:hover .el-date-table-cell__text { background: #e8f3ff; color: #165dff; }
+  #popup-root .el-date-table td.prev-month .el-date-table-cell__text,
+  #popup-root .el-date-table td.next-month .el-date-table-cell__text { color: #c0c4cc; }
+  #popup-root .el-date-table-cell { padding: 2px 0; }
+  #popup-root .el-date-table-cell__text { display: inline-block; width: 24px; height: 24px; line-height: 24px; border-radius: 50%; font-size: 12px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -82,53 +116,87 @@
         <div class="card-head">
           <h2 id="edit-title" data-role="edit-title">编辑 · 个人信息</h2>
         </div>
-        <form id="edit-form" autocomplete="off" onsubmit="return false;">
+        <!-- 编辑态表单容器：.el-form（笔记 §1）；行 = .el-form-item + .el-form-item__label（placeholder 不可靠） -->
+        <form id="edit-form" class="el-form" autocomplete="off" onsubmit="return false;">
           <!-- 普通 input ×4：姓名 / 证件号码 / 手机号码 / 电子邮箱 -->
-          <div class="form-row">
-            <label for="field-name">姓名<i class="req">*</i></label>
-            <input id="field-name" name="fullname" type="text" value="张三" required data-label="姓名" />
+          <div class="el-form-item">
+            <label class="el-form-item__label" for="field-name">姓名<i class="req">*</i></label>
+            <div class="el-form-item__content">
+              <div class="el-input"><input id="field-name" name="fullname" class="el-input__inner" type="text" required /></div>
+            </div>
           </div>
-          <div class="form-row">
-            <label for="field-gender">性别</label>
-            <!-- panel-select ×1：readonly input，点击弹 data-role="popup" 选项列表，点选项回填并关面板 -->
-            <input id="field-gender" name="gender" type="text" readonly data-role="panel-select" data-label="性别" placeholder="请选择性别" />
+          <!-- el-select ×1：性别（真站陷阱笔记 §2.1：已选值 select 的 placeholder=当前值「男」） -->
+          <div class="el-form-item">
+            <label class="el-form-item__label" for="field-gender">性别</label>
+            <div class="el-form-item__content">
+              <div class="el-select apply-form-select__node">
+                <div class="el-input"><input id="field-gender" name="gender" class="el-input__inner" type="text" readonly placeholder="男" /></div>
+              </div>
+            </div>
           </div>
-          <div class="form-row">
-            <label for="field-ethnicity">民族</label>
-            <!-- panel-select ×2 -->
-            <input id="field-ethnicity" name="ethnicity" type="text" readonly data-role="panel-select" data-label="民族" placeholder="请选择民族" />
+          <!-- el-select ×2：民族 -->
+          <div class="el-form-item">
+            <label class="el-form-item__label" for="field-ethnicity">民族</label>
+            <div class="el-form-item__content">
+              <div class="el-select apply-form-select__node">
+                <div class="el-input"><input id="field-ethnicity" name="ethnicity" class="el-input__inner" type="text" readonly placeholder="请选择民族" /></div>
+              </div>
+            </div>
           </div>
-          <div class="form-row">
-            <label for="field-political">政治面貌</label>
-            <!-- panel-select ×3 -->
-            <input id="field-political" name="political_status" type="text" readonly data-role="panel-select" data-label="政治面貌" placeholder="请选择政治面貌" />
+          <!-- el-select ×3：政治面貌 -->
+          <div class="el-form-item">
+            <label class="el-form-item__label" for="field-political">政治面貌</label>
+            <div class="el-form-item__content">
+              <div class="el-select apply-form-select__node">
+                <div class="el-input"><input id="field-political" name="political_status" class="el-input__inner" type="text" readonly placeholder="请选择政治面貌" /></div>
+              </div>
+            </div>
           </div>
-          <div class="form-row">
-            <label for="field-birthdate">出生日期</label>
-            <!-- date_panel ×1：readonly input，程序化直填被受控回滚，只能点面板按钮写入 -->
-            <input id="field-birthdate" name="birth_date" type="text" readonly data-role="date-panel" data-label="出生日期" placeholder="请选择您的出生日期" />
+          <!-- s-cascader ×1：籍贯（真站陷阱笔记 §2.3：placeholder=通用文案「请按照要求填写」）；
+               弹层三级 .s-cascader__first/second/third-level，第三级为按钮列表 -->
+          <div class="el-form-item">
+            <label class="el-form-item__label" for="field-native-place">籍贯<i class="req">*</i></label>
+            <div class="el-form-item__content">
+              <div class="s-cascader">
+                <div class="el-input apply-form-input__node">
+                  <input id="field-native-place" name="native_place" class="el-input__inner" type="text" readonly aria-required="true" placeholder="请按照要求填写" />
+                </div>
+              </div>
+            </div>
           </div>
-          <div class="form-row">
-            <label for="field-city">现居住城市<i class="req">*</i></label>
-            <!-- region_cascade ×1：三级级联（省→市→区），选区后回填简称组合「省-市-区」 -->
-            <input id="field-city" name="current_city" type="text" readonly data-role="cascader" data-label="现居住城市" aria-required="true" placeholder="请选择现居住城市" />
+          <!-- el-date-editor ×1：出生日期（可输入；程序化直填被受控回滚，面板含年月头+翻页箭头+日格） -->
+          <div class="el-form-item">
+            <label class="el-form-item__label" for="field-birthdate">出生日期</label>
+            <div class="el-form-item__content">
+              <div class="el-date-editor el-input">
+                <input id="field-birthdate" name="birth_date" class="el-input__inner" type="text" placeholder="请选择您的出生日期" />
+              </div>
+            </div>
           </div>
-          <div class="form-row">
-            <label for="field-idcard">证件号码</label>
-            <input id="field-idcard" name="id_card" type="text" data-label="证件号码" placeholder="（仅编辑态存在，只读卡片无此行）" />
+          <div class="el-form-item">
+            <label class="el-form-item__label" for="field-idcard">证件号码</label>
+            <div class="el-form-item__content">
+              <div class="el-input"><input id="field-idcard" name="id_card" class="el-input__inner" type="text" /></div>
+            </div>
           </div>
-          <div class="form-row">
-            <label for="field-phone">手机号码</label>
-            <input id="field-phone" name="phone" type="tel" value="13800000000" data-label="手机号码" />
+          <div class="el-form-item">
+            <label class="el-form-item__label" for="field-phone">手机号码</label>
+            <div class="el-form-item__content">
+              <div class="el-input"><input id="field-phone" name="phone" class="el-input__inner" type="tel" /></div>
+            </div>
           </div>
-          <div class="form-row">
-            <label for="field-email">电子邮箱</label>
-            <input id="field-email" name="email" type="email" data-label="电子邮箱" />
+          <div class="el-form-item">
+            <label class="el-form-item__label" for="field-email">电子邮箱</label>
+            <div class="el-form-item__content">
+              <div class="el-input"><input id="field-email" name="email" class="el-input__inner" type="email" /></div>
+            </div>
           </div>
-          <div class="form-actions">
-            <!-- 红线：插件/驱动绝不点击以下按钮；保存由用户手动确认（adapter-zhaopin-campus.md §6.4） -->
-            <button type="button" id="save-btn" data-role="save" class="btn primary">保 存</button>
-            <button type="button" id="cancel-btn" data-role="cancel" class="btn">取 消</button>
+          <div class="el-form-item form-actions">
+            <div class="el-form-item__content">
+              <!-- 红线：插件/驱动绝不点击以下按钮；保存由用户手动确认（adapter-zhaopin-campus.md §6.4） -->
+              <button type="button" id="save-btn" data-role="save" class="el-button el-button--primary">保 存</button>
+              <button type="button" id="cancel-btn" data-role="cancel" class="el-button">取 消</button>
+            </div>
           </div>
         </form>
       </section>
@@ -141,7 +209,7 @@
     </aside>
   </div>
 
-  <!-- 弹层挂载点（body 级浮层，面板约定 data-role="popup"） -->
+  <!-- 弹层挂载点（body 级浮层，position:fixed：el-select-dropdown / s-cascader 面板 / el-picker-panel） -->
   <div id="popup-root"></div>
 
 <script>
@@ -180,14 +248,14 @@
     ['现居住城市', '河南-郑州-高新区']
   ];
 
-  // panel-select 选项（id → 选项文本列表）
-  var PANEL_OPTIONS = {
+  // el-select 选项（id → 选项文本列表）
+  var SELECT_OPTIONS = {
     'field-gender': ['男', '女'],
     'field-ethnicity': ['汉族', '回族', '满族', '壮族'],
     'field-political': ['中共党员', '共青团员', '群众']
   };
 
-  // 三级级联数据（short = 站点回填简称，模拟智联「河南-郑州-高新区」值格式）
+  // 三级级联数据（short = 站点回填简称，模拟智联「河南-郑州-高新区」值格式，笔记 §2.3）
   var REGION = [
     { name: '河南省', short: '河南', children: [
       { name: '郑州市', short: '郑州', children: [
@@ -217,6 +285,10 @@
     ] }
   ];
 
+  // 只读卡片值 → 编辑表单 input id（普通 input 的回填映射；仅 姓名/手机号码 预填，
+  // 用于已有值保护展示；自定义控件保持空，见 enterEditForm 注释）
+  var CARD_TO_FIELD = { '姓名': 'field-name', '手机号码': 'field-phone' };
+
   // --------------------------------------------------------------------------
   // 状态与渲染
   // --------------------------------------------------------------------------
@@ -225,10 +297,13 @@
     section: '个人信息',
     editing: false,
     card: CARD_ROWS.map(function (r) { return r.slice(); }),
-    cascade: { stage: 0, prov: null, city: null }
+    cascade: { prov: null, city: null },
+    picker: { year: 2000, month: 1 } // 日期面板初始展示年月（合成，非「当前月」）
   };
 
   function $(id) { return document.getElementById(id); }
+
+  function pad2(n) { return String(n).length < 2 ? '0' + String(n) : String(n); }
 
   function cardValue(label) {
     for (var i = 0; i < state.card.length; i += 1) {
@@ -276,17 +351,17 @@
     var section = SECTIONS.filter(function (s) { return s.name === state.section; })[0] || SECTIONS[0];
     $('card-title').textContent = section.name;
     var rows = $('card-rows');
-    rows.innerHTML = '';
     var note = $('card-note');
     if (!section.implemented) {
       rows.innerHTML = '';
       note.hidden = false;
-      note.textContent = '「' + section.name + '」分区的编辑表单未包含在本夹具（P4.2 实现）。';
+      note.textContent = '「' + section.name + '」分区的编辑表单未包含在本夹具（仅「个人信息」分区实现）。';
       $('edit-btn').hidden = true;
       return;
     }
     note.hidden = true;
     $('edit-btn').hidden = false;
+    rows.innerHTML = '';
     state.card.forEach(function (pair) {
       var row = document.createElement('div');
       row.className = 'card-row';
@@ -310,38 +385,48 @@
   }
 
   function exitEdit() {
-    closePopup();
+    closeAllPopups();
     showReadonly();
   }
 
   // 进入编辑态：普通 input 按当前卡片回填（值为 -- 的留空）；
-  // 自定义控件（panel-select/cascader/date）保持空——夹具目的是让驱动演练面板交互，
+  // 自定义控件（el-select/s-cascader/el-date-editor）保持空——夹具目的是让驱动演练面板交互，
   // 若预填则驱动「值未变化」断言必然超时（真实站点预填字段走已有值保护跳过）。
   function enterEditForm() {
     var section = SECTIONS.filter(function (s) { return s.name === state.section; })[0];
     if (!section || !section.implemented) return;
-    var inputs = $('edit-form').querySelectorAll('input[data-label]');
-    Array.prototype.forEach.call(inputs, function (input) {
-      if (input.getAttribute('data-role')) return; // 自定义控件不回填
-      var v = cardValue(input.getAttribute('data-label'));
+    Object.keys(CARD_TO_FIELD).forEach(function (label) {
+      var input = $(CARD_TO_FIELD[label]);
+      var v = cardValue(label);
       input.value = v && v !== '--' ? v : '';
     });
+    // 自定义控件清空 + 面板状态复位（可重复进入编辑态演练驱动）
+    ['field-gender', 'field-ethnicity', 'field-political', 'field-native-place', 'field-birthdate'].forEach(function (id) {
+      $(id).value = '';
+    });
+    state.cascade = { prov: null, city: null };
+    state.picker = { year: 2000, month: 1 };
     $('edit-title').textContent = '编辑 · ' + state.section;
     $('readonly-panel').hidden = true;
     $('edit-panel').hidden = false;
     state.editing = true;
-    resetCascade();
   }
 
   $('edit-btn').addEventListener('click', enterEditForm);
   $('cancel-btn').addEventListener('click', function () { exitEdit(); });
   $('save-btn').addEventListener('click', function () {
     // 保存 = 把编辑表单值写回只读卡片并退出编辑态（仅用户手动点击；插件绝不触发）
-    var inputs = $('edit-form').querySelectorAll('input[data-label]');
+    var inputs = $('edit-form').querySelectorAll('input[id^="field-"]');
     Array.prototype.forEach.call(inputs, function (input) {
-      var label = input.getAttribute('data-label');
       var v = input.value.trim();
       if (!v) return; // 空值不覆盖卡片（-- 保持缺失信号）
+      var label = null;
+      Object.keys(CARD_TO_FIELD).forEach(function (key) { if (CARD_TO_FIELD[key] === input.id) label = key; });
+      var byIdLabel = { 'field-gender': '性别', 'field-ethnicity': '民族', 'field-political': '政治面貌',
+        'field-native-place': '籍贯', 'field-birthdate': '出生日期', 'field-email': '电子邮箱',
+        'field-idcard': '证件号码' }[input.id];
+      label = label || byIdLabel;
+      if (!label) return;
       for (var i = 0; i < state.card.length; i += 1) {
         if (state.card[i][0] === label) { state.card[i][1] = v; break; }
       }
@@ -351,152 +436,252 @@
   });
 
   // --------------------------------------------------------------------------
-  // 弹层（data-role="popup"，body 级；面板关闭 = 移除节点）
+  // 弹层基础设施（body 级 #popup-root，position:fixed）：
+  // 关闭行为对齐 Element Plus —— document keydown Escape 关全部、点击弹层与触发器以外区域关全部
   // --------------------------------------------------------------------------
 
-  function popupEl(title) {
-    var popup = document.createElement('div');
-    popup.className = 'popup';
-    popup.setAttribute('data-role', 'popup');
-    if (title) {
-      var t = document.createElement('div');
-      t.className = 'popup-title';
-      t.textContent = title;
-      popup.appendChild(t);
-    }
-    return popup;
-  }
-
-  function appendOptionList(popup, options, onPick) {
-    // 注意：onPick 自行决定是否关面板（级联选省/市后面板刷新出下级，不能统一 close）
-    var ul = document.createElement('ul');
-    options.forEach(function (opt) {
-      var li = document.createElement('li');
-      li.setAttribute('data-role', 'option');
-      li.setAttribute('data-value', opt.text);
-      if (opt.short && opt.short !== opt.text) li.setAttribute('data-short', opt.short);
-      li.textContent = opt.text;
-      li.addEventListener('click', function () {
-        onPick(opt);
-      });
-      ul.appendChild(li);
-    });
-    popup.appendChild(ul);
-  }
-
-  function openPopup(popup, anchor) {
-    closePopup();
-    if (anchor && anchor.getBoundingClientRect) {
-      var rect = anchor.getBoundingClientRect();
-      popup.style.left = Math.max(8, rect.left) + 'px';
-      popup.style.top = rect.bottom + 4 + 'px';
-    }
-    $('popup-root').appendChild(popup);
-  }
-
-  function closePopup() {
+  function closeAllPopups() {
     $('popup-root').innerHTML = '';
   }
 
   function popupOpen() {
-    return $('popup-root').querySelector('[data-role="popup"]') !== null;
+    return $('popup-root').children.length > 0;
   }
 
+  function positionFixed(el, anchor) {
+    if (anchor && anchor.getBoundingClientRect) {
+      var rect = anchor.getBoundingClientRect();
+      el.style.left = Math.max(8, rect.left) + 'px';
+      el.style.top = rect.bottom + 4 + 'px';
+    }
+  }
+
+  document.addEventListener('mousedown', function (e) {
+    if (!popupOpen()) return;
+    var t = e.target;
+    if (t && t.closest && (t.closest('#popup-root') || t.closest('.el-select, .el-date-editor, .s-cascader'))) return;
+    closeAllPopups();
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && popupOpen()) closeAllPopups();
+  });
+
   // --------------------------------------------------------------------------
-  // panel-select：点击输入框弹选项列表，点选项回填并关面板
+  // el-select：点击行 input 弹 .el-select-dropdown.el-popper（body 级 fixed），
+  // 选项 .el-select-dropdown__item，点选项回填 value 并关面板（EP：值显示在 input.value）
   // --------------------------------------------------------------------------
 
-  Object.keys(PANEL_OPTIONS).forEach(function (id) {
+  Object.keys(SELECT_OPTIONS).forEach(function (id) {
     var input = $(id);
     input.addEventListener('click', function () {
-      var popup = popupEl(null);
-      appendOptionList(popup, PANEL_OPTIONS[id].map(function (t) { return { text: t, short: t }; }), function (opt) {
-        input.value = opt.text;
-        closePopup(); // 点选项回填并关面板
+      closeAllPopups();
+      var dd = document.createElement('div');
+      dd.className = 'el-select-dropdown el-popper';
+      dd.setAttribute('x-placement', 'bottom-start');
+      var ul = document.createElement('ul');
+      ul.className = 'el-select-dropdown__list';
+      SELECT_OPTIONS[id].forEach(function (text) {
+        var li = document.createElement('li');
+        li.className = 'el-select-dropdown__item' + (text === input.value ? ' selected' : '');
+        li.textContent = text;
+        li.addEventListener('click', function () {
+          input.value = text; // EP 行为：选中后 input.value = 选项文本；placeholder 不变
+          closeAllPopups();
+        });
+        ul.appendChild(li);
       });
-      openPopup(popup, input);
+      dd.appendChild(ul);
+      positionFixed(dd, input);
+      $('popup-root').appendChild(dd);
     });
   });
 
   // --------------------------------------------------------------------------
-  // region_cascade：点开面板选省 → 面板刷新出市 → 选市 → 出区 → 回填简称组合
+  // s-cascader（籍贯）：点行 input 弹三级面板；L1 恒在，选省出 L2，选市出 L3（按钮列表），
+  // 点 L3 按钮回填简称组合「省-市-区」并关面板（笔记 §2.3）
   // --------------------------------------------------------------------------
 
-  function resetCascade() {
-    state.cascade = { stage: 0, prov: null, city: null };
-  }
+  var cascadeInput = $('field-native-place');
 
-  function cascadeOptions(stage) {
-    if (stage === 0) return REGION.map(function (p) { return { text: p.name, short: p.short, node: p }; });
-    if (stage === 1) return (state.cascade.prov ? state.cascade.prov.children : []).map(function (c) {
-      return { text: c.name, short: c.short, node: c };
-    });
-    return (state.cascade.city ? state.cascade.city.children : []).map(function (r) {
-      return { text: r.name, short: r.short, node: r };
-    });
-  }
-
-  var cityInput = $('field-city');
-  cityInput.addEventListener('click', function () {
-    // 级联驱动会逐级重复点击输入框：每次都以「当前级」重开面板（旧面板移除 → 新面板出现）
-    resetPopupToCascade();
+  cascadeInput.addEventListener('click', function () {
+    state.cascade = { prov: null, city: null }; // 每次打开重置逐级选择
+    renderCascadePanel();
   });
 
-  function resetPopupToCascade() {
-    var stage = state.cascade.stage;
-    var titles = ['选择省份', '选择城市', '选择区县'];
-    var popup = popupEl(titles[stage]);
-    appendOptionList(popup, cascadeOptions(stage), function (opt) {
-      if (stage === 0) {
-        state.cascade.prov = opt.node;
-        state.cascade.stage = 1;
-        resetPopupToCascade(); // 面板刷新出市
-        return;
-      }
-      if (stage === 1) {
-        state.cascade.city = opt.node;
-        state.cascade.stage = 2;
-        resetPopupToCascade(); // 面板刷新出区
-        return;
-      }
-      // 区级选择 → 提交简称组合「省-市-区」并关面板
-      cityInput.value = [state.cascade.prov.short, state.cascade.city.short, opt.short].join('-');
-      resetCascade();
-      closePopup();
+  function renderCascadePanel() {
+    closeAllPopups();
+    var panel = document.createElement('div');
+    panel.className = 's-cascader__panel';
+    panel.appendChild(cascadeLevelEl('s-cascader__first-level', REGION, function (opt) {
+      state.cascade.prov = opt;
+      renderCascadePanel(); // 面板刷新出第二级
+    }));
+    if (state.cascade.prov) {
+      panel.appendChild(cascadeLevelEl('s-cascader__second-level', state.cascade.prov.children, function (opt) {
+        state.cascade.city = opt;
+        renderCascadePanel(); // 面板刷新出第三级（按钮列表）
+      }));
+    }
+    if (state.cascade.prov && state.cascade.city) {
+      panel.appendChild(cascadeThirdLevelEl(state.cascade.city.children));
+    }
+    positionFixed(panel, cascadeInput);
+    $('popup-root').appendChild(panel);
+  }
+
+  function cascadeLevelEl(levelClass, options, onPick) {
+    var lv = document.createElement('div');
+    lv.className = levelClass;
+    var wrap = document.createElement('div');
+    wrap.className = 's-scrollbar__wrap';
+    options.forEach(function (opt) {
+      var o = document.createElement('div');
+      o.className = 's-cascader__option';
+      var content = document.createElement('span');
+      content.className = 's-cascader__option-content';
+      content.textContent = opt.name;
+      o.appendChild(content);
+      var icon = document.createElement('i');
+      icon.className = 's-cascader__option-icon';
+      icon.textContent = '›';
+      o.appendChild(icon);
+      o.addEventListener('click', function () { onPick(opt); });
+      wrap.appendChild(o);
     });
-    openPopup(popup, cityInput);
+    lv.appendChild(wrap);
+    return lv;
+  }
+
+  function cascadeThirdLevelEl(districts) {
+    var lv = document.createElement('div');
+    lv.className = 's-cascader__third-level';
+    var wrap = document.createElement('div');
+    wrap.className = 's-scrollbar__wrap';
+    var box = document.createElement('div');
+    box.className = 's-cascader__select-options';
+    districts.forEach(function (opt) {
+      var btn = document.createElement('div');
+      btn.className = 's-cascader__select-button-wrapper'; // 第三级为按钮列表（无 .s-cascader__option，笔记 §2.3）
+      btn.textContent = opt.name;
+      btn.addEventListener('click', function () {
+        cascadeInput.value = [state.cascade.prov.short, state.cascade.city.short, opt.short].join('-');
+        closeAllPopups();
+      });
+      box.appendChild(btn);
+    });
+    wrap.appendChild(box);
+    lv.appendChild(wrap);
+    return lv;
   }
 
   // --------------------------------------------------------------------------
-  // date_panel：readonly input，程序化直填被受控回滚，只能点面板按钮写入
+  // el-date-editor（出生日期）：面板 = .el-picker-panel.el-date-picker.el-popper，
+  // 头部 .el-date-picker__header（两个 .el-date-picker__header-label：年/月）+ 四个
+  // .el-picker-panel__icon-btn（d-arrow=年、arrow=月）+ .el-date-table 日格（td.available）
   // --------------------------------------------------------------------------
 
   var birthInput = $('field-birthdate');
 
-  function fmtDate(d) {
-    var pad = function (n) { return String(n).padStart(2, '0'); };
-    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  birthInput.addEventListener('click', function () {
+    renderDatePicker();
+  });
+
+  function pickerBtn(className, text, onClick) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = className;
+    b.textContent = text;
+    b.addEventListener('click', onClick);
+    return b;
   }
 
-  birthInput.addEventListener('click', function () {
-    var popup = popupEl('选择日期');
-    var wrap = document.createElement('ul');
-    [
-      { text: '今天', value: fmtDate(new Date()) },
-      { text: '2026-01-01', value: '2026-01-01' }
-    ].forEach(function (btn) {
-      var li = document.createElement('li');
-      li.setAttribute('data-role', 'option');
-      li.textContent = btn.text;
-      li.addEventListener('click', function () {
-        birthInput.value = btn.value;
-        closePopup();
-      });
-      wrap.appendChild(li);
-    });
-    popup.appendChild(wrap);
-    openPopup(popup, birthInput);
-  });
+  function renderDatePicker() {
+    closeAllPopups();
+    var panel = document.createElement('div');
+    panel.className = 'el-picker-panel el-date-picker el-popper';
+    var header = document.createElement('div');
+    header.className = 'el-date-picker__header';
+    header.appendChild(pickerBtn('el-picker-panel__icon-btn d-arrow-left', '«', function () {
+      state.picker.year -= 1;
+      renderDatePicker();
+    }));
+    header.appendChild(pickerBtn('el-picker-panel__icon-btn arrow-left', '‹', function () { shiftPickerMonth(-1); }));
+    var yLabel = document.createElement('span');
+    yLabel.className = 'el-date-picker__header-label';
+    yLabel.textContent = state.picker.year + ' 年';
+    var mLabel = document.createElement('span');
+    mLabel.className = 'el-date-picker__header-label';
+    mLabel.textContent = state.picker.month + ' 月';
+    header.appendChild(yLabel);
+    header.appendChild(mLabel);
+    header.appendChild(pickerBtn('el-picker-panel__icon-btn arrow-right', '›', function () { shiftPickerMonth(1); }));
+    header.appendChild(pickerBtn('el-picker-panel__icon-btn d-arrow-right', '»', function () {
+      state.picker.year += 1;
+      renderDatePicker();
+    }));
+    panel.appendChild(header);
+    panel.appendChild(buildDateTable());
+    positionFixed(panel, birthInput);
+    $('popup-root').appendChild(panel);
+  }
+
+  function shiftPickerMonth(delta) {
+    var m = state.picker.month + delta;
+    if (m < 1) { m = 12; state.picker.year -= 1; }
+    else if (m > 12) { m = 1; state.picker.year += 1; }
+    state.picker.month = m;
+    renderDatePicker();
+  }
+
+  function buildDateTable() {
+    var table = document.createElement('table');
+    table.className = 'el-date-table';
+    var tbody = document.createElement('tbody');
+    var firstWeekday = new Date(state.picker.year, state.picker.month - 1, 1).getDay(); // 0=周日
+    var daysInMonth = new Date(state.picker.year, state.picker.month, 0).getDate();
+    var daysInPrevMonth = new Date(state.picker.year, state.picker.month - 1, 0).getDate();
+    var cells = [];
+    var i;
+    for (i = 0; i < firstWeekday; i += 1) {
+      cells.push({ day: daysInPrevMonth - firstWeekday + 1 + i, cls: 'prev-month' });
+    }
+    for (i = 1; i <= daysInMonth; i += 1) {
+      cells.push({ day: i, cls: 'available' });
+    }
+    var nextDay = 1;
+    while (cells.length < 42) {
+      cells.push({ day: nextDay, cls: 'next-month' });
+      nextDay += 1;
+    }
+    for (var r = 0; r < 6; r += 1) {
+      var tr = document.createElement('tr');
+      for (var c = 0; c < 7; c += 1) {
+        var cell = cells[r * 7 + c];
+        var td = document.createElement('td');
+        td.className = cell.cls;
+        var cellBox = document.createElement('div');
+        cellBox.className = 'el-date-table-cell';
+        var span = document.createElement('span');
+        span.className = 'el-date-table-cell__text';
+        span.textContent = String(cell.day);
+        cellBox.appendChild(span);
+        td.appendChild(cellBox);
+        if (cell.cls === 'available') {
+          (function (day) {
+            td.addEventListener('click', function () {
+              birthInput.value = state.picker.year + '-' + pad2(state.picker.month) + '-' + pad2(day);
+              closeAllPopups();
+            });
+          })(cell.day);
+        }
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    return table;
+  }
 
   // 模拟受控框架拒绝程序化直填：input/change 事件后立刻清空（面板路径是直接赋值，不派发事件，不受影响）
   ['input', 'change'].forEach(function (evt) {

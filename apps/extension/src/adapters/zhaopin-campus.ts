@@ -1,6 +1,13 @@
-// 智联校园（xiaoyuan.zhaopin.com）平台适配器（P4.1，docs/adapter-zhaopin-campus.md）。
+// 智联校园（xiaoyuan.zhaopin.com）平台适配器（P4.1 建立，P4.2 按真站校准更新，
+// docs/adapter-zhaopin-campus.md + docs/adapter-zhaopin-dom-notes.md）。
 // 页面结构：右侧分区列表 + 左侧两态卡片（只读⇄编辑）；填写流程 = 选分区 → 点「编辑」→
-// 编辑态表单（全是自定义控件，驱动见 ../drivers/panel）→ 用户手动「保 存」。
+// 编辑态表单（Element Plus el-form + 自定义控件，驱动见 ../drivers/panel）→ 用户手动「保 存」。
+//
+// P4.2 真站校准变更（笔记 §2.1/§2.3 + 任务书）：
+// - 行定位一律 .el-form-item__label 文本 → 行内 input（placeholder 不可靠：性别 placeholder=当前值、
+//   籍贯 placeholder=「请按照要求填写」）；
+// - 编辑态表单容器识别用 .el-form（笔记 §1：智联编辑态 = Element Plus el-form）；
+// - 「取 消」按钮文本匹配 /^取\s*消$/（按钮内文案带空白）。
 //
 // 红线（adapter-zhaopin-campus.md §2/§6 + architecture.md 安全边界）：
 // - 本适配器绝不点击「保 存」「预览」「立即投递」——保存由用户确认，投递/预览永不点击；
@@ -178,16 +185,66 @@ function findClickableByText(doc: Document, text: string): HTMLElement | null {
   return null;
 }
 
-function hasVisibleFormControl(doc: Document): boolean {
-  for (const el of Array.from(doc.querySelectorAll('input, select, textarea'))) {
-    if (isVisible(el)) return true;
+// ---------------------------------------------------------------------------
+// P4.2 编辑态识别与行定位（真站校准，docs/adapter-zhaopin-dom-notes.md §1/§2.1/§2.3）
+// ---------------------------------------------------------------------------
+
+/** 编辑态表单容器：可见 .el-form 且其中含表单控件（笔记 §1：智联编辑态 = Element Plus el-form） */
+function hasEditForm(doc: Document): boolean {
+  for (const form of Array.from(doc.querySelectorAll('.el-form'))) {
+    if (!isVisible(form)) continue;
+    if (form.querySelector('input, select, textarea')) return true;
   }
   return false;
 }
 
-/** 是否已在编辑态：无「编辑」按钮且有可见表单控件（编辑表单已渲染） */
+/** 是否已在编辑态：无「编辑」按钮且存在可见 .el-form（P4.2：容器识别用 .el-form） */
 export function isEditing(doc: Document): boolean {
-  return !findClickableByText(doc, '编辑') && hasVisibleFormControl(doc);
+  return !findClickableByText(doc, '编辑') && hasEditForm(doc);
+}
+
+/** 行标签归一化：NFKC → 去红星 → 去空白（「籍 贯 *」≈「籍贯」） */
+function normalizeFormLabelText(text: string): string {
+  return (text ?? '').normalize('NFKC').replace(STAR_RE, '').replace(/\s+/g, '');
+}
+
+/** 行内不允许作为填写目标的 input 类型（按钮类/选择类/红线类型） */
+const ROW_INPUT_EXCLUDED_TYPES = new Set([
+  'hidden',
+  'password',
+  'submit',
+  'button',
+  'reset',
+  'image',
+  'checkbox',
+  'radio',
+  'file',
+]);
+const CAPTCHA_KEY_RE = /(captcha|verif?y[-_]?code|验证码)/i;
+
+/**
+ * 按 .el-form-item__label 文本定位行内 input（P4.2 笔记 §2.1/§2.3：placeholder 不可靠——
+ * 已选值 select 的 placeholder=当前值、籍贯 placeholder=「请按照要求填写」，不可作定位器）。
+ * 返回第一个「可见行」中第一个未禁用、非按钮/选择/红线类型的 input；无命中返回 null。
+ * 用途：真站 DOM 重绘后按行标签重定位（resolveTarget 语义）；locator 仍以解析器产出为准。
+ */
+export function findRowInputByLabel(doc: Document, labelText: string): HTMLInputElement | null {
+  const wanted = normalizeFormLabelText(labelText);
+  if (!wanted) return null;
+  for (const row of Array.from(doc.querySelectorAll<HTMLElement>('.el-form-item'))) {
+    if (!isVisible(row)) continue;
+    const label = normalizeFormLabelText(row.querySelector('.el-form-item__label')?.textContent ?? '');
+    if (!label || label !== wanted) continue;
+    for (const input of Array.from(row.querySelectorAll<HTMLInputElement>('input'))) {
+      if (input.hasAttribute('disabled')) continue;
+      const type = (input.getAttribute('type') ?? 'text').toLowerCase();
+      if (ROW_INPUT_EXCLUDED_TYPES.has(type)) continue;
+      // 红线：疑似验证码字段不读不写
+      if (CAPTCHA_KEY_RE.test(`${input.getAttribute('name') ?? ''} ${input.id ?? ''}`)) continue;
+      return input;
+    }
+  }
+  return null;
 }
 
 /** 点当前分区卡片「编辑」按钮（文本精确「编辑」）；已在编辑态则直接返回。 */
@@ -198,20 +255,31 @@ export async function enterEdit(): Promise<void> {
     throw new Error('[zhaopin] 未找到「编辑」按钮且当前无可见表单控件，无法进入编辑态');
   }
   btn.click(); // 编辑=进入编辑态，非提交类按钮（红线只禁保存/投递/预览）
-  const appeared = await pollUntil(() => (hasVisibleFormControl(document) ? true : null), PANEL_TIMEOUT_MS);
+  const appeared = await pollUntil(() => (hasEditForm(document) ? true : null), PANEL_TIMEOUT_MS);
   if (!appeared) {
-    throw new Error(`[zhaopin] 点击「编辑」后编辑表单未出现（等待 ${PANEL_TIMEOUT_MS}ms）`);
+    throw new Error(`[zhaopin] 点击「编辑」后编辑表单（.el-form）未出现（等待 ${PANEL_TIMEOUT_MS}ms）`);
   }
+}
+
+/** 「取 消」按钮：文本匹配 /^取\s*消$/（NFKC 后校验，P4.2 真站按钮内文案带空白） */
+function findCancelButton(doc: Document): HTMLElement | null {
+  const cancelRe = /^取\s*消$/;
+  const nodes = doc.querySelectorAll<HTMLElement>('button, a, [role="button"], .el-button');
+  for (const el of Array.from(nodes)) {
+    if (!isVisible(el) || el.hasAttribute('disabled')) continue;
+    if (cancelRe.test((el.textContent ?? '').normalize('NFKC').trim())) return el;
+  }
+  return null;
 }
 
 /** 点「取 消」退出编辑态。仅供主会话验证异常时回退使用；正常流程保存由用户手动点（红线）。 */
 export async function exitEditCancel(): Promise<void> {
-  const btn = findClickableByText(document, '取消'); // 归一化后「取 消」=「取消」
+  const btn = findCancelButton(document);
   if (!btn) {
-    throw new Error('[zhaopin] 未找到「取 消」按钮');
+    throw new Error('[zhaopin] 未找到「取 消」按钮（/^取\\s*消$/）');
   }
-  btn.click();
-  const closed = await pollUntil(() => (hasVisibleFormControl(document) ? null : true), PANEL_TIMEOUT_MS);
+  btn.click(); // 取消=放弃编辑退回只读态，非提交类按钮（红线只禁保存/投递/预览）
+  const closed = await pollUntil(() => (hasEditForm(document) ? null : true), PANEL_TIMEOUT_MS);
   if (!closed) {
     throw new Error(`[zhaopin] 点击「取 消」后编辑态未退出（等待 ${PANEL_TIMEOUT_MS}ms）`);
   }

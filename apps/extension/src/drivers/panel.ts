@@ -1,22 +1,27 @@
-// 自定义控件面板驱动（P4.1，docs/adapter-zhaopin-campus.md §4 + docs/adapter-guide.md §3.1/§3.2）：
-// 智联校园编辑态全是自定义控件（ARIA 角色全是 textbox）——下拉=点击弹面板、日期=点击弹日历、
-// 城市=三级级联面板。本驱动只做「点击输入框 → 等弹层 → 点选项 → 断言输入框值更新」。
+// 自定义控件面板驱动（P4.2 按真站校准重构，docs/adapter-zhaopin-dom-notes.md 为唯一事实来源）：
+// 智联编辑态 = Element Plus（el-select / el-date-editor / el-form）+ 自研 s-cascader（笔记 §1）。
+// 本驱动只做「清场 → 点击行 input → 等可见弹层 → 点选项/日格 → 断言行 input 值更新」。
 //
-// 弹层定位约定（P4.1 夹具与真站共用）：`[data-role="popup"]` 为可见选项面板（body 级或控件同级）；
-// 选项元素优先 `[data-role="option"]`，其次 `[role="option"]`，再退 li/button/a。真实站点专用选择器
-// 由主会话真站验证后在适配器/此处补齐（见各 TODO）。
+// 真站校准要点（笔记 §2/§3，全部落入实现）：
+// - 弹层 body 级挂载、position:fixed —— 可见性判定用 getBoundingClientRect>0 + computedStyle
+//   （display/visibility/opacity），禁用 offsetParent（fixed 元素 offsetParent 恒为 null，§2.1）；
+// - placeholder 不可作定位器（性别 placeholder=当前值、籍贯=「请按照要求填写」，§2.1/§2.3）——
+//   行定位由解析器 locator 给出，所有断言一律对「目标行的 input」回读；
+// - 防串面板（§3）：打开目标面板前先 closeAllPoppers()（Escape 于 document + 点 body 空白），
+//   且每次点选后断言目标行 input 值更新——旧面板残留导致写入错面板时在此显式失败；
+// - 值绑定疑点（§3）：点击统一走 pointerTap 手势（pointerdown/pointerup + click 组合），
+//   切换实验只改 pointerTap 一处；导出 dispatchPointer 供「弹层选项与日格」使用（红线约束调用点）。
 //
-// 正确性规则（§3.2）：
-// - 所有等待一律「轮询 + 超时」（默认 ≤3s），禁用无限等待；
-// - 每次选项点击后重新按 locator 定位输入框回读（DOM 重绘导致旧引用一律作废）；
-// - 级联逐级填写：下一级面板出现（含目标选项）作为继续条件；
-// - 红线：面板内只点击「选项列表内」的元素；绝不点击保存/投递/提交类按钮；不模拟 Enter。
+// 正确性规则（docs/adapter-guide.md §3.2）：等待一律「轮询 + 超时」（默认 ≤3s，禁无限等待）；
+// 每次断言重新按 locator 定位输入框（DOM 重绘旧引用一律作废）；级联逐级以下级容器出现为继续条件。
+// 红线：绝不点击保存/投递/提交类按钮；dispatchPointer 只作用于弹层选项与日格；
+//       Enter 仅在日期直填路径对目标 input 派发（组件内确认，非表单提交，任务书明确要求）。
 //
-// 失败语义：函数返回 Promise<boolean>（true=完成）；失败一律 throw Error，
-// message 携带 data-role 上下文与 selector，调用方（fill/executor）catch 后转为 failed(reason)。
-// 纯函数（normalizeOptionText/matchOption/matchOptionText/splitRegionPath/regionEquivalent 等）导出供
-// scripts/drivers-unit.mjs 做 node 直跑单测；DOM 部分为薄壳，由主会话在
-// tests/fixtures/forms/zhaopin-like/ 夹具上浏览器验证。
+// 失败语义：函数返回 Promise<boolean>（true=完成）；失败一律 throw Error（message 带 selector 与
+// 上下文），调用方（fill/executor）catch 后转 failed(reason)。
+// 纯函数（normalizeOptionText/matchOption/matchOptionText/splitRegionPath/regionEquivalent 等）
+// 导出供 scripts/drivers-unit.mjs 做 node 直跑单测；DOM 部分由主会话在
+// tests/fixtures/forms/zhaopin-like/（Element Plus / s-cascader 真实类名夹具）上验证。
 
 import type { FieldLocator } from '../parser/types';
 
@@ -84,7 +89,7 @@ function isSubsequence(needle: string, haystack: string): boolean {
 
 /** 单段等价：归一化相等 / 互相包含 / 短段（≥2 字）是长段的子序列（「高新区」⊂「郑州高新技术产业开发区」）。
  *  单字段不参与包含/子序列等价（避免「区」命中一切）；这是 P4.1 的务实启发，
- *  平台别名表（P4.2 后置）落地后由别名优先。 */
+ *  平台别名表（后置）落地后由别名优先。 */
 export function regionSegmentEquivalent(a: string, b: string): boolean {
   const na = normalizeOptionText(a);
   const nb = normalizeOptionText(b);
@@ -106,19 +111,18 @@ export function regionEquivalent(a: string, b: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// DOM 薄壳（浏览器路径，主会话夹具验证；不做 DOM 单测）
+// DOM 基础设施：等待 / 可见性 / 定位 / 点击手势
 // ---------------------------------------------------------------------------
 
 const POLL_INTERVAL_MS = 100;
 /** 所有等待的默认超时（任务书：轮询 ≤3s，禁无限等待） */
 const PANEL_TIMEOUT_MS = 3000;
-
-export interface OpenPanelOptions {
-  /** 选中后是否断言输入框值更新（默认 true）；级联逐级选择时输入框不变，传 false 关闭 */
-  assertUpdate?: boolean;
-  /** 级联选项匹配：额外允许「段名 ⊂ 选项全名」的等价（如「高新区」↔「郑州高新技术产业开发区」），仅 fillRegionCascade 传 true */
-  regionMatch?: boolean;
-}
+/** 日期直填后的回读稳定窗口（受控框架异步回滚需要时间） */
+const DATE_DIRECT_FILL_MS = 300;
+/** closeAllPoppers 后留出弹层关闭动画/DOM 移除的时间 */
+const CLOSE_SETTLE_MS = 50;
+/** 日期面板翻页的最大点击次数（护栏，正常远小于此值） */
+const PICKER_PAGE_GUARD = 120;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -135,12 +139,32 @@ async function pollUntil<T>(probe: () => T | null | undefined, timeoutMs: number
   }
 }
 
-function isVisible(el: Element): boolean {
+/**
+ * 可见性判定（笔记 §2.1 fixed 陷阱）：getBoundingClientRect>0 + computedStyle
+ * （display/visibility/opacity）。禁用 offsetParent——fixed 弹层 offsetParent 恒为 null。
+ */
+function isDomVisible(el: Element): boolean {
   try {
-    return el.getClientRects().length > 0;
+    const rect = el.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    const view = el.ownerDocument?.defaultView;
+    const style = view?.getComputedStyle?.(el);
+    if (!style) return true; // 无 computed style 环境退化到 BCR
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const opacity = Number.parseFloat(style.opacity ?? '1');
+    if (Number.isFinite(opacity) && opacity <= 0) return false;
+    return true;
   } catch {
     return false;
   }
+}
+
+function visibleEls(selector: string): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>(selector)).filter(isDomVisible);
+}
+
+function firstVisible(selector: string): HTMLElement | null {
+  return visibleEls(selector)[0] ?? null;
 }
 
 function locateInput(locator: FieldLocator): HTMLInputElement {
@@ -156,8 +180,11 @@ function locateInput(locator: FieldLocator): HTMLInputElement {
   return el;
 }
 
-/** 以尽量接近真实用户的序列点击（pointerdown/up + mousedown/up + click），兼容只听 click 的框架 */
-function clickLikeUser(el: HTMLElement): void {
+/**
+ * 底层点击手势（唯一实现，笔记 §3 值绑定疑点的切换实验只改这里）：
+ * 优先真实 pointerdown/pointerup + mousedown/mouseup + click 组合，兼容只监听 click 的框架。
+ */
+function pointerTap(el: HTMLElement): void {
   const view = el.ownerDocument?.defaultView ?? undefined;
   const opts: MouseEventInit = { bubbles: true, cancelable: true, view };
   if (typeof PointerEvent === 'function') {
@@ -172,7 +199,16 @@ function clickLikeUser(el: HTMLElement): void {
   el.click();
 }
 
-/** 原型 setter 赋值 + input/change（受控组件正确性，§3.2 规则 1；date 直填路径用） */
+/**
+ * 弹层选项与日格的统一点击入口（任务书指定导出）。
+ * 红线：本函数只允许作用于弹层选项（el-select 选项 / s-cascader 选项与第三级选择按钮）与
+ * 日期面板日格——行 input、翻页箭头、body 空白等「非选项」点击直接调 pointerTap，不走这里。
+ */
+export function dispatchPointer(el: HTMLElement): void {
+  pointerTap(el);
+}
+
+/** 原型 setter 赋值 + input/change（受控组件正确性，adapter-guide.md §3.2 规则 1；日期直填路径用） */
 function setNativeValue(el: HTMLInputElement, value: string): void {
   const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
   if (descriptor && descriptor.set) {
@@ -184,83 +220,111 @@ function setNativeValue(el: HTMLInputElement, value: string): void {
   el.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-/** 当前可见的选项面板（约定 data-role="popup"；真站专用容器待主会话验证后补） */
-function visiblePopups(): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>('[data-role="popup"]')).filter(isVisible);
+/** 对目标 input 派发 Enter keydown（仅日期直填确认用；不触发表单提交——表单红线） */
+function dispatchEnter(el: HTMLElement): void {
+  try {
+    el.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }),
+    );
+  } catch {
+    // KeyboardEvent 不可用时跳过（直填回读仍由 blur + 轮询兜底）
+  }
 }
 
-/** 选项匹配器：默认精确→宽松（互相包含）；级联额外允许段名子序列等价 */
-type OptionMatcher = (optionText: string, candidate: string) => boolean;
+// ---------------------------------------------------------------------------
+// 防串面板（笔记 §3）：打开任何面板前先关全部已开弹层
+// ---------------------------------------------------------------------------
 
-const defaultMatcher: OptionMatcher = (t, c) => matchOptionText(t, c) || matchOptionTextLoose(t, c);
-const regionMatcher: OptionMatcher = (t, c) => defaultMatcher(t, c) || regionSegmentEquivalent(t, c);
+/**
+ * 关闭全部已开弹层：Escape 于 document（Element Plus 弹层默认监听 Esc）+ 点 body 空白
+ * （clickoutside 关闭自研 s-cascader 等不响应 Esc 的弹层）。
+ * 只派发事件、不改站点 DOM；返回前留出关闭动画/移除的稳定窗口。
+ */
+export async function closeAllPoppers(): Promise<void> {
+  try {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }),
+    );
+  } catch {
+    // KeyboardEvent 不可用时跳过（body 空白点击仍会关闭 clickoutside 类弹层）
+  }
+  const body = document.body;
+  if (body) pointerTap(body); // 点 body 空白（非选项点击，不经 dispatchPointer——红线调用点约束）
+  await sleep(CLOSE_SETTLE_MS);
+}
 
-/** 面板内按归一化文本找选项：data-role="option" > role="option" > li/button/a；先精确后宽松（→段等价） */
-function findOptionInPopup(
-  popup: HTMLElement,
-  optionText: string,
-  matcher: OptionMatcher,
-): HTMLElement | null {
-  const scopes = (): HTMLElement[][] => [
-    Array.from(popup.querySelectorAll<HTMLElement>('[data-role="option"]')),
-    Array.from(popup.querySelectorAll<HTMLElement>('[role="option"]')),
-    Array.from(popup.querySelectorAll<HTMLElement>('li, button, a')),
-  ];
-  const passes: Array<(t: string, c: string) => boolean> = [matchOptionText, matcher];
-  for (const pass of passes) {
-    for (const scope of scopes()) {
-      for (const el of scope) {
-        if (el.hasAttribute('disabled')) continue;
-        if (pass(optionText, el.textContent ?? '')) return el;
-      }
-    }
+// ---------------------------------------------------------------------------
+// el-select（笔记 §2.1）：body 级 .el-select-dropdown.el-popper + fixed 可见性判定
+// ---------------------------------------------------------------------------
+
+const EL_SELECT_DROPDOWN_SELECTOR = '.el-select-dropdown';
+const EL_SELECT_ITEM_SELECTOR = '.el-select-dropdown__item';
+
+/** 弹层内按归一化文本找可见选项：先精确后宽松；跳过 disabled/.is-disabled */
+function findElSelectItem(dropdown: HTMLElement, optionText: string): HTMLElement | null {
+  const items = Array.from(dropdown.querySelectorAll<HTMLElement>(EL_SELECT_ITEM_SELECTOR)).filter((el) => {
+    if (el.hasAttribute('disabled') || el.classList.contains('is-disabled')) return false;
+    return isDomVisible(el);
+  });
+  for (const el of items) {
+    if (matchOptionText(optionText, el.textContent ?? '')) return el;
+  }
+  for (const el of items) {
+    if (matchOptionTextLoose(optionText, el.textContent ?? '')) return el;
   }
   return null;
 }
 
-interface PanelHit {
-  popup: HTMLElement;
-  option: HTMLElement;
-}
-
-/** 等待「含目标选项」的可见弹层出现：先找本次新弹出的（避免命中上次遗留旧弹层），再容忍级联复用面板 */
-async function waitForPanelOption(
-  preExisting: Set<HTMLElement>,
-  optionText: string,
-  inputSelector: string,
-  matcher: OptionMatcher,
-  timeoutMs = PANEL_TIMEOUT_MS,
-): Promise<PanelHit> {
-  const probe = (): PanelHit | null => {
-    for (const popup of visiblePopups()) {
-      if (preExisting.has(popup)) continue;
-      const option = findOptionInPopup(popup, optionText, matcher);
-      if (option) return { popup, option };
-    }
-    for (const popup of visiblePopups()) {
-      if (!preExisting.has(popup)) continue;
-      const option = findOptionInPopup(popup, optionText, matcher);
-      if (option) return { popup, option };
+/**
+ * el-select 选择：closeAllPoppers → 点击行 input → 轮询「本次新弹出」的可见
+ * .el-select-dropdown（旧面板残留一律不计入，笔记 §3）→ .el-select-dropdown__item 归一化匹配
+ * → dispatchPointer 点击 → 断言目标行 input「值或 placeholder」变为选项文本。
+ * 断言对目标行回读：串面板（写入别的字段）时会在此显式超时失败。
+ */
+export async function openElSelect(input: FieldLocator, optionText: string): Promise<boolean> {
+  if (!normalizeOptionText(optionText)) {
+    throw new Error(`[panel] 选项文本为空（input ${input.selector}）`);
+  }
+  await closeAllPoppers(); // 防串面板（笔记 §3）
+  const inputEl = locateInput(input);
+  const before = {
+    value: inputEl.value ?? '',
+    placeholder: inputEl.getAttribute('placeholder') ?? '',
+  };
+  // 快照必须在「打开面板」之前：夹具/站点的 click 处理常同步建面板，先拍才不会把新面板当残留
+  const preExisting = new Set(visibleEls(EL_SELECT_DROPDOWN_SELECTOR)); // 关闭动画中的残留弹层
+  pointerTap(inputEl); // 点击行 input（非选项点击，不经 dispatchPointer——红线调用点约束）
+  const option = await pollUntil(() => {
+    for (const dropdown of visibleEls(EL_SELECT_DROPDOWN_SELECTOR)) {
+      if (preExisting.has(dropdown)) continue; // 只认本次新弹出的面板
+      const item = findElSelectItem(dropdown, optionText);
+      if (item) return item;
     }
     return null;
-  };
-  const hit = await pollUntil(probe, timeoutMs);
-  if (!hit) {
+  }, PANEL_TIMEOUT_MS);
+  if (!option) {
     throw new Error(
-      `[panel] 等待弹层超时（${timeoutMs}ms）：未出现含选项「${optionText}」的可见 [data-role="popup"]（input ${inputSelector}）`,
+      `[panel] 等待 el-select 弹层选项「${optionText}」超时（${PANEL_TIMEOUT_MS}ms，可见 ${EL_SELECT_DROPDOWN_SELECTOR} 中无命中，input ${input.selector}）`,
     );
   }
-  return hit;
+  dispatchPointer(option); // 选项点击（红线允许的调用点）
+  await waitForElSelectUpdate(input, before, optionText);
+  return true;
 }
 
-/** 断言输入框值更新：每次轮询重新按 locator 定位（旧引用作废），值变化且与目标选项（按 matcher）匹配才算命中 */
-async function waitForValueUpdate(
+/**
+ * el-select 断言：目标行 input 的「值或 placeholder」变为选项文本（任务书）。
+ * - 值命中：EP 选中后 input.value = 选项文本；
+ * - placeholder 命中：仅当 placeholder「发生变化」才计数（真站陷阱：已选值 select 的
+ *   placeholder=当前值，笔记 §2.1——未变化的旧 placeholder 不得作为成功信号）。
+ */
+async function waitForElSelectUpdate(
   input: FieldLocator,
-  before: string,
+  before: { value: string; placeholder: string },
   optionText: string,
-  matcher: OptionMatcher = defaultMatcher,
 ): Promise<string> {
-  const beforeNorm = normalizeOptionText(before);
+  const target = normalizeOptionText(optionText);
+  const beforePlaceholder = normalizeOptionText(before.placeholder);
   const probe = (): string | null => {
     let el: HTMLInputElement;
     try {
@@ -269,11 +333,206 @@ async function waitForValueUpdate(
       return null; // 重绘间隙暂时定位不到 → 继续轮询，由超时兜底
     }
     const value = el.value ?? '';
-    if (normalizeOptionText(value) === beforeNorm) return null; // 未变化
-    return matcher(optionText, value) ? value : null;
+    if (normalizeOptionText(value) === target) return value;
+    const placeholder = el.getAttribute('placeholder') ?? '';
+    if (normalizeOptionText(placeholder) === target && normalizeOptionText(placeholder) !== beforePlaceholder) {
+      return placeholder;
+    }
+    return null;
   };
-  const value = await pollUntil(probe, PANEL_TIMEOUT_MS);
-  if (value === null) {
+  const hit = await pollUntil(probe, PANEL_TIMEOUT_MS);
+  if (hit === null) {
+    let nowValue = '';
+    let nowPlaceholder = '';
+    try {
+      const el = locateInput(input);
+      nowValue = el.value ?? '';
+      nowPlaceholder = el.getAttribute('placeholder') ?? '';
+    } catch {
+      // 保持空串用于报错上下文
+    }
+    throw new Error(
+      `[panel] el-select 选项「${optionText}」点击后目标行未更新（等待 ${PANEL_TIMEOUT_MS}ms；更新前 value「${before.value}」/placeholder「${before.placeholder}」，当前 value「${nowValue}」/placeholder「${nowPlaceholder}」，input ${input.selector}）——若非本行被写入，多为弹层串面板或值绑定失败（笔记 §3）`,
+    );
+  }
+  return hit;
+}
+
+// ---------------------------------------------------------------------------
+// 日期（笔记 §2.2）：fill-first 直填 + 面板翻页兜底
+// ---------------------------------------------------------------------------
+
+const DATE_PANEL_SELECTOR = '.el-picker-panel.el-date-picker';
+const PICKER_HEADER_LABEL_SELECTOR = '.el-date-picker__header-label';
+const PICKER_ICON_BTN_SELECTOR = '.el-picker-panel__icon-btn';
+/** EP 翻页按钮子类：双箭头=年、单箭头=月（笔记 §2.2） */
+const PICKER_YEAR_BTN = {
+  prev: `${PICKER_ICON_BTN_SELECTOR}.d-arrow-left`,
+  next: `${PICKER_ICON_BTN_SELECTOR}.d-arrow-right`,
+};
+const PICKER_MONTH_BTN = {
+  prev: `${PICKER_ICON_BTN_SELECTOR}.arrow-left`,
+  next: `${PICKER_ICON_BTN_SELECTOR}.arrow-right`,
+};
+const DAY_CELL_SELECTOR = '.el-date-table td.available';
+const DAY_CELL_TEXT_SELECTOR = '.el-date-table-cell__text';
+
+interface DateYMD {
+  year: number;
+  month: number;
+  day: number;
+}
+
+/** 解析日期文本：YYYY-MM-DD / YYYY/M/D / YYYY年M月D日（统一入口，直填与面板共用） */
+function parseDateText(value: string): DateYMD | null {
+  const m = (value ?? '').trim().match(/^(\d{4})\s*[年/\-.]\s*(\d{1,2})\s*[月/\-.]\s*(\d{1,2})\s*日?$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (!(year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= 31)) return null;
+  return { year, month, day };
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatDateText(t: DateYMD): string {
+  return `${t.year}-${pad2(t.month)}-${pad2(t.day)}`;
+}
+
+/** 回读比较按「年月日数值」等价（容忍补零/分隔符差异；年份格式以 YYYY-MM-DD 为准） */
+function sameDateText(text: string, target: DateYMD): boolean {
+  const parsed = parseDateText(text);
+  return !!parsed && parsed.year === target.year && parsed.month === target.month && parsed.day === target.day;
+}
+
+/** 读面板头部展示年月：拼接 .el-date-picker__header-label 文本取前两个数字（年、月） */
+function readPickerHeader(panel: HTMLElement): DateYMD | null {
+  const labels = Array.from(panel.querySelectorAll<HTMLElement>(PICKER_HEADER_LABEL_SELECTOR));
+  const text = labels.map((l) => l.textContent ?? '').join(' ');
+  const nums = (text.match(/\d+/g) ?? []).map(Number);
+  const year = nums[0];
+  const month = nums[1];
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return null;
+  return { year, month, day: 1 };
+}
+
+/**
+ * 日期（date_panel）：先直接 fill(YYYY-MM-DD) + Enter + blur 回读（el-date-editor 默认可输入，
+ * 笔记 §2.2）；受控框架拒绝直填（回读不一致/被回滚）再走面板路径——
+ * 计算目标年月与 .el-date-picker__header 展示年月的差值 → 点 .el-picker-panel__icon-btn
+ * （双箭头=年、单箭头=月）翻页 → 点日格（.el-date-table td.available）→ 断言行 input 值。
+ */
+export async function fillZhaopinDate(input: FieldLocator, value: string): Promise<boolean> {
+  const target = parseDateText(value);
+  if (!target) {
+    throw new Error(`[panel] 日期无法解析为年月日（期望 YYYY-MM-DD，收到「${value ?? ''}」，input ${input.selector}）`);
+  }
+  // 1) 直填：fill(YYYY-MM-DD) + Enter + blur，短窗口回读确认稳定（防受控框架异步回滚假阳性）
+  try {
+    const inputEl = locateInput(input);
+    setNativeValue(inputEl, formatDateText(target));
+    dispatchEnter(inputEl);
+    inputEl.blur();
+    const stable = await pollUntil(() => {
+      try {
+        const v = locateInput(input).value ?? '';
+        return sameDateText(v, target) || null;
+      } catch {
+        return null;
+      }
+    }, DATE_DIRECT_FILL_MS);
+    if (stable) return true;
+  } catch (e) {
+    console.warn?.('[auto-resume] 日期直填失败，转面板路径：', e);
+  }
+  // 2) 面板路径：清场 → 打开面板 → 翻页 → 点日格 → 断言
+  await closeAllPoppers(); // 防串面板（笔记 §3）
+  // 快照必须在「打开面板」之前：面板常同步建立，先拍才不会把新面板当残留
+  const preExisting = new Set(visibleEls(DATE_PANEL_SELECTOR));
+  pointerTap(locateInput(input)); // 点击行 input 打开面板（非选项点击）
+  const panel = await pollUntil(() => {
+    const panels = visibleEls(DATE_PANEL_SELECTOR);
+    return panels.find((p) => !preExisting.has(p)) ?? null; // 只认本次新弹出的面板
+  }, PANEL_TIMEOUT_MS);
+  if (!panel) {
+    throw new Error(
+      `[panel] 等待日期面板超时（${PANEL_TIMEOUT_MS}ms，${DATE_PANEL_SELECTOR} 未新弹出，input ${input.selector}）`,
+    );
+  }
+  await pagePickerPanelTo(target);
+  await clickPickerDay(target.day);
+  await waitForDateValue(input, target);
+  return true;
+}
+
+/** 翻页到目标年月：每轮重读头部（DOM 重绘旧引用作废）→ 点年/月箭头各按差值次数 */
+async function pagePickerPanelTo(target: { year: number; month: number }): Promise<void> {
+  for (let guard = 0; guard < PICKER_PAGE_GUARD; guard += 1) {
+    const panel = firstVisible(DATE_PANEL_SELECTOR);
+    if (!panel) {
+      throw new Error(`[panel] 翻页过程中日期面板消失（${DATE_PANEL_SELECTOR}）`);
+    }
+    const shown = readPickerHeader(panel);
+    if (!shown) {
+      throw new Error(
+        `[panel] 无法解析日期面板头部年月（${PICKER_HEADER_LABEL_SELECTOR}，面板文本「${panel.textContent ?? ''}」）`,
+      );
+    }
+    if (shown.year === target.year && shown.month === target.month) return;
+    const selector =
+      shown.year !== target.year
+        ? shown.year > target.year
+          ? PICKER_YEAR_BTN.prev
+          : PICKER_YEAR_BTN.next
+        : shown.month > target.month
+          ? PICKER_MONTH_BTN.prev
+          : PICKER_MONTH_BTN.next;
+    const btn = Array.from(panel.querySelectorAll<HTMLElement>(selector)).find((el) => isDomVisible(el));
+    if (!btn) {
+      throw new Error(
+        `[panel] 未找到日期面板翻页按钮（${selector}，需从 ${shown.year}-${shown.month} 翻到 ${target.year}-${target.month}）`,
+      );
+    }
+    pointerTap(btn); // 面板翻页箭头（非选项点击，不经 dispatchPointer——红线调用点约束）
+    await sleep(POLL_INTERVAL_MS); // 等头部重绘（Vue 响应式微任务刷新）
+  }
+  throw new Error(`[panel] 日期面板翻页超时（${PICKER_PAGE_GUARD} 次内未到达 ${target.year}-${target.month}）`);
+}
+
+/** 点日格：当前月视图（.el-date-table td.available）中文本等于目标「日」的可见格 */
+async function clickPickerDay(day: number): Promise<void> {
+  const cell = await pollUntil(() => {
+    const panel = firstVisible(DATE_PANEL_SELECTOR);
+    if (!panel) return null;
+    for (const td of panel.querySelectorAll<HTMLElement>(DAY_CELL_SELECTOR)) {
+      const text = (td.querySelector(DAY_CELL_TEXT_SELECTOR)?.textContent ?? td.textContent ?? '').trim();
+      if (Number.parseInt(text, 10) === day && isDomVisible(td)) return td;
+    }
+    return null;
+  }, PANEL_TIMEOUT_MS);
+  if (!cell) {
+    throw new Error(`[panel] 日格未找到或不可见（${DAY_CELL_SELECTOR} 文本=${day}）`);
+  }
+  dispatchPointer(cell); // 日格点击（红线允许的调用点）
+}
+
+/** 面板点选后断言：目标行 input 值与目标日期「年月日等价」 */
+async function waitForDateValue(input: FieldLocator, target: DateYMD): Promise<string> {
+  const probe = (): string | null => {
+    let el: HTMLInputElement;
+    try {
+      el = locateInput(input);
+    } catch {
+      return null;
+    }
+    const value = el.value ?? '';
+    return sameDateText(value, target) ? value : null;
+  };
+  const hit = await pollUntil(probe, PANEL_TIMEOUT_MS);
+  if (hit === null) {
     let now = '';
     try {
       now = locateInput(input).value ?? '';
@@ -281,10 +540,95 @@ async function waitForValueUpdate(
       // 保持空串用于报错上下文
     }
     throw new Error(
-      `[panel] 选项「${optionText}」点击后输入框值未更新（等待 ${PANEL_TIMEOUT_MS}ms，更新前「${before}」/ 当前「${now}」，input ${input.selector}）`,
+      `[panel] 日格点击后目标行值未变为 ${formatDateText(target)}（等待 ${PANEL_TIMEOUT_MS}ms，当前「${now}」，input ${input.selector}）`,
     );
   }
-  return value;
+  return hit;
+}
+
+// ---------------------------------------------------------------------------
+// s-cascader 地区级联（笔记 §2.3）：三级容器逐级点选
+// ---------------------------------------------------------------------------
+
+/** 三级容器选择器（笔记 §2.3：.s-cascader__first/second/third-level，各含 .s-scrollbar__wrap） */
+const SCASCADER_LEVEL_SELECTORS = [
+  '.s-cascader__first-level',
+  '.s-cascader__second-level',
+  '.s-cascader__third-level',
+] as const;
+
+/**
+ * 级联容器内找与段名等价的可见选项：.s-cascader__option 优先（文本取
+ * .s-cascader__option-content），第三级按钮列表 .s-cascader__select-button-wrapper 兜底（笔记 §2.3）。
+ * 匹配用 regionSegmentEquivalent（「高新区」↔「郑州高新技术产业开发区」段等价）。
+ */
+function findSCascaderOption(container: HTMLElement, segment: string): HTMLElement | null {
+  const textOf = (el: Element): string =>
+    (el.querySelector('.s-cascader__option-content')?.textContent ?? el.textContent ?? '').trim();
+  const scopes: HTMLElement[][] = [
+    Array.from(container.querySelectorAll<HTMLElement>('.s-cascader__option')),
+    Array.from(container.querySelectorAll<HTMLElement>('.s-cascader__select-button-wrapper')),
+  ];
+  for (const scope of scopes) {
+    for (const el of scope) {
+      if (el.hasAttribute('disabled') || !isDomVisible(el)) continue;
+      if (regionSegmentEquivalent(segment, textOf(el))) return el;
+    }
+  }
+  return null;
+}
+
+/** 在「当前可见的第 levelIndex 级容器」里找选项（每轮重新查容器，防面板重绘旧引用作废） */
+function findOptionAtLevel(levelIndex: number, segment: string): HTMLElement | null {
+  const container = firstVisible(SCASCADER_LEVEL_SELECTORS[levelIndex] as string);
+  if (!container) return null;
+  return findSCascaderOption(container, segment);
+}
+
+/**
+ * 三级级联（region_cascade）：closeAllPoppers → 点击行 input → 逐级在可见的
+ * .s-cascader__first/second/third-level 容器内找段名等价选项 → dispatchPointer 点击
+ * → 每级断言下一级容器出现；满三级最后断言输入框值与路径「段等价」
+ * （站点回填简称组合「河南-郑州-高新区」，笔记 §2.3）。
+ * 段数 <3 时逐级填到缺省即停（无最终值断言，如实交给 executor 回读判定）。
+ */
+export async function fillSCascader(input: FieldLocator, regionPath: string): Promise<boolean> {
+  const segments = splitRegionPath(regionPath);
+  if (!segments.length) {
+    throw new Error(`[panel] 地区路径无法拆段：「${regionPath ?? ''}」（input ${input.selector}）`);
+  }
+  await closeAllPoppers(); // 防串面板（笔记 §3）
+  const inputEl = locateInput(input);
+  const before = inputEl.value ?? '';
+  pointerTap(inputEl); // 打开级联面板（一次打开逐级点选；不重复点行 input——再点可能收起面板）
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    const levelSelector = SCASCADER_LEVEL_SELECTORS[i];
+    if (!levelSelector) {
+      throw new Error(`[panel] 地区路径超过三级，无法继续逐级选择：「${regionPath}」（input ${input.selector}）`);
+    }
+    const option = await pollUntil(() => findOptionAtLevel(i, segment), PANEL_TIMEOUT_MS);
+    if (!option) {
+      const containerThere = firstVisible(levelSelector);
+      throw new Error(
+        `[panel] 第 ${i + 1} 级${containerThere ? '未找到与' : '容器未出现，无法匹配'}「${segment}」等价的选项（${levelSelector} 内 .s-cascader__option / .s-cascader__select-button-wrapper，input ${input.selector}）`,
+      );
+    }
+    dispatchPointer(option); // 选项/第三级选择按钮点击（红线允许的调用点）
+    if (i < segments.length - 1) {
+      const nextSelector = SCASCADER_LEVEL_SELECTORS[i + 1] as string;
+      const next = await pollUntil(() => firstVisible(nextSelector), PANEL_TIMEOUT_MS);
+      if (!next) {
+        throw new Error(
+          `[panel] 点击第 ${i + 1} 级「${segment}」后下一级容器未出现（${nextSelector}，input ${input.selector}）`,
+        );
+      }
+    }
+  }
+  if (segments.length >= 3) {
+    await waitForRegionUpdate(input, before, regionPath);
+  }
+  return true;
 }
 
 /**
@@ -301,7 +645,7 @@ async function waitForRegionUpdate(input: FieldLocator, before: string, regionPa
       return null;
     }
     const value = el.value ?? '';
-    if (normalizeOptionText(value) === beforeNorm) return null;
+    if (normalizeOptionText(value) === beforeNorm) return null; // 未变化
     return regionEquivalent(regionPath, value) ? value : null;
   };
   const value = await pollUntil(probe, PANEL_TIMEOUT_MS);
@@ -313,96 +657,16 @@ async function waitForRegionUpdate(input: FieldLocator, before: string, regionPa
       // 保持空串用于报错上下文
     }
     throw new Error(
-      `[panel] 级联选择后输入框值与地区路径「${regionPath}」不等价（等待 ${PANEL_TIMEOUT_MS}ms，更新前「${before}」/ 当前「${now}」，input ${input.selector}）`,
+      `[panel] 级联选择后输入框值与地区路径「${regionPath}」不等价（等待 ${PANEL_TIMEOUT_MS}ms，更新前「${before}」/ 当前「${now}」，input ${input.selector}）——若其他字段被写入，多为弹层串面板（笔记 §3）`,
     );
   }
   return value;
 }
 
-/**
- * 自定义下拉（panel_select）：点击输入框 → 等弹层 → 按归一化文本匹配 option → click → 断言值更新。
- * 成功返回 true；任一步失败 throw Error（含 data-role/selector 上下文）。
- */
-export async function openPanelSelect(
-  input: FieldLocator,
-  optionText: string,
-  options: OpenPanelOptions = {},
-): Promise<boolean> {
-  if (!normalizeOptionText(optionText)) {
-    throw new Error(`[panel] 选项文本为空（input ${input.selector}）`);
-  }
-  const matcher = options.regionMatch ? regionMatcher : defaultMatcher;
-  const inputEl = locateInput(input);
-  const before = inputEl.value;
-  const preExisting = new Set(visiblePopups());
-  clickLikeUser(inputEl); // 打开面板；红线：随后只点击选项列表内的元素
-  const { option } = await waitForPanelOption(preExisting, optionText, input.selector, matcher);
-  clickLikeUser(option);
-  if (options.assertUpdate !== false) {
-    await waitForValueUpdate(input, before, optionText, matcher);
-  }
-  return true;
-}
-
-/**
- * 自定义日期（date_panel）：先尝试直接 fill（YYYY-MM-DD）+ blur 回读；受控框架拒绝直填（回读不一致）
- * 再走面板路径（点击弹层中与目标日期文本匹配的按钮）。
- * TODO(P4.1 真站)：智联真实日历面板结构待主会话真站验证后补专用选择器——当前走 data-role="popup"
- * 通用约定（夹具面板含「今天」「2026-01-01」按钮）；「今天」等相对按钮与目标日期的映射也待真站确认。
- */
-export async function fillDateInput(input: FieldLocator, value: string): Promise<boolean> {
-  const target = (value ?? '').trim();
-  if (!target) {
-    throw new Error(`[panel] 目标日期为空（input ${input.selector}）`);
-  }
-  // 1) 直接 fill + blur 回读（夹具中受控框架会回滚程序化直填 → 回读不一致转面板）；
-  //    短轮询 300ms 确认值稳定（防框架异步回滚造成假阳性）
-  try {
-    const inputEl = locateInput(input);
-    setNativeValue(inputEl, target);
-    inputEl.blur();
-    const targetNorm = normalizeOptionText(target);
-    const stable = await pollUntil(() => {
-      try {
-        return normalizeOptionText(locateInput(input).value ?? '') === targetNorm || null;
-      } catch {
-        return null;
-      }
-    }, 300);
-    if (stable) return true;
-  } catch (e) {
-    console.warn?.('[auto-resume] date 直填失败，转面板路径：', e);
-  }
-  // 2) 面板路径
-  const before = locateInput(input).value;
-  const preExisting = new Set(visiblePopups());
-  clickLikeUser(locateInput(input));
-  const { option } = await waitForPanelOption(preExisting, target, input.selector, defaultMatcher);
-  clickLikeUser(option);
-  await waitForValueUpdate(input, before, target, defaultMatcher);
-  return true;
-}
-
-/**
- * 三级级联（region_cascade）：地区路径拆段（「河南省/郑州市/…」全名斜杠与「河南-郑州-高新区」
- * 简称横杠两种格式都接受）→ 逐级 openPanelSelect。
- * - 每级重新定位弹层与选项（旧引用一律作废），下一级面板出现（含下一段选项）由轮询保证；
- * - 级联开启 regionMatch：短段名可与选项全名段等价（「高新区」↔「郑州高新技术产业开发区」）；
- * - 逐级选择期间输入框值不变（assertUpdate:false）；最后若满三级，断言输入框值与路径段等价
- *   （waitForRegionUpdate，兼容站点简称组合「河南-郑州-高新区」）；
- * - 段数 <3 时逐级填到缺省即停（级联未提交，无最终值断言——如实交给 executor 回读判定）。
- */
-export async function fillRegionCascade(input: FieldLocator, regionPath: string): Promise<boolean> {
-  const segments = splitRegionPath(regionPath);
-  if (!segments.length) {
-    throw new Error(`[panel] 地区路径无法拆段：「${regionPath}」（input ${input.selector}）`);
-  }
-  const before = locateInput(input).value;
-  for (const segment of segments) {
-    await openPanelSelect(input, segment, { assertUpdate: false, regionMatch: true });
-  }
-  if (segments.length >= 3) {
-    await waitForRegionUpdate(input, before, regionPath);
-  }
-  return true;
-}
+// ---------------------------------------------------------------------------
+// P4.1 旧名兼容别名：entrypoints/content.ts 的 __AR_DEBUG__ 验证钩子仍按旧名导入，
+// 该文件不在 P4.2 改造清单内——以别名保持其 import 可用（行为 = 新驱动实现）。
+// ---------------------------------------------------------------------------
+export const openPanelSelect = openElSelect;
+export const fillDateInput = fillZhaopinDate;
+export const fillRegionCascade = fillSCascader;
