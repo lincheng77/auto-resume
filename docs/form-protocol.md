@@ -158,7 +158,15 @@
 }
 ```
 
-执行态语义：`filled`=已写入且回读一致（`verified` 必须来自真实回读，不可凭"没报错"）；`skipped`=策略性跳过（含已有值保护、用户取消）；`failed`=尝试但失败；`stale`=方案过期（页面变化）。
+执行态语义：`filled`=已写入且回读一致（`verified` 必须来自真实回读，不可凭"没报错"）；`skipped`=策略性跳过（含已有值保护、用户取消）；`failed`=尝试但失败；`stale`=方案过期（页面变化）。`ReportItem.source`（P2.3）：`profile | derived | adhoc` 透传，标记值来源。
+
+### 3.1 save-field（P2.3 新增，Bearer 扩展令牌）
+
+`POST /api/v1/fill/save-field` `{profile_id, field_key, record_id|null, value}`——面板"存到资料"通道。规则：field_key 必须在字段目录（否则 422）；归属校验越权/不存在一律 404；basics/intention 写 profile JSON、记录区段写 record.content_json（**键=完整 field_key**，与编辑器 SchemaForm 存储约定一致；record_id 缺省取该区段确定性默认记录）；写后 bump profile.revision；返回 `{ok, revision}`。
+
+### 3.2 resolve 响应可选 `records`（P2.3 新增）
+
+`FillResolveResponse.records?: [{id, section, display}]`——绑定下拉所需的记录摘要由 resolve 响应顺带回传（令牌不进面板、面板不单独拉档案）。失败可缺省，面板降级为仅展示建议。
 
 ## 4. 过期与重试
 
