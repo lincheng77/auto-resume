@@ -5,6 +5,8 @@
 //       失败原因透传驱动 Error 上下文（selector/弹层状态）；其余仍走 native；
 //       region_cascade 回读比较带地区段等价；FIX-A：date/date_panel 回读比较带日期数值等价
 //       （dateEquivalent，executor→panel 单向依赖，无循环）。
+// P4.3：search_select（Element Plus autocomplete，学习经历「学校名称」等）分派 fillAutocomplete
+//       （键入→建议面板→bestSuggestion→点选→断言行值，笔记 §6）。
 // 执行态语义（协议 §3）：filled=已写入且回读一致（verified 来自真实回读）；
 // skipped=策略性跳过；failed=尝试但失败；stale=执行时字段已从 DOM 消失。
 // P2.3：opts.adhocValues 为 missing 现场补录「仅本次」的值，命中字段直接填充并同样回读，
@@ -12,7 +14,14 @@
 // 红线：不静默重试超过 1 次（P2.2 单次尝试）；绝不点击 submit/投递类按钮。
 
 import { blurControl, fillNative, optionEquivalents, readBackNative } from '../drivers/native';
-import { dateEquivalent, fillSCascader, fillZhaopinDate, openElSelect, regionEquivalent } from '../drivers/panel';
+import {
+  dateEquivalent,
+  fillAutocomplete,
+  fillSCascader,
+  fillZhaopinDate,
+  openElSelect,
+  regionEquivalent,
+} from '../drivers/panel';
 import type { FillValue, ReportItem, ResolveResultItem } from '../messaging';
 import type { ControlInfo, FieldLocator, ParsedField } from '../parser/types';
 
@@ -53,10 +62,10 @@ export function verifyReadBack(control: ControlInfo, expected: string, actual: s
   return optionEquivalents(control, expected).some((e) => normText(e) === normText(actual));
 }
 
-/** P4.2 控件类型 → 驱动分派：panel_select/region_cascade/date_panel 走 panel 驱动的真站校准实现
- *  （失败 throw 带 selector/弹层上下文的 Error），其余走 native。识别依据：generic 解析器
- *  detectCustomControlType（Element Plus 结构特征优先，回退 data-role 属性与 readonly 启发）
- *  已写入 control.type。 */
+/** P4.2/P4.3 控件类型 → 驱动分派：panel_select/region_cascade/date_panel/search_select 走 panel
+ *  驱动的真站校准实现（失败 throw 带 selector/弹层上下文的 Error），其余走 native。识别依据：
+ *  generic 解析器 detectCustomControlType（Element Plus 结构特征优先，回退 data-role 属性与
+ *  readonly 启发）已写入 control.type。 */
 async function fillByControlType(control: ControlInfo, locator: FieldLocator, value: string): Promise<boolean> {
   switch (control.type) {
     case 'panel_select':
@@ -65,6 +74,8 @@ async function fillByControlType(control: ControlInfo, locator: FieldLocator, va
       return fillSCascader(locator, value);
     case 'date_panel':
       return fillZhaopinDate(locator, value);
+    case 'search_select':
+      return fillAutocomplete(locator, value); // P4.3 autocomplete（学校名称等，笔记 §6）
     default:
       return fillNative(control, locator, value);
   }

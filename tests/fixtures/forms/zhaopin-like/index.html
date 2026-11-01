@@ -74,6 +74,13 @@
   #popup-root .s-cascader__select-button-wrapper { padding: 4px 12px; border: 1px solid #d0d3d9; border-radius: 4px;
     cursor: pointer; font-size: 13px; background: #fff; }
   #popup-root .s-cascader__select-button-wrapper:hover { border-color: #165dff; color: #165dff; }
+  #popup-root .el-autocomplete-suggestion { position: fixed; z-index: 2000; background: #fff; border: 1px solid #e4e7ed;
+    border-radius: 4px; box-shadow: 0 6px 16px rgba(0, 0, 0, .12); min-width: 220px; max-height: 274px; overflow: auto; padding: 6px 0; }
+  #popup-root .el-autocomplete-suggestion__list { list-style: none; margin: 0; padding: 0; }
+  #popup-root .el-autocomplete-suggestion__item { padding: 6px 16px; cursor: pointer; white-space: nowrap; font-size: 14px; }
+  #popup-root .el-autocomplete-suggestion__item:hover { background: #f5f7fa; }
+  /* ---- P4.3 学习经历（第二分区视图）：多条经历 = 同构表单条目组 ---- */
+  .edu-entry { border: 1px dashed #dcdfe6; border-radius: 4px; padding: 12px 14px 0; margin-bottom: 14px; }
   #popup-root .el-picker-panel { position: fixed; z-index: 2000; background: #fff; border: 1px solid #e4e7ed;
     border-radius: 4px; box-shadow: 0 6px 16px rgba(0, 0, 0, .12); padding: 10px 14px; width: 322px; }
   #popup-root .el-date-picker__header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
@@ -199,6 +206,18 @@
             </div>
           </div>
         </form>
+        <!-- P4.3 学习经历编辑态（第二分区视图，笔记 §6）：多组同构表单条目 + 「添加」按钮。
+             条目组（.edu-entry，行集与 id 约定见 expectations.json）由页面脚本按序生成，
+             id 后缀 -N 保证 label[for] 关联与 locator 唯一；重复组识别依赖条目同构签名。
+             红线：「添加」只由用户手动点击——插件只定位（findAddEntryButton），绝不点击。 -->
+        <form id="edu-form" class="el-form" autocomplete="off" onsubmit="return false;" hidden>
+          <div id="edu-entries"></div>
+          <div class="el-form-item form-actions">
+            <div class="el-form-item__content">
+              <button type="button" id="edu-add-btn" data-role="add-entry" class="el-button">添加</button>
+            </div>
+          </div>
+        </form>
       </section>
     </main>
 
@@ -222,7 +241,7 @@
 
   var SECTIONS = [
     { name: '个人信息', required: true, undone: true, implemented: true },
-    { name: '学习经历', required: true, undone: true, implemented: false },
+    { name: '学习经历', required: true, undone: true, implemented: true },
     { name: '学生团体、社会实践或工作经历', required: false, undone: true, implemented: false },
     { name: '奖励荣誉', required: false, undone: true, implemented: false },
     { name: '语言能力', required: false, undone: false, implemented: false },
@@ -247,6 +266,50 @@
     ['电子邮箱', 'zhangsan@example.com'],
     ['现居住城市', '河南-郑州-高新区']
   ];
+
+  // P4.3 学习经历只读卡片（学校名称/学历/学位/院系/研究方向 为「--」缺失信号；
+  // 行标签对应笔记 §6 编辑态行集的子集——夹具按任务书取学校名称/入学/毕业时间/学历/学位/院系/研究方向）
+  var EDU_CARD_ROWS = [
+    ['学校名称', '--'],
+    ['入学时间', '2019-09-01'],
+    ['毕业时间', '2023-06-30'],
+    ['学历', '--'],
+    ['学位', '--'],
+    ['院系', '--'],
+    ['研究方向', '--']
+  ];
+
+  // P4.3 autocomplete 建议数据（合成，含真站实测出现的校名风格；模拟远程过滤：含键入文本才返回）
+  var EDU_SUGGESTIONS = ['郑州大学', '郑州轻工业大学', '郑州财经学院', '郑州航空工业管理学院', '郑州师范学院'];
+
+  // P4.3 学习经历下拉选项（行定义 options 键 → 选项文本列表）
+  var EDU_SELECT_OPTIONS = {
+    level: ['专科', '本科', '硕士研究生', '博士研究生'],
+    degree: ['学士', '硕士', '博士']
+  };
+
+  // P4.3 学习经历编辑态行定义（label/控件/字段名；行序与真站 §6 对应，夹具取任务书指定行集：
+  // 搜索×1（学校名称 autocomplete）、日期×2（入学/毕业时间）、下拉×2（学历/学位）、文本×2（院系/研究方向））
+  var EDU_ROWS = [
+    { label: '学校名称', kind: 'autocomplete', field: 'school', options: null, required: true, placeholder: '请填写学校全称' },
+    { label: '入学时间', kind: 'date', field: 'start', options: null, required: true, placeholder: '请选择入学时间' },
+    { label: '毕业时间', kind: 'date', field: 'end', options: null, required: true, placeholder: '请选择毕业时间' },
+    { label: '学历', kind: 'select', field: 'level', options: 'level', required: false, placeholder: '请选择学历' },
+    { label: '学位', kind: 'select', field: 'degree', options: 'degree', required: false, placeholder: '请选择学位' },
+    { label: '院系', kind: 'text', field: 'dept', options: null, required: false, placeholder: '请填写院系名称' },
+    { label: '研究方向', kind: 'text', field: 'research', options: null, required: false, placeholder: '请填写研究方向' }
+  ];
+
+  // P4.3 保存回填：学习经历 input name 前缀（edu_<field>_<n>）→ 卡片行标签
+  var EDU_NAME_TO_LABEL = {
+    edu_school: '学校名称',
+    edu_start: '入学时间',
+    edu_end: '毕业时间',
+    edu_level: '学历',
+    edu_degree: '学位',
+    edu_dept: '院系',
+    edu_research: '研究方向'
+  };
 
   // el-select 选项（id → 选项文本列表）
   var SELECT_OPTIONS = {
@@ -297,9 +360,21 @@
     section: '个人信息',
     editing: false,
     card: CARD_ROWS.map(function (r) { return r.slice(); }),
-    cascade: { prov: null, city: null },
-    picker: { year: 2000, month: 1 } // 日期面板初始展示年月（合成，非「当前月」）
+    eduCard: EDU_CARD_ROWS.map(function (r) { return r.slice(); }), // P4.3 学习经历卡片（保存回填目标）
+    cascade: { prov: null, city: null }
   };
+
+  // 日期面板展示年月按输入各自维护（P4.3 泛化：出生日期 + 学习经历入学/毕业时间共用同一面板机制，
+  // 初始 2000 年 1 月，合成值非「当前月」）
+  var pickerStates = new Map();
+  function pickerStateFor(input) {
+    if (!pickerStates.has(input)) pickerStates.set(input, { year: 2000, month: 1 });
+    return pickerStates.get(input);
+  }
+
+  function currentCardRows() {
+    return state.section === '学习经历' ? state.eduCard : state.card;
+  }
 
   function $(id) { return document.getElementById(id); }
 
@@ -362,7 +437,7 @@
     note.hidden = true;
     $('edit-btn').hidden = false;
     rows.innerHTML = '';
-    state.card.forEach(function (pair) {
+    currentCardRows().forEach(function (pair) {
       var row = document.createElement('div');
       row.className = 'card-row';
       row.setAttribute('data-role', 'card-row');
@@ -390,11 +465,27 @@
   }
 
   // 进入编辑态：普通 input 按当前卡片回填（值为 -- 的留空）；
-  // 自定义控件（el-select/s-cascader/el-date-editor）保持空——夹具目的是让驱动演练面板交互，
-  // 若预填则驱动「值未变化」断言必然超时（真实站点预填字段走已有值保护跳过）。
+  // 自定义控件（el-select/s-cascader/el-date-editor/el-autocomplete）保持空——夹具目的是让驱动演练
+  // 面板交互，若预填则驱动「值未变化」断言必然超时（真实站点预填字段走已有值保护跳过）。
+  // P4.3：按分区切换「个人信息」(#edit-form) / 「学习经历」(#edu-form) 两套编辑表单。
   function enterEditForm() {
     var section = SECTIONS.filter(function (s) { return s.name === state.section; })[0];
     if (!section || !section.implemented) return;
+    $('edit-title').textContent = '编辑 · ' + state.section;
+    $('readonly-panel').hidden = true;
+    $('edit-panel').hidden = false;
+    state.editing = true;
+    if (state.section === '学习经历') {
+      $('edit-form').hidden = true;
+      $('edu-form').hidden = false;
+      // 条目组懒构建（首次进入学习经历编辑态才生成 1 条，同真站打开分区才渲染表单）：
+      // 页面加载态 #edu-entries 为空，解析器冒烟（visibilityCheck:false 全文档）不受学习经历表单影响
+      if (eduEntryCount === 0) appendEduEntry();
+      resetEduForm(); // 全部条目输入清空（条目数保持用户已添加的数量，模拟真站条目持久化）
+      return;
+    }
+    $('edu-form').hidden = true;
+    $('edit-form').hidden = false;
     Object.keys(CARD_TO_FIELD).forEach(function (label) {
       var input = $(CARD_TO_FIELD[label]);
       var v = cardValue(label);
@@ -405,18 +496,17 @@
       $(id).value = '';
     });
     state.cascade = { prov: null, city: null };
-    state.picker = { year: 2000, month: 1 };
-    $('edit-title').textContent = '编辑 · ' + state.section;
-    $('readonly-panel').hidden = true;
-    $('edit-panel').hidden = false;
-    state.editing = true;
+    pickerStates.set(birthInput, { year: 2000, month: 1 });
   }
 
   $('edit-btn').addEventListener('click', enterEditForm);
   $('cancel-btn').addEventListener('click', function () { exitEdit(); });
   $('save-btn').addEventListener('click', function () {
     // 保存 = 把编辑表单值写回只读卡片并退出编辑态（仅用户手动点击；插件绝不触发）
-    var inputs = $('edit-form').querySelectorAll('input[id^="field-"]');
+    // P4.3：按分区取对应表单与卡片（个人信息 #edit-form / 学习经历 #edu-form）
+    var isEdu = state.section === '学习经历';
+    var targetCard = isEdu ? state.eduCard : state.card;
+    var inputs = $(isEdu ? 'edu-form' : 'edit-form').querySelectorAll('input[id^="field-"]');
     Array.prototype.forEach.call(inputs, function (input) {
       var v = input.value.trim();
       if (!v) return; // 空值不覆盖卡片（-- 保持缺失信号）
@@ -426,9 +516,12 @@
         'field-native-place': '籍贯', 'field-birthdate': '出生日期', 'field-email': '电子邮箱',
         'field-idcard': '证件号码' }[input.id];
       label = label || byIdLabel;
+      if (!label && isEdu && input.name.indexOf('edu_') === 0) {
+        label = EDU_NAME_TO_LABEL[input.name.replace(/_\d+$/, '')] || null;
+      }
       if (!label) return;
-      for (var i = 0; i < state.card.length; i += 1) {
-        if (state.card[i][0] === label) { state.card[i][1] = v; break; }
+      for (var i = 0; i < targetCard.length; i += 1) {
+        if (targetCard[i][0] === label) { targetCard[i][1] = v; break; }
       }
     });
     exitEdit();
@@ -459,7 +552,8 @@
   document.addEventListener('mousedown', function (e) {
     if (!popupOpen()) return;
     var t = e.target;
-    if (t && t.closest && (t.closest('#popup-root') || t.closest('.el-select, .el-date-editor, .s-cascader'))) return;
+    // 触发器自身（含 P4.3 的 .el-autocomplete）不视为「外部点击」——与 Element Plus clickoutside 行为一致
+    if (t && t.closest && (t.closest('#popup-root') || t.closest('.el-select, .el-date-editor, .s-cascader, .el-autocomplete'))) return;
     closeAllPopups();
   });
 
@@ -472,28 +566,33 @@
   // 选项 .el-select-dropdown__item，点选项回填 value 并关面板（EP：值显示在 input.value）
   // --------------------------------------------------------------------------
 
+  // 弹出 el-select 下拉（P4.3 起抽出共用：个人信息三个 select + 学习经历学历/学位 select）
+  function openSelectDropdown(input, options) {
+    closeAllPopups();
+    var dd = document.createElement('div');
+    dd.className = 'el-select-dropdown el-popper';
+    dd.setAttribute('x-placement', 'bottom-start');
+    var ul = document.createElement('ul');
+    ul.className = 'el-select-dropdown__list';
+    options.forEach(function (text) {
+      var li = document.createElement('li');
+      li.className = 'el-select-dropdown__item' + (text === input.value ? ' selected' : '');
+      li.textContent = text;
+      li.addEventListener('click', function () {
+        input.value = text; // EP 行为：选中后 input.value = 选项文本；placeholder 不变
+        closeAllPopups();
+      });
+      ul.appendChild(li);
+    });
+    dd.appendChild(ul);
+    positionFixed(dd, input);
+    $('popup-root').appendChild(dd);
+  }
+
   Object.keys(SELECT_OPTIONS).forEach(function (id) {
     var input = $(id);
     input.addEventListener('click', function () {
-      closeAllPopups();
-      var dd = document.createElement('div');
-      dd.className = 'el-select-dropdown el-popper';
-      dd.setAttribute('x-placement', 'bottom-start');
-      var ul = document.createElement('ul');
-      ul.className = 'el-select-dropdown__list';
-      SELECT_OPTIONS[id].forEach(function (text) {
-        var li = document.createElement('li');
-        li.className = 'el-select-dropdown__item' + (text === input.value ? ' selected' : '');
-        li.textContent = text;
-        li.addEventListener('click', function () {
-          input.value = text; // EP 行为：选中后 input.value = 选项文本；placeholder 不变
-          closeAllPopups();
-        });
-        ul.appendChild(li);
-      });
-      dd.appendChild(ul);
-      positionFixed(dd, input);
-      $('popup-root').appendChild(dd);
+      openSelectDropdown(input, SELECT_OPTIONS[id]);
     });
   });
 
@@ -576,15 +675,22 @@
   }
 
   // --------------------------------------------------------------------------
-  // el-date-editor（出生日期）：面板 = .el-picker-panel.el-date-picker.el-popper，
+  // el-date-editor（P4.3 泛化：出生日期 + 学习经历入学/毕业时间共用同一面板机制）：
+  // 面板 = .el-picker-panel.el-date-picker.el-popper，
   // 头部 .el-date-picker__header（两个 .el-date-picker__header-label：年/月）+ 四个
   // .el-picker-panel__icon-btn（d-arrow=年、arrow=月）+ .el-date-table 日格（td.available）
   // --------------------------------------------------------------------------
 
   var birthInput = $('field-birthdate');
+  var activePickerInput = null; // 当前打开面板的日期输入（日格点击写回它）
+
+  function openDatePicker(input) {
+    activePickerInput = input;
+    renderDatePicker();
+  }
 
   birthInput.addEventListener('click', function () {
-    renderDatePicker();
+    openDatePicker(birthInput);
   });
 
   function pickerBtn(className, text, onClick) {
@@ -598,49 +704,52 @@
 
   function renderDatePicker() {
     closeAllPopups();
+    var p = pickerStateFor(activePickerInput);
     var panel = document.createElement('div');
     panel.className = 'el-picker-panel el-date-picker el-popper';
     var header = document.createElement('div');
     header.className = 'el-date-picker__header';
     header.appendChild(pickerBtn('el-picker-panel__icon-btn d-arrow-left', '«', function () {
-      state.picker.year -= 1;
+      p.year -= 1;
       renderDatePicker();
     }));
     header.appendChild(pickerBtn('el-picker-panel__icon-btn arrow-left', '‹', function () { shiftPickerMonth(-1); }));
     var yLabel = document.createElement('span');
     yLabel.className = 'el-date-picker__header-label';
-    yLabel.textContent = state.picker.year + ' 年';
+    yLabel.textContent = p.year + ' 年';
     var mLabel = document.createElement('span');
     mLabel.className = 'el-date-picker__header-label';
-    mLabel.textContent = state.picker.month + ' 月';
+    mLabel.textContent = p.month + ' 月';
     header.appendChild(yLabel);
     header.appendChild(mLabel);
     header.appendChild(pickerBtn('el-picker-panel__icon-btn arrow-right', '›', function () { shiftPickerMonth(1); }));
     header.appendChild(pickerBtn('el-picker-panel__icon-btn d-arrow-right', '»', function () {
-      state.picker.year += 1;
+      p.year += 1;
       renderDatePicker();
     }));
     panel.appendChild(header);
     panel.appendChild(buildDateTable());
-    positionFixed(panel, birthInput);
+    positionFixed(panel, activePickerInput);
     $('popup-root').appendChild(panel);
   }
 
   function shiftPickerMonth(delta) {
-    var m = state.picker.month + delta;
-    if (m < 1) { m = 12; state.picker.year -= 1; }
-    else if (m > 12) { m = 1; state.picker.year += 1; }
-    state.picker.month = m;
+    var p = pickerStateFor(activePickerInput);
+    var m = p.month + delta;
+    if (m < 1) { m = 12; p.year -= 1; }
+    else if (m > 12) { m = 1; p.year += 1; }
+    p.month = m;
     renderDatePicker();
   }
 
   function buildDateTable() {
+    var p = pickerStateFor(activePickerInput);
     var table = document.createElement('table');
     table.className = 'el-date-table';
     var tbody = document.createElement('tbody');
-    var firstWeekday = new Date(state.picker.year, state.picker.month - 1, 1).getDay(); // 0=周日
-    var daysInMonth = new Date(state.picker.year, state.picker.month, 0).getDate();
-    var daysInPrevMonth = new Date(state.picker.year, state.picker.month - 1, 0).getDate();
+    var firstWeekday = new Date(p.year, p.month - 1, 1).getDay(); // 0=周日
+    var daysInMonth = new Date(p.year, p.month, 0).getDate();
+    var daysInPrevMonth = new Date(p.year, p.month - 1, 0).getDate();
     var cells = [];
     var i;
     for (i = 0; i < firstWeekday; i += 1) {
@@ -670,7 +779,7 @@
         if (cell.cls === 'available') {
           (function (day) {
             td.addEventListener('click', function () {
-              birthInput.value = state.picker.year + '-' + pad2(state.picker.month) + '-' + pad2(day);
+              activePickerInput.value = p.year + '-' + pad2(p.month) + '-' + pad2(day);
               closeAllPopups();
             });
           })(cell.day);
@@ -683,15 +792,159 @@
     return table;
   }
 
-  // 模拟受控框架拒绝程序化直填：input/change 事件后立刻清空（面板路径是直接赋值，不派发事件，不受影响）
-  ['input', 'change'].forEach(function (evt) {
-    birthInput.addEventListener(evt, function () {
-      birthInput.value = '';
+  // 模拟受控框架拒绝程序化直填：input/change 事件后立刻清空（面板路径是直接赋值，不派发事件，不受影响）。
+  // P4.3：学习经历日期输入同样接入（驱动 fillZhaopinDate 走面板路径）。
+  function simulateControlledReject(input) {
+    ['input', 'change'].forEach(function (evt) {
+      input.addEventListener(evt, function () {
+        input.value = '';
+      });
     });
+  }
+
+  // 模拟受控框架拒绝程序化直填：input/change 事件后立刻清空（面板路径是直接赋值，不派发事件，不受影响）
+  simulateControlledReject(birthInput);
+
+  // --------------------------------------------------------------------------
+  // P4.3 学习经历编辑态（第二分区视图）：条目组构建 + autocomplete/日期/下拉接线 + 「添加」按钮
+  // --------------------------------------------------------------------------
+
+  var eduEntryCount = 0;
+
+  function eduInputId(field, n) {
+    return 'field-edu-' + field + '-' + n; // id 带 -N 后缀：label[for] 关联 + 多条目 locator 唯一
+  }
+
+  function buildEduRow(row, n) {
+    var item = document.createElement('div');
+    item.className = 'el-form-item';
+    var label = document.createElement('label');
+    label.className = 'el-form-item__label';
+    label.setAttribute('for', eduInputId(row.field, n));
+    label.textContent = row.label;
+    if (row.required) {
+      var star = document.createElement('i');
+      star.className = 'req';
+      star.textContent = '*';
+      label.appendChild(star);
+    }
+    item.appendChild(label);
+    var content = document.createElement('div');
+    content.className = 'el-form-item__content';
+    var input = document.createElement('input');
+    input.id = eduInputId(row.field, n);
+    input.name = 'edu_' + row.field + '_' + n;
+    input.className = 'el-input__inner';
+    input.type = 'text';
+    input.setAttribute('placeholder', row.placeholder);
+    if (row.required) input.required = true;
+    if (row.kind === 'autocomplete') {
+      // Element Plus autocomplete 结构（笔记 §6：学校名称=search_select）：
+      // .el-autocomplete > .el-input.el-input--suffix > input（驱动键入后弹 .el-autocomplete-suggestion）
+      var acWrap = document.createElement('div');
+      acWrap.className = 'el-autocomplete';
+      var acInput = document.createElement('div');
+      acInput.className = 'el-input el-input--suffix';
+      acInput.appendChild(input);
+      acWrap.appendChild(acInput);
+      content.appendChild(acWrap);
+      wireEduAutocomplete(input);
+    } else if (row.kind === 'date') {
+      var dateWrap = document.createElement('div');
+      dateWrap.className = 'el-date-editor el-input';
+      dateWrap.appendChild(input);
+      content.appendChild(dateWrap);
+      input.addEventListener('click', function () { openDatePicker(input); });
+      simulateControlledReject(input); // 与出生日期一致：直填被受控回滚 → 驱动走面板路径
+    } else if (row.kind === 'select') {
+      input.readOnly = true;
+      var selWrap = document.createElement('div');
+      selWrap.className = 'el-select apply-form-select__node';
+      var selInput = document.createElement('div');
+      selInput.className = 'el-input';
+      selInput.appendChild(input);
+      selWrap.appendChild(selInput);
+      content.appendChild(selWrap);
+      input.addEventListener('click', function () { openSelectDropdown(input, EDU_SELECT_OPTIONS[row.options]); });
+    } else {
+      var txtWrap = document.createElement('div');
+      txtWrap.className = 'el-input';
+      txtWrap.appendChild(input);
+      content.appendChild(txtWrap);
+    }
+    item.appendChild(content);
+    return item;
+  }
+
+  function buildEduEntry(n) {
+    var entry = document.createElement('div');
+    entry.className = 'edu-entry';
+    entry.setAttribute('data-role', 'edu-entry');
+    entry.id = 'edu-entry-' + n;
+    EDU_ROWS.forEach(function (row) {
+      entry.appendChild(buildEduRow(row, n));
+    });
+    return entry;
+  }
+
+  /** 追加一条空的教育经历条目（同构表单）。仅由用户点击「添加」触发；插件绝不调用（红线）。 */
+  function appendEduEntry() {
+    eduEntryCount += 1;
+    $('edu-entries').appendChild(buildEduEntry(eduEntryCount));
+  }
+
+  function wireEduAutocomplete(input) {
+    var timer = null;
+    input.addEventListener('input', function () {
+      if (timer) clearTimeout(timer);
+      var q = (input.value || '').trim();
+      if (!q) {
+        closeAllPopups();
+        return;
+      }
+      timer = setTimeout(function () {
+        // 模拟远程检索：键入 600ms 后返回包含键入文本的建议（真站实测 ~1.2s 内弹出，笔记 §6）
+        var hits = EDU_SUGGESTIONS.filter(function (s) { return s.indexOf(q) !== -1; });
+        renderAutocompletePopper(input, hits);
+      }, 600);
+    });
+  }
+
+  function renderAutocompletePopper(input, items) {
+    closeAllPopups();
+    if (!items.length) return;
+    var popper = document.createElement('div');
+    popper.className = 'el-autocomplete-suggestion el-popper apply-autocomplete'; // 含 apply-autocomplete 前缀（笔记 §6）
+    var ul = document.createElement('ul');
+    ul.className = 'el-autocomplete-suggestion__list';
+    items.forEach(function (text) {
+      var li = document.createElement('li');
+      li.className = 'el-autocomplete-suggestion__item';
+      li.textContent = text;
+      li.addEventListener('click', function () {
+        input.value = text; // EP 行为：点选建议后 input.value = 建议文本
+        closeAllPopups();
+      });
+      ul.appendChild(li);
+    });
+    popper.appendChild(ul);
+    positionFixed(popper, input);
+    $('popup-root').appendChild(popper);
+  }
+
+  function resetEduForm() {
+    Array.prototype.forEach.call($('edu-entries').querySelectorAll('input'), function (input) {
+      input.value = '';
+    });
+  }
+
+  $('edu-add-btn').addEventListener('click', function () {
+    // 红线：新增条目由用户决定——插件/驱动只定位「添加」按钮（findAddEntryButton），绝不点击
+    appendEduEntry();
   });
 
   // --------------------------------------------------------------------------
-  // 启动：默认展示「个人信息」只读卡片
+  // 启动：默认展示「个人信息」只读卡片（学习经历条目组在首次进入该分区编辑态时懒构建）
   // --------------------------------------------------------------------------
 
   renderSectionList();

@@ -9,6 +9,10 @@
 // - ControlType 新增自定义控件类型 panel_select / region_cascade / date_panel（§3.1 平台适配行，
 //   由 generic 解析器按 data-role / readonly 启发识别，fill/executor 分派到 src/drivers/panel）
 // - ParseSummary.missingOnPage：适配器 readCardMissing 附加的「页面显示未填」标签集合
+// P4.3 增量：
+// - ControlType 新增 search_select（搜索下拉，docs/adapter-guide.md §3.1 平台适配行；
+//   识别：input 上溯 .el-autocomplete 或 data-role="autocomplete" 夹具约定，
+//   fill/executor 分派到 src/drivers/panel 的 fillAutocomplete）
 
 export type ControlType =
   | 'text'
@@ -29,7 +33,8 @@ export type ControlType =
   | 'file'
   | 'panel_select'
   | 'region_cascade'
-  | 'date_panel';
+  | 'date_panel'
+  | 'search_select';
 
 /** §2：解析器输出必须携带每条信息的来源（label/name/placeholder/…） */
 export type LabelSource =

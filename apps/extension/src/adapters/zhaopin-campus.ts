@@ -8,6 +8,10 @@
 //   籍贯 placeholder=「请按照要求填写」）；
 // - 编辑态表单容器识别用 .el-form（笔记 §1：智联编辑态 = Element Plus el-form）；
 // - 「取 消」按钮文本匹配 /^取\s*消$/（按钮内文案带空白）。
+// P4.3 学习经历分区（笔记 §6/§7 + 任务书）：
+// - 补编辑态行标签映射常量 EDU_ROW_ALIASES（仅常量+注释；匹配走通用 resolver，本适配器不加新匹配路径）；
+// - 「添加」按钮识别 findAddEntryButton（文本 /^添加$/）——只定位、绝不点击：页面条目少于资料记录时
+//   由面板提示用户手动点「添加」（红线：新增条目由用户决定）。
 //
 // 红线（adapter-zhaopin-campus.md §2/§6 + architecture.md 安全边界）：
 // - 本适配器绝不点击「保 存」「预览」「立即投递」——保存由用户确认，投递/预览永不点击；
@@ -66,6 +70,42 @@ export function lookupSection(name: string): SectionMapping | null | undefined {
   }
   return undefined;
 }
+
+// ---------------------------------------------------------------------------
+// P4.3 学习经历编辑态行标签映射（docs/adapter-zhaopin-dom-notes.md §6 表格，任务书指定 key）
+// ---------------------------------------------------------------------------
+
+/**
+ * 学习经历编辑态行标签（.el-form-item__label 文本）→ 资料侧字段 key（education.*，field-catalog v1）。
+ * 仅常量+注释：行匹配走通用 resolver（按 label 文本/别名匹配，本适配器不加新匹配代码路径）；
+ * 本常量是「真站行标签 ↔ 我们字段」的对照记录，供 resolver 别名接入与人工核对。
+ *
+ * 控件类型对照（笔记 §6）：学校名称=search_select（Element Plus autocomplete）、
+ * 入学/毕业时间=date_panel（el-date-editor）、学制时间/受教育类型/学位/学历/是否有补考情况=
+ * panel_select（el-input--suffix）、研究方向/院系/专业课程=text（el-input）、
+ * 专业疑似 search_select（P4.3 后实测确认，暂不列入）。
+ *
+ * 不映射的行（笔记 §6，application 级语义，由面板提示用户自行确认）：
+ * 「本教育阶段是否为2027年应届毕业生（…含时间窗的超长标签…）」—— application 级标记，
+ * 不属于单条 education 记录，不映射到 education.*。
+ */
+export const EDU_ROW_ALIASES: Record<string, string> = {
+  学校名称: 'education.school_name',
+  入学时间: 'education.start_date',
+  毕业时间: 'education.end_date',
+  // 学制时间为下拉选值（笔记 §6 el-input--suffix）：若选值为「四年」类文本需先映射枚举
+  // （资料侧 schooling_years 的取值/单位待真站确认）再接入 resolver，暂记 key 占位。
+  学制时间: 'education.schooling_years',
+  受教育类型: 'education.education_mode',
+  学位: 'education.degree',
+  学历: 'education.education_level',
+  研究方向: 'education.research_direction',
+  院系: 'education.department',
+  专业: 'education.major',
+  专业课程: 'education.courses',
+  // 是否有补考情况为下拉（笔记 §6）：资料侧语义（有无/次数）与选值枚举待真站确认后接入 resolver。
+  是否有补考情况: 'education.failed_courses_count',
+};
 
 // ---------------------------------------------------------------------------
 // DOM 薄壳（浏览器路径，主会话夹具验证；不做 DOM 单测）
@@ -283,6 +323,23 @@ export async function exitEditCancel(): Promise<void> {
   if (!closed) {
     throw new Error(`[zhaopin] 点击「取 消」后编辑态未退出（等待 ${PANEL_TIMEOUT_MS}ms）`);
   }
+}
+
+/**
+ * 「添加」按钮（学习经历等多条目分区，笔记 §6：重复条目新增按钮文本=「添加」）。
+ * 文本精确匹配 /^添加$/（NFKC 归一化后，容忍按钮内空白）；返回第一个可见且未禁用的按钮元素。
+ *
+ * 红线：本函数只定位、绝不点击——新增教育经历条目由用户手动决定（任务书 P4.3：填充流程遇到
+ * 「页面条目少于资料记录」时，面板据此提示用户手动点「添加」，插件代码没有任何调用点点击它）。
+ */
+export function findAddEntryButton(doc: Document): HTMLElement | null {
+  const addRe = /^添加$/;
+  const nodes = doc.querySelectorAll<HTMLElement>('button, a, [role="button"], .el-button');
+  for (const el of Array.from(nodes)) {
+    if (!isVisible(el) || el.hasAttribute('disabled')) continue;
+    if (addRe.test((el.textContent ?? '').normalize('NFKC').trim())) return el;
+  }
+  return null;
 }
 
 interface CardRow {

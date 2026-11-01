@@ -1,12 +1,14 @@
 // P4.1 驱动/适配器纯逻辑单测：node 直跑（无需 jsdom/浏览器）。
 // 覆盖：
 //   - panel.ts   归一化文本匹配（normalizeOptionText / matchOption / matchOptionText / matchOptionTextLoose）
+//   - panel.ts   autocomplete 建议定位（bestSuggestion：精确>前缀>包含，P4.3 fillAutocomplete 纯函数内核）
 //   - panel.ts   地区路径拆段与等价（splitRegionPath / regionSegmentEquivalent / regionEquivalent）
 //   - panel.ts   日期数值等价（dateEquivalent，FIX-A：executor 回读与 fillZhaopinDate 共用）
 //   - zhaopin-campus.ts  分区映射（SECTION_MAP / lookupSection / normalizeSectionName）
-// DOM 交互部分（openPanelSelect / fillDateInput / fillRegionCascade / enterEdit / enterSection /
-// readCardMissing 等）是依赖真实浏览器事件时序与布局的薄壳，按任务书不做 DOM 单测，
-// 由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上浏览器验证（见 expectations.json driverExpectations）。
+//   - zhaopin-campus.ts  学习经历行标签映射（EDU_ROW_ALIASES 快照，P4.3 仅常量+注释）
+// DOM 交互部分（openPanelSelect / fillAutocomplete / fillDateInput / fillRegionCascade / enterEdit /
+// enterSection / findAddEntryButton 等）是依赖真实浏览器事件时序与布局的薄壳，按任务书不做 DOM 单测，
+// 由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations）。
 // 用法：cd apps/extension && npm run test:drivers （或 node scripts/drivers-unit.mjs）
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -98,6 +100,31 @@ eq('matchOption 无命中 → null', panel.matchOption('不存在的选项', GEN
 eq('matchOption 空目标 → null', panel.matchOption('', GENDER_OPTS), null);
 eq('matchOption 空数组 → null', panel.matchOption('男', []), null);
 eq('matchOption 精确优先于宽松', panel.matchOption('满族', ['满族人', '满族']), '满族');
+
+// ---------------------------------------------------------------------------
+// 1b) autocomplete 建议定位（bestSuggestion，P4.3：归一化后 精确 > 前缀 > 包含，同轮按数组序；
+//     fillAutocomplete 的纯函数内核，无命中 null——不静默取近似值）
+// ---------------------------------------------------------------------------
+
+const SCHOOL_OPTS = ['郑州大学', '郑州轻工业大学', '郑州财经学院', '郑州航空工业管理学院', '郑州师范学院'];
+
+// 精确（≥6 用例中的核心路径：键入全称 → 同名建议命中）
+eq('bestSuggestion 精确命中', panel.bestSuggestion('郑州轻工业大学', SCHOOL_OPTS), '郑州轻工业大学');
+eq('bestSuggestion 精确命中不受位置影响（精确赢过靠前的前缀项）', panel.bestSuggestion('河南大学', ['河南大学（郑州校区）', '河南大学']), '河南大学');
+eq('bestSuggestion 归一化空白后精确命中', panel.bestSuggestion('郑州 轻工业大学', ['郑州大学', '郑州轻工业大学']), '郑州轻工业大学');
+eq('bestSuggestion 全角归一化后精确命中', panel.bestSuggestion('ＺＺＵ', ['zzu', '郑州大学']), 'zzu');
+// 前缀（一方以另一方开头：键入前缀出全称 / 站点带后缀变体）
+eq('bestSuggestion 前缀命中（目标为建议前缀，键入「郑州」）', panel.bestSuggestion('郑州', SCHOOL_OPTS), '郑州大学');
+eq('bestSuggestion 前缀命中（建议为目标加后缀变体，校区括注）', panel.bestSuggestion('郑州轻工业大学', ['郑州轻工业大学（科学校区）', '郑州大学']), '郑州轻工业大学（科学校区）');
+eq('bestSuggestion 前缀轮优先于包含轮', panel.bestSuggestion('郑州大学', ['新郑州大学（独立学院）', '郑州大学（南校区）']), '郑州大学（南校区）');
+// 包含（宽松兜底：括注/简称差异）
+eq('bestSuggestion 包含命中（建议包含目标片段）', panel.bestSuggestion('轻工业', ['河南农业大学', '郑州轻工业大学']), '郑州轻工业大学');
+eq('bestSuggestion 包含命中（目标含建议，目标带括注）', panel.bestSuggestion('郑州轻工业大学（郑州）', ['轻工业大学']), '轻工业大学');
+// 无命中 / 边界
+eq('bestSuggestion 无命中 → null', panel.bestSuggestion('清华大学', SCHOOL_OPTS), null);
+eq('bestSuggestion 空目标 → null', panel.bestSuggestion('', SCHOOL_OPTS), null);
+eq('bestSuggestion 空建议数组 → null', panel.bestSuggestion('郑州大学', []), null);
+eq('bestSuggestion 空白建议项跳过', panel.bestSuggestion('郑州大学', ['  ', '郑州大学']), '郑州大学');
 
 // ---------------------------------------------------------------------------
 // 2) 地区路径拆段（fillRegionCascade 两种格式都接受）
@@ -210,6 +237,33 @@ for (const key of Object.keys(zhaopin.SECTION_MAP)) {
 }
 
 // ---------------------------------------------------------------------------
+// 6) EDU_ROW_ALIASES 学习经历编辑态行标签映射（P4.3，笔记 §6 表格；仅常量，匹配走通用 resolver）
+// ---------------------------------------------------------------------------
+
+// 全量快照：真站行标签新增/变化必须显式更新本用例
+eq(
+  'EDU_ROW_ALIASES 全量快照',
+  zhaopin.EDU_ROW_ALIASES,
+  {
+    学校名称: 'education.school_name',
+    入学时间: 'education.start_date',
+    毕业时间: 'education.end_date',
+    学制时间: 'education.schooling_years',
+    受教育类型: 'education.education_mode',
+    学位: 'education.degree',
+    学历: 'education.education_level',
+    研究方向: 'education.research_direction',
+    院系: 'education.department',
+    专业: 'education.major',
+    专业课程: 'education.courses',
+    是否有补考情况: 'education.failed_courses_count',
+  },
+);
+check('EDU_ROW_ALIASES 覆盖笔记 §6 的 13 行中除 application 级外的全部映射行', Object.keys(zhaopin.EDU_ROW_ALIASES).length === 12);
+check('EDU_ROW_ALIASES 所有 key 均映射到 education.*', Object.values(zhaopin.EDU_ROW_ALIASES).every((v) => v.startsWith('education.')));
+check('EDU_ROW_ALIASES 不含应届生超长标签（application 级不映射）', !Object.keys(zhaopin.EDU_ROW_ALIASES).some((k) => k.includes('应届')));
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -217,6 +271,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / 地区拆段与等价 / 日期数值等价 / SECTION_MAP）`);
-console.log('说明：DOM 薄壳（openPanelSelect/fillDateInput/fillRegionCascade/enterEdit 等）不在本脚本覆盖，');
-console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上浏览器验证。');
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / SECTION_MAP / EDU_ROW_ALIASES）`);
+console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/findAddEntryButton 等）不在本脚本覆盖，');
+console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations）。');

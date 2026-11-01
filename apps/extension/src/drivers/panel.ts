@@ -1,8 +1,9 @@
-// 自定义控件面板驱动（P4.2 按真站校准重构，docs/adapter-zhaopin-dom-notes.md 为唯一事实来源）：
-// 智联编辑态 = Element Plus（el-select / el-date-editor / el-form）+ 自研 s-cascader（笔记 §1）。
-// 本驱动只做「清场 → 点击行 input → 等可见弹层 → 点选项/日格 → 断言行 input 值更新」。
+// 自定义控件面板驱动（P4.2 按真站校准重构、P4.3 补 autocomplete，docs/adapter-zhaopin-dom-notes.md
+// 为唯一事实来源）：智联编辑态 = Element Plus（el-select / el-date-editor / el-autocomplete / el-form）
+// + 自研 s-cascader（笔记 §1）。本驱动只做「清场 → 操作行 input → 等可见弹层 → 点选项/建议项/日格
+// → 断言行 input 值更新」。
 //
-// 真站校准要点（笔记 §2/§3，全部落入实现）：
+// 真站校准要点（笔记 §2/§3/§6，全部落入实现）：
 // - 弹层 body 级挂载、position:fixed —— 可见性判定用 getBoundingClientRect>0 + computedStyle
 //   （display/visibility/opacity），禁用 offsetParent（fixed 元素 offsetParent 恒为 null，§2.1）；
 // - placeholder 不可作定位器（性别 placeholder=当前值、籍贯=「请按照要求填写」，§2.1/§2.3）——
@@ -10,18 +11,22 @@
 // - 防串面板（§3）：打开目标面板前先 closeAllPoppers()（Escape 于 document + 点 body 空白），
 //   且每次点选后断言目标行 input 值更新——旧面板残留导致写入错面板时在此显式失败；
 // - 值绑定疑点（§3）：点击统一走 pointerTap 手势（pointerdown/pointerup + click 组合），
-//   切换实验只改 pointerTap 一处；导出 dispatchPointer 供「弹层选项与日格」使用（红线约束调用点）。
+//   切换实验只改 pointerTap 一处；导出 dispatchPointer 供「弹层选项、建议项与日格」使用（红线约束调用点）。
+// - P4.3 autocomplete（§6）：学校名称 = Element Plus autocomplete——focus + 原生 setter 键入 +
+//   input 事件 → 远程建议（真站 ~1.2s）弹出 .el-autocomplete-suggestion.el-popper，建议项 li/[class*=item]；
+//   驱动 fillAutocomplete：键入 → 轮询「本次新弹出」的建议面板（远程延迟计入轮询窗口）→ bestSuggestion
+//   归一化匹配 → dispatchPointer 点建议项 → 断言行值=所选建议。
 //
 // 正确性规则（docs/adapter-guide.md §3.2）：等待一律「轮询 + 超时」（默认 ≤3s，禁无限等待）；
 // 每次断言重新按 locator 定位输入框（DOM 重绘旧引用一律作废）；级联逐级以下级容器出现为继续条件。
-// 红线：绝不点击保存/投递/提交类按钮；dispatchPointer 只作用于弹层选项与日格；
+// 红线：绝不点击保存/投递/提交类按钮；dispatchPointer 只作用于弹层选项、autocomplete 建议项与日格；
 //       Enter 仅在日期直填路径对目标 input 派发（组件内确认，非表单提交，任务书明确要求）。
 //
 // 失败语义：函数返回 Promise<boolean>（true=完成）；失败一律 throw Error（message 带 selector 与
 // 上下文），调用方（fill/executor）catch 后转 failed(reason)。
-// 纯函数（normalizeOptionText/matchOption/matchOptionText/splitRegionPath/regionEquivalent/
-// dateEquivalent 等）导出供 scripts/drivers-unit.mjs 做 node 直跑单测；DOM 部分由主会话在
-// tests/fixtures/forms/zhaopin-like/（Element Plus / s-cascader 真实类名夹具）上验证。
+// 纯函数（normalizeOptionText/matchOption/matchOptionText/bestSuggestion/splitRegionPath/
+// regionEquivalent/dateEquivalent 等）导出供 scripts/drivers-unit.mjs 做 node 直跑单测；DOM 部分由主
+// 会话在 tests/fixtures/forms/zhaopin-like/（Element Plus / s-cascader 真实类名夹具）上验证。
 
 import type { FieldLocator } from '../parser/types';
 
@@ -60,6 +65,34 @@ export function matchOption(text: string, options: string[]): string | null {
   }
   for (const option of options) {
     if (matchOptionTextLoose(text, option)) return option;
+  }
+  return null;
+}
+
+/**
+ * 任务书签名（P4.3）：autocomplete 建议定位（fillAutocomplete 的纯函数内核，导出供单测）。
+ * 目标与建议文本均先 normalizeOptionText 归一化，再按三轮优先级取第一个命中（同轮按数组序）：
+ * 1. 精确：归一化相等（真站建议含目标全称的场景，如键入「郑州轻工业大学」→ 同名建议）；
+ * 2. 前缀：一方以另一方开头（键入前缀出全称「郑州」→「郑州大学」；站点带后缀变体
+ *    「郑州轻工业大学」→「郑州轻工业大学（科学校区）」；双向以同时覆盖两类）；
+ * 3. 包含：互相包含的宽松兜底（如目标带校区括注「郑州轻工业大学（郑州）」而建议为简称）。
+ * 无命中返回 null（调用方报错并列出全部建议，不静默取近似值）。
+ */
+export function bestSuggestion(target: string, items: string[]): string | null {
+  const t = normalizeOptionText(target);
+  if (!t || !items.length) return null;
+  for (const item of items) {
+    if (normalizeOptionText(item) === t) return item;
+  }
+  for (const item of items) {
+    const n = normalizeOptionText(item);
+    if (!n) continue;
+    if (n.startsWith(t) || t.startsWith(n)) return item;
+  }
+  for (const item of items) {
+    const n = normalizeOptionText(item);
+    if (!n) continue;
+    if (n.includes(t) || t.includes(n)) return item;
   }
   return null;
 }
@@ -370,6 +403,101 @@ async function waitForElSelectUpdate(
     );
   }
   return hit;
+}
+
+// ---------------------------------------------------------------------------
+// autocomplete（笔记 §6，P4.3）：Element Plus autocomplete 搜索下拉（search_select）
+// ---------------------------------------------------------------------------
+
+const AUTOCOMPLETE_POPPER_SELECTOR = '.el-autocomplete-suggestion';
+/** 建议项选择器（笔记 §6：建议项 li/[class*=item]）：li 优先，无 li 再回退 [class*=item] */
+const AUTOCOMPLETE_ITEM_SELECTORS = ['li', '[class*="item"]'] as const;
+
+/** 建议面板内收集可用建议项：li 优先、回退 [class*=item]；跳过 disabled 与不可见项 */
+function collectAutocompleteItems(popper: HTMLElement): HTMLElement[] {
+  for (const selector of AUTOCOMPLETE_ITEM_SELECTORS) {
+    const items = Array.from(popper.querySelectorAll<HTMLElement>(selector)).filter((el) => {
+      if (el.hasAttribute('disabled') || el.classList.contains('is-disabled')) return false;
+      return isDomVisible(el);
+    });
+    if (items.length) return items;
+  }
+  return [];
+}
+
+/**
+ * autocomplete（search_select）驱动（笔记 §6 实测序列）：
+ * closeAllPoppers（防串面板）→ focus + 原生 setter 键入目标文本（触发 input 事件，EP 由此
+ * fetch-suggestions）→ 轮询「本次新弹出」的可见 .el-autocomplete-suggestion（≤3s，远程数据
+ * 延迟计入轮询窗口，真站实测 ~1.2s；旧面板残留一律不计入，笔记 §3）→ 取其 li/[class*=item]
+ * 文本列表 → bestSuggestion（精确>前缀>包含）定位建议项 → dispatchPointer 点击 →
+ * 断言目标行 input 值=所选建议。
+ * 红线：dispatchPointer 只作用于建议项（本函数内唯一调用点）；无匹配建议时报错并列出全部
+ * 建议，不静默取近似值。
+ */
+export async function fillAutocomplete(input: FieldLocator, text: string): Promise<boolean> {
+  if (!normalizeOptionText(text)) {
+    throw new Error(`[panel] autocomplete 目标文本为空（input ${input.selector}）`);
+  }
+  await closeAllPoppers(); // 防串面板（笔记 §3）
+  const inputEl = locateInput(input);
+  // 快照必须在「键入」之前：建议面板由 input 事件异步弹出（远程延迟），先拍才不会把新面板当残留
+  const preExisting = new Set(visibleEls(AUTOCOMPLETE_POPPER_SELECTOR));
+  inputEl.focus();
+  setNativeValue(inputEl, text); // 原生 setter 键入 + input/change 事件（受控组件正确性）
+  const popper = await pollUntil(() => {
+    const poppers = visibleEls(AUTOCOMPLETE_POPPER_SELECTOR);
+    return poppers.find((p) => !preExisting.has(p)) ?? null; // 只认本次键入弹出的面板
+  }, PANEL_TIMEOUT_MS);
+  if (!popper) {
+    throw new Error(
+      `[panel] 等待 autocomplete 建议面板超时（${PANEL_TIMEOUT_MS}ms，键入「${text}」后 ${AUTOCOMPLETE_POPPER_SELECTOR} 未新弹出——若真站偶发，多为远程检索超时，input ${input.selector}）`,
+    );
+  }
+  const itemEls = collectAutocompleteItems(popper);
+  if (!itemEls.length) {
+    throw new Error(
+      `[panel] autocomplete 建议面板内无可用建议项（li / [class*=item] 均为空或不可见，input ${input.selector}）`,
+    );
+  }
+  const texts = itemEls.map((el) => (el.textContent ?? '').trim());
+  const best = bestSuggestion(text, texts);
+  if (!best) {
+    throw new Error(
+      `[panel] 建议项与目标「${text}」无归一化匹配（精确/前缀/包含均未命中；建议=[${texts.join(' | ')}]，input ${input.selector}）`,
+    );
+  }
+  const wanted = normalizeOptionText(best);
+  const target =
+    itemEls.find((el) => normalizeOptionText(el.textContent ?? '') === wanted) ?? null;
+  if (!target) {
+    throw new Error(
+      `[panel] 已匹配建议「${best}」但未能在建议面板中重新定位对应建议项（input ${input.selector}）`,
+    );
+  }
+  dispatchPointer(target); // 建议项点击（红线允许的调用点）
+  const hit = await pollUntil(() => {
+    let el: HTMLInputElement;
+    try {
+      el = locateInput(input);
+    } catch {
+      return null; // 重绘间隙暂时定位不到 → 继续轮询，由超时兜底
+    }
+    const value = el.value ?? '';
+    return normalizeOptionText(value) === wanted ? value : null;
+  }, PANEL_TIMEOUT_MS);
+  if (hit === null) {
+    let now = '';
+    try {
+      now = locateInput(input).value ?? '';
+    } catch {
+      // 保持空串用于报错上下文
+    }
+    throw new Error(
+      `[panel] autocomplete 建议项「${best}」点击后目标行值未更新（等待 ${PANEL_TIMEOUT_MS}ms，当前「${now}」，input ${input.selector}）——若其他字段被写入，多为弹层串面板（笔记 §3）`,
+    );
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------

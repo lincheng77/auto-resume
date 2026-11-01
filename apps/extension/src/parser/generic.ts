@@ -36,11 +36,13 @@ const REQUIRED_CLASS_RE = /(?:^|\s)(?:is-)?required(?:\s|$)/;
 const DOC_POSITION_FOLLOWING = 4;
 const DOC_POSITION_PRECEDING = 2;
 
-/** P4.1 自定义控件 data-role 约定 → 控件类型（P4.2 起 Element Plus 结构特征优先于本表，见 detectCustomControlType） */
+/** P4.1 自定义控件 data-role 约定 → 控件类型（P4.2 起 Element Plus 结构特征优先于本表，见 detectCustomControlType）；
+ *  P4.3 增 autocomplete → search_select（真站 el-input--suffix 变体无 .el-autocomplete 包裹时的夹具约定） */
 const PANEL_DATA_ROLE_MAP: Record<string, ControlType> = {
   'panel-select': 'panel_select',
   cascader: 'region_cascade',
   'date-panel': 'date_panel',
+  autocomplete: 'search_select',
 };
 
 interface ControlUnit {
@@ -156,7 +158,11 @@ function closestMatches(el: Element, selector: string): boolean {
  * 1. P4.2 Element Plus 结构特征（真站校准，docs/adapter-zhaopin-dom-notes.md §1/§2；优先级高于 data-role）：
  *    input 上溯 .el-select → panel_select；上溯 .el-date-editor → date_panel；
  *    上溯 .s-cascader（或行 .el-form-item 内含 .s-cascader）→ region_cascade；
- * 2. data-role 属性（P4.1 夹具约定）：panel-select→panel_select、cascader→region_cascade、date-panel→date_panel；
+ *    P4.3（笔记 §6/§7）：input 上溯 .el-autocomplete → search_select（Element Plus autocomplete，
+ *    如学习经历「学校名称」——键入后弹出 .el-autocomplete-suggestion 建议面板）；
+ * 2. data-role 属性（P4.1 夹具约定）：panel-select→panel_select、cascader→region_cascade、
+ *    date-panel→date_panel、autocomplete→search_select（P4.3：真站为 el-input--suffix 变体、
+ *    无 .el-autocomplete 包裹时由夹具/站点在 input 上显式标注）；
  * 3. 回退启发：input[readonly] 或 aria-readonly="true" —— 日期类输入→date_panel，
  *    文本类输入→panel_select（智联下拉/级联外观一致，级联无法凭外观识别，必须显式特征）。
  * 以上均未命中的其他 data-role 值不属于本约定，返回 null 走原生识别。
@@ -165,6 +171,7 @@ export function detectCustomControlType(input: HTMLInputElement): ControlType | 
   // 1) Element Plus 结构特征（真站校准，优先级高于 data-role）
   if (closestMatches(input, '.el-select')) return 'panel_select';
   if (closestMatches(input, '.el-date-editor')) return 'date_panel';
+  if (closestMatches(input, '.el-autocomplete')) return 'search_select'; // P4.3 autocomplete（学校名称等）
   if (closestMatches(input, '.s-cascader')) return 'region_cascade';
   const row = input.closest('.el-form-item');
   if (row && row.querySelector('.s-cascader')) return 'region_cascade'; // 行含 s-cascader（触发器未被包裹的站点变体）

@@ -1,6 +1,6 @@
 {
   "fixture": "zhaopin-like",
-  "description": "智联网申风格夹具（P4.2 真站校准结构，全部合成数据）：右侧分区列表 + 左侧只读卡片（-- 缺失信号）+ 编辑态 Element Plus / s-cascader 真实类名表单（el-select×3 / s-cascader×1 / el-date-editor×1 / 普通 input×4）。「保 存」「取 消」只由用户点击。",
+  "description": "智联网申风格夹具（P4.2 真站校准结构 + P4.3 学习经历分区，全部合成数据）：右侧分区列表 + 左侧只读卡片（-- 缺失信号）+ 编辑态 Element Plus / s-cascader 真实类名表单（el-select×3 / s-cascader×1 / el-date-editor×1 / 普通 input×4；学习经历分区 = 学校名称 autocomplete + 日期×2 + 下拉×2 + 文本×2 + 「添加」按钮）。「保 存」「取 消」「添加」只由用户点击。",
   "urlPath": "/fixtures/forms/zhaopin-like/",
   "notes": [
     "页面加载时 history.replaceState 到 /scrd/resume?fixture=zhaopin-like —— 适配器 detect 要求路径前缀 /scrd/resume（docs/adapter-zhaopin-campus.md §1），因此解析摘要 url 显示为 /scrd/resume 而非 /fixtures/ 路径",
@@ -10,9 +10,13 @@
     "真站陷阱复刻（笔记 §2.1）：性别 select 的 placeholder=「男」（已选值 select 的 placeholder=当前值）——placeholder 不可作定位器，也不可作为成功信号（驱动断言只认「变化后的 placeholder」）",
     "日期字段程序化直填被受控回滚（input/change 后清空），fillZhaopinDate 必须走面板路径：面板初始 2000 年 1 月，翻页箭头 d-arrow（年）/arrow（月）+ .el-date-table td.available 日格",
     "级联（籍贯）为自研 s-cascader：三级 .s-cascader__first/second/third-level，第三级为 .s-cascader__select-button-wrapper 按钮列表（无 .s-cascader__option，兜底路径）；选区后输入框回填站点简称组合「省-市-区」，驱动最终断言走地区段等价",
-    "弹层全部 body 级挂载（#popup-root）且 position:fixed：关闭行为对齐 Element Plus（document Escape / 点击弹层与触发器以外区域）——驱动 openElSelect/fillSCascader/fillZhaopinDate 打开面板前先 closeAllPoppers（防串面板，笔记 §3）",
+    "弹层全部 body 级挂载（#popup-root）且 position:fixed：关闭行为对齐 Element Plus（document Escape / 点击弹层与触发器以外区域）——驱动 openElSelect/fillAutocomplete/fillSCascader/fillZhaopinDate 打开面板前先 closeAllPoppers（防串面板，笔记 §3）",
     "fieldId 按编辑表单文档顺序（f_0001 起）；locator 由 generic 解析器构建（id 唯一 → #field-* 形式）",
-    "缺失集合（readCardMissing）在只读卡片态读取：性别/籍贯/健康状况 三项值为 --"
+    "缺失集合（readCardMissing）在只读卡片态读取：性别/籍贯/健康状况 三项值为 --",
+    "P4.3 学习经历第二分区视图：SECTIONS[学习经历].implemented=true；编辑态 = #edu-form（.el-form）内 #edu-entries 的 .edu-entry 同构条目组（首次进入该分区编辑态时懒构建 1 条——同真站打开分区才渲染表单，页面加载态 #edu-entries 为空、全文档解析不受影响；用户点「添加」可追加）+「添加」按钮（#edu-add-btn，文本 /^添加$/，只由用户点击）",
+    "P4.3 学习经历行集（任务书指定子集，input id 后缀 -N）：学校名称=search_select（.el-autocomplete > .el-input.el-input--suffix > input，placeholder「请填写学校全称」）、入学时间/毕业时间=date_panel（受控回滚 → 面板路径）、学历/学位=panel_select（readonly 触发 el-select 弹层）、院系/研究方向=text；笔记 §6 其余行未入夹具——学制时间/受教育类型/是否有补考情况见适配器 EDU_ROW_ALIASES 注释，应届生超长标签=application 级不映射，专业疑似 search_select 待真站实测确认",
+    "P4.3 学校名称 autocomplete 模拟远程：键入（input 事件）后 600ms 弹出 .el-autocomplete-suggestion.el-popper（含 apply-autocomplete 前缀，笔记 §6），建议项 li.el-autocomplete-suggestion__item×5（郑州大学/郑州轻工业大学/郑州财经学院/郑州航空工业管理学院/郑州师范学院，按「包含键入文本」远程过滤，无命中不出面板）；点建议项 input.value=建议文本并关面板",
+    "P4.3 学习经历只读卡片 EDU_CARD_ROWS：学校名称/学历/学位/院系/研究方向 五项值为 --（缺失信号）；保存（用户手动）把 edu_* 输入按 name 前缀回填对应卡片行"
   ],
   "pageExpectations": {
     "detect": {
@@ -154,11 +158,128 @@
       }
     ]
   },
+  "parserExpectationsEduSection": {
+    "state": "编辑态（学习经历分区，初始 1 条教育经历条目）",
+    "fieldCount": 7,
+    "groupCount": 0,
+    "requiredCount": 3,
+    "prefilledCount": 0,
+    "typeCounts": {
+      "search_select": 1,
+      "date_panel": 2,
+      "panel_select": 2,
+      "text": 2
+    },
+    "fields": [
+      {
+        "fieldId": "f_0001",
+        "label": "学校名称",
+        "type": "search_select",
+        "required": true,
+        "requiredConfidence": "high",
+        "requiredSource": "required 属性 + 红星",
+        "prefilled": false,
+        "current_value": null,
+        "locator": "#field-edu-school-1",
+        "labelSource": "label-for",
+        "note": "P4.3 search_select：input 上溯 .el-autocomplete（> .el-input--suffix）识别为 autocomplete，fill/executor 分派 fillAutocomplete（键入→.el-autocomplete-suggestion→bestSuggestion→点选）"
+      },
+      {
+        "fieldId": "f_0002",
+        "label": "入学时间",
+        "type": "date_panel",
+        "required": true,
+        "requiredConfidence": "high",
+        "prefilled": false,
+        "locator": "#field-edu-start-1",
+        "labelSource": "label-for"
+      },
+      {
+        "fieldId": "f_0003",
+        "label": "毕业时间",
+        "type": "date_panel",
+        "required": true,
+        "requiredConfidence": "high",
+        "prefilled": false,
+        "locator": "#field-edu-end-1",
+        "labelSource": "label-for"
+      },
+      {
+        "fieldId": "f_0004",
+        "label": "学历",
+        "type": "panel_select",
+        "required": false,
+        "prefilled": false,
+        "locator": "#field-edu-level-1",
+        "labelSource": "label-for"
+      },
+      {
+        "fieldId": "f_0005",
+        "label": "学位",
+        "type": "panel_select",
+        "required": false,
+        "prefilled": false,
+        "locator": "#field-edu-degree-1",
+        "labelSource": "label-for"
+      },
+      {
+        "fieldId": "f_0006",
+        "label": "院系",
+        "type": "text",
+        "required": false,
+        "prefilled": false,
+        "locator": "#field-edu-dept-1",
+        "labelSource": "label-for"
+      },
+      {
+        "fieldId": "f_0007",
+        "label": "研究方向",
+        "type": "text",
+        "required": false,
+        "prefilled": false,
+        "locator": "#field-edu-research-1",
+        "labelSource": "label-for"
+      }
+    ]
+  },
+  "parserExpectationsEduSectionAfterAdd": {
+    "state": "编辑态（学习经历分区，用户手动点一次「添加」后 = 2 条同构条目）",
+    "fieldCount": 14,
+    "groupCount": 2,
+    "groupCountNote": "stats.groupCount 语义 = 不同 groupId 值个数（每个条目项一个 g{组序}-{项序}，参照 native-basic：1 个重复组 3 项 → groupCount 3）；此处 2 条目 → g1-1/g1-2 → groupCount 2",
+    "requiredCount": 6,
+    "prefilledCount": 0,
+    "typeCounts": {
+      "search_select": 2,
+      "date_panel": 4,
+      "panel_select": 4,
+      "text": 4
+    },
+    "fields": [
+      {
+        "fieldId": "f_0001",
+        "label": "学校名称",
+        "type": "search_select",
+        "locator": "#field-edu-school-1",
+        "groupId": "g1-1",
+        "note": "条目 1（f_0001..f_0007 同 parserExpectationsEduSection.fields，groupId=g1-1）"
+      },
+      {
+        "fieldId": "f_0008",
+        "label": "学校名称",
+        "type": "search_select",
+        "locator": "#field-edu-school-2",
+        "groupId": "g1-2",
+        "note": "条目 2（f_0008..f_0014 = 同构第 2 条：入学 #field-edu-start-2 / 毕业 #field-edu-end-2 / 学历 #field-edu-level-2 / 学位 #field-edu-degree-2 / 院系 #field-edu-dept-2 / 研究方向 #field-edu-research-2，groupId=g1-2；controlSignature 数字归一化后与条目 1 同构 → 重复组识别命中）"
+      }
+    ]
+  },
   "driverExpectations": {
     "notes": [
       "由主会话在浏览器（加载扩展后）验证：可通过面板「重新解析」走 enterEdit→parse，再经 window.__AR_DEBUG__ 钩子调用驱动（openPanelSelect/fillDateInput/fillRegionCascade 为 P4.2 新实现的兼容别名 = openElSelect/fillZhaopinDate/fillSCascader）",
       "所有面板驱动打开弹层前先 closeAllPoppers()（Escape 于 document + 点 body 空白，防串面板 笔记 §3），点选后断言目标行 input 值更新",
-      "选项/日格点击统一走 dispatchPointer（pointerdown/pointerup + click 组合，笔记 §3 值绑定疑点的切换实验只改 pointerTap 一处）"
+      "选项/建议项/日格点击统一走 dispatchPointer（pointerdown/pointerup + click 组合，笔记 §3 值绑定疑点的切换实验只改 pointerTap 一处）",
+      "P4.3 学习经历驱动（fillAutocomplete/edu 日期/edu 下拉）需先切换到「学习经历」分区并进入编辑态；autocomplete 建议面板在键入 600ms 后弹出（模拟远程延迟，驱动轮询窗口 ≤3s 覆盖）"
     ],
     "closeAllPoppers": {
       "behavior": "Escape 于 document + 点 body 空白 → 夹具关闭全部已开弹层（popup-root 清空）；不改变任何 input 值",
@@ -183,6 +304,22 @@
         "locator": { "strategy": "css", "selector": "#field-political", "framePath": [] },
         "optionText": "群众",
         "expectedValue": "群众"
+      },
+      {
+        "field": "学历（学习经历，P4.3）",
+        "locator": { "strategy": "css", "selector": "#field-edu-level-1", "framePath": [] },
+        "optionText": "本科",
+        "expectedValue": "本科",
+        "note": "学习经历分区下拉与个人信息 select 共用 openElSelect 驱动与 .el-select-dropdown 弹层机制"
+      }
+    ],
+    "fillAutocomplete": [
+      {
+        "field": "学校名称（学习经历，P4.3）",
+        "locator": { "strategy": "css", "selector": "#field-edu-school-1", "framePath": [] },
+        "text": "郑州轻工业大学",
+        "expectedValue": "郑州轻工业大学",
+        "note": "search_select 驱动：closeAllPoppers → focus + 原生 setter 键入（input 事件）→ 轮询本次新弹出的 .el-autocomplete-suggestion.el-popper（夹具 600ms 后弹出，含 apply-autocomplete 前缀，笔记 §6）→ 建议 li.el-autocomplete-suggestion__item×5 文本列表 → bestSuggestion（精确>前缀>包含）命中「郑州轻工业大学」→ dispatchPointer 点选 → 断言行值=所选建议"
       }
     ],
     "fillSCascader": [
@@ -202,18 +339,33 @@
         "path": "panel",
         "expectedValue": "1998-07-15",
         "note": "直填路径被夹具受控回滚（input/change 后清空），驱动应自动落到面板路径：面板初始 2000 年 1 月 → 年差 -2（d-arrow-left ×2）+ 月差 +6（arrow-right ×6）→ 点 15 日格"
+      },
+      {
+        "field": "入学时间（学习经历，P4.3）",
+        "locator": { "strategy": "css", "selector": "#field-edu-start-1", "framePath": [] },
+        "value": "2019-09-01",
+        "path": "panel",
+        "expectedValue": "2019-09-01",
+        "note": "学习经历日期同样接受控回滚 → 面板路径：面板初始 2000 年 1 月 → 年差 +19（d-arrow-right ×19）+ 月差 +8（arrow-right ×8）→ 点 1 日格；P4.3 泛化后每个日期输入各自维护面板展示年月（互不串面板）"
       }
     ],
     "crossPanelProtection": {
       "scenario": "先点开 A 字段（性别）下拉不选择，再驱动 B 字段（民族）——openElSelect 内部先 closeAllPoppers 清场",
-      "assert": "B input 写入目标值；A input 不被写入（保持驱动前值）；弹层无残留"
+      "assert": "B input 写入目标值；A input 不被写入（保持驱动前值）；弹层无残留",
+      "eduScenario": "P4.3：先键入 A（学校名称 #field-edu-school-1）不出建议或建议已弹出，再驱动 B（入学时间 #field-edu-start-1 面板路径）——fillZhaopinDate 内部先 closeAllPoppers；两个日期输入各自维护面板年月不互串"
     },
     "adapterRowLocating": {
-      "behavior": "findRowInputByLabel(doc, '籍贯') → #field-native-place（.el-form-item__label 文本 → 行内 input，placeholder 不可靠 笔记 §2.1/§2.3）；未命中返回 null"
+      "behavior": "findRowInputByLabel(doc, '籍贯') → #field-native-place（.el-form-item__label 文本 → 行内 input，placeholder 不可靠 笔记 §2.1/§2.3）；未命中返回 null",
+      "eduBehavior": "P4.3：findRowInputByLabel(doc, '学校名称') → #field-edu-school-1（学习经历条目 1 行标签定位同样按 .el-form-item__label 文本）"
+    },
+    "findAddEntryButton": {
+      "behavior": "P4.3：编辑态（学习经历）findAddEntryButton(document) → #edu-add-btn（button.el-button，文本 /^添加$/，笔记 §6 重复条目新增按钮）",
+      "assert": "返回按钮元素本身；「添加」只定位、绝不点击——插件代码无任何对该按钮的 click/dispatchPointer 调用路径（grep 佐证），新增条目由用户手动点击（红线）；页面条目少于资料记录时由面板提示用户手动点「添加」"
     },
     "redLines": [
       "插件/驱动绝不点击「保 存」「取 消」「预览」「立即投递」；保存由用户手动确认",
-      "dispatchPointer 只作用于弹层选项（el-select 选项 / s-cascader 选项与第三级选择按钮）与日期面板日格；行 input、翻页箭头、body 空白走内部手势不经 dispatchPointer"
+      "P4.3：插件/驱动绝不点击「添加」——findAddEntryButton 只定位；新增教育经历条目由用户决定",
+      "dispatchPointer 只作用于弹层选项（el-select 选项 / s-cascader 选项与第三级选择按钮）、autocomplete 建议项与日期面板日格；行 input、翻页箭头、body 空白走内部手势不经 dispatchPointer"
     ]
   }
 }
