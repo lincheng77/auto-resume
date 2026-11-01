@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -80,6 +80,24 @@ class ResumeRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=text("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")
     )
+
+
+class FieldAlias(Base):
+    """字段别名（P3.2）：scope=global 全局｜platform 平台（配合 platform 列）｜user 属主私有。"""
+
+    __tablename__ = "field_aliases"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    field_key: Mapped[str] = mapped_column(String(96))  # 完整字段 key（须在字段目录内）
+    alias: Mapped[str] = mapped_column(String(128))
+    scope: Mapped[str] = mapped_column(String(8))  # global | platform | user
+    platform: Mapped[str | None] = mapped_column(String(32), nullable=True)  # scope=platform 时的平台 ID
+    owner_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )  # scope=user 时的属主
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+    __table_args__ = (Index("ix_field_aliases_field_key_scope", "field_key", "scope"),)
 
 
 class FillSession(Base):

@@ -35,6 +35,7 @@ from app.schemas.fill import (
     ValueOut,
 )
 from app.security import utcnow
+from app.services.aliases import effective_aliases
 from app.services.resolver import converting, deriving, matching
 from app.services.resolver.deriving import derive as derive_value
 from app.services.resolver.matching import normalize_text
@@ -265,6 +266,7 @@ def _build_result(
     records: list[ResumeRecord],
     group_votes: dict[str, str],
     bound: dict[str, ResumeRecord],
+    extra_aliases: dict[str, list[str]] | None = None,
 ) -> ResolveResultItem:
     # 1. 控件支持矩阵：超出即 unsupported，转人工
     supported, reason = matching.is_supported_control(field.control)
@@ -272,20 +274,24 @@ def _build_result(
         return ResolveResultItem(field_id=field.field_id, status="unsupported", reason=reason)
 
     label = field.label or "(未命名)"
-    key, method, confidence = matching.match_field(field, catalog)
+    key, method, confidence = matching.match_field(field, catalog, extra_aliases)
 
     # 2. 跨区段歧义 → 组内上下文消解（如教育组内「开始日期」→ education.start_date）
     context_reason = ""
     if method == "ambiguous" and field.group_id and field.group_id in group_votes:
         voted_section = group_votes[field.group_id]
-        in_section = [k for k in matching.collect_candidates(field, catalog) if k.split(".", 1)[0] == voted_section]
+        in_section = [
+            k
+            for k in matching.collect_candidates(field, catalog, extra_aliases)
+            if k.split(".", 1)[0] == voted_section
+        ]
         if len(in_section) == 1:
             key, method, confidence = in_section[0], "alias", "medium"
             context_reason = f"组内上下文消解：同组其他字段命中 {voted_section} 区段"
 
     if method == "ambiguous":
         candidates: list[CandidateItem] = []
-        for cand_key in matching.collect_candidates(field, catalog):
+        for cand_key in matching.collect_candidates(field, catalog, extra_aliases):
             cand_field = catalog_by_key.get(cand_key, {})
             raw, _rec = _lookup_for_key(profile, records, cand_key)
             ok = False
@@ -387,6 +393,11 @@ def resolve_pipeline(db: Session, user: User, profile_id: str, req: FillResolveR
             pass  # 摘要损坏则重新计算
 
     catalog = load_catalog()
+
+    # P3.2 生效别名：目录内置 + global + platform（仅 adapter.id 命中该平台时加载，防串扰）
+    # + 当前用户的 user 范围；合并去重后作为 extra_aliases 传入匹配
+    extra_aliases = effective_aliases(db, user.id, req.adapter.id or "generic")
+
     catalog_by_key = {
         f.get("key"): f for s in catalog.get("sections") or [] for f in (s.get("fields") or [])
     }
@@ -399,11 +410,11 @@ def resolve_pipeline(db: Session, user: User, profile_id: str, req: FillResolveR
     )
 
     # 两遍：先匹配并统计组内区段投票，再逐字段取值/转换
-    matches = {f.field_id: matching.match_field(f, catalog) for f in req.fields}
+    matches = {f.field_id: matching.match_field(f, catalog, extra_aliases) for f in req.fields}
     group_votes = _group_section_votes(req.fields, matches)
     bound = _effective_bound_records(profile, records, req)
     results = [
-        _build_result(field, catalog, catalog_by_key, profile, records, group_votes, bound)
+        _build_result(field, catalog, catalog_by_key, profile, records, group_votes, bound, extra_aliases)
         for field in req.fields
     ]
     group_bindings = _suggest_group_bindings(req, records, results, bound, group_votes)

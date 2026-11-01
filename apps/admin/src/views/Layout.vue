@@ -5,6 +5,7 @@
       <a-menu v-model:selectedKeys="selected" mode="inline" @click="onMenu">
         <a-menu-item key="profiles">我的资料</a-menu-item>
         <a-menu-item key="catalog">字段目录</a-menu-item>
+        <a-menu-item key="aliases">别名管理</a-menu-item>
         <a-menu-item key="fills">填充记录</a-menu-item>
         <a-menu-item key="extension">插件与账号</a-menu-item>
       </a-menu>
