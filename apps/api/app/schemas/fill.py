@@ -126,6 +126,8 @@ class ResolveResultItem(BaseModel):
 
 
 class GroupBinding(BaseModel):
+    """组↔记录绑定建议（待用户确认；P2.3 起后端按名称包含匹配+时间线+学历层次打分给出）。"""
+
     group_id: str
     record_id: str
     match_basis: str
@@ -138,7 +140,7 @@ class FillResolveResponse(BaseModel):
     session_id: str  # fill_session ID
     expires_at: datetime  # 方案有效期（15 分钟）
     results: list[ResolveResultItem]
-    group_bindings: list[GroupBinding] = Field(default_factory=list)  # P2.2 为空，P2.3 做绑定
+    group_bindings: list[GroupBinding] = Field(default_factory=list)  # P2.3：绑定建议（已带 bound_record_id 的组不再建议）
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -147,12 +149,30 @@ class FillResolveResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+ReportItemSource = Literal["profile", "derived", "adhoc"]  # 资料值 / 派生值 / 本次现场输入
+
+
 class ReportItem(BaseModel):
     field_id: str
     status: FillStatus
     verified: bool = False  # filled 必须来自真实回读
     reason: str | None = None
     error_code: str | None = None
+    source: ReportItemSource | None = None  # P2.3：透传记录，不校验
+
+
+class SaveFieldRequest(BaseModel):
+    """POST /fill/save-field：missing 现场补录「存到资料」（P2.3）。
+
+    value 为 JSONValue 原样写入：basics/intention 写 profile 的 basics_json/intention_json，
+    记录区段写 record.content_json——键一律为完整字段 key（与编辑器 SchemaForm 存储约定一致，
+    见 pipeline._raw_value 注释）。
+    """
+
+    profile_id: str = Field(min_length=1, max_length=32)
+    field_key: str = Field(min_length=1, max_length=128)  # 必须存在于字段目录
+    record_id: str | None = None  # 记录区段字段：缺省时取该区段确定性默认记录
+    value: Any  # JSONValue，原样存储
 
 
 class UserAddedItem(BaseModel):

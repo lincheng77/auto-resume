@@ -7,13 +7,21 @@ import json
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.catalog import load_catalog
 from app.db import get_db
-from app.models import FillSession, User
-from app.schemas.fill import FillReportRequest, FillReportResponse, FillResolveRequest
+from app.models import FillSession, ResumeProfile, ResumeRecord, User
+from app.schemas.fill import (
+    FillReportRequest,
+    FillReportResponse,
+    FillResolveRequest,
+    SaveFieldRequest,
+)
 from app.services.auth_ext import get_current_ext_user
-from app.services.resolver.pipeline import MAX_BODY_BYTES, resolve_pipeline
+from app.services.resolver.deriving import default_record_for_section
+from app.services.resolver.pipeline import MAX_BODY_BYTES, PROFILE_JSON_SECTIONS, resolve_pipeline
 
 router = APIRouter(prefix="/fill", tags=["fill"])
 
@@ -30,6 +38,67 @@ def resolve(
     if content_length and content_length.isdigit() and int(content_length) > MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail="请求体超过 256KB 限制")
     return resolve_pipeline(db, user, body.profile_id, body)
+
+
+@router.post("/save-field")
+def save_field(
+    body: SaveFieldRequest,
+    user: User = Depends(get_current_ext_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """missing 现场补录「存到资料」（P2.3）。
+
+    - 字段 key 必须存在于字段目录（否则 422，目录外字段不给写）；
+    - profile/record 归属校验：越权一律 404，不区分"不存在/无权"以防探测；
+    - basics/intention 写 profile JSON，记录区段写 record.content_json（record_id 缺省时
+      取该区段确定性默认记录，与 resolver 取值口径一致）；
+    - 键 = 完整 field_key（编辑器 SchemaForm 存储约定）；写后 bump profile.revision
+      （record 变更也 bump，便于面板/编辑器乐观锁感知）。
+    """
+    catalog_by_key = {
+        f.get("key"): f for s in load_catalog().get("sections") or [] for f in (s.get("fields") or [])
+    }
+    if body.field_key not in catalog_by_key:
+        raise HTTPException(status_code=422, detail=f"字段 key 不在字段目录中：{body.field_key}")
+    if body.value is None or (isinstance(body.value, str) and not body.value.strip()):
+        raise HTTPException(status_code=422, detail="value 不能为空")
+
+    profile = db.get(ResumeProfile, body.profile_id)
+    if profile is None or profile.user_id != user.id:
+        raise HTTPException(status_code=404, detail="档案不存在")
+
+    section, _name = body.field_key.split(".", 1)
+    if section in PROFILE_JSON_SECTIONS:
+        source = profile.basics_json if section == "basics" else profile.intention_json
+        # JSON 列整体替换以触发 SQLAlchemy 变更检测
+        updated = dict(source or {})
+        updated[body.field_key] = body.value
+        if section == "basics":
+            profile.basics_json = updated
+        else:
+            profile.intention_json = updated
+    else:
+        record: ResumeRecord | None = None
+        if body.record_id:
+            record = db.get(ResumeRecord, body.record_id)
+            if record is None or record.profile_id != profile.id:
+                raise HTTPException(status_code=404, detail="记录不存在")
+        else:
+            records = list(
+                db.execute(
+                    select(ResumeRecord).where(ResumeRecord.profile_id == profile.id)
+                ).scalars().all()
+            )
+            record = default_record_for_section(section, records)
+            if record is None:
+                raise HTTPException(status_code=422, detail=f"该分区还没有记录，无法保存：{section}")
+        updated = dict(record.content_json or {})
+        updated[body.field_key] = body.value
+        record.content_json = updated
+
+    profile.revision += 1
+    db.commit()
+    return {"ok": True, "revision": profile.revision}
 
 
 @router.post("/report")

@@ -2,12 +2,20 @@
 
 每字段：匹配（matching）→ 取值（含派生 deriving）→ 转换（converting）→ status/value/source/reason。
 
-P2.2 的 group_bindings 恒为空（P2.3 做组↔记录绑定）；记录区段字段在无绑定时取
-确定性默认记录（education 取毕业且层次最高者，其余取 sort_order 第一条）。
+P2.3 起支持组↔记录绑定（adapter-guide.md §4.3）：
+- 消费 req.groups[].bound_record_id：组内记录区段字段整组从绑定记录取值（禁止跨记录拼接）；
+  绑定不存在/不属于该用户时忽略并回退确定性默认记录（education 取毕业且层次最高者，
+  其余取 sort_order 第一条）。
+- group_bindings 建议算法：对未绑定组，用组内已 resolved 的学校/公司名
+  （education.school_name / work.company_name / internship.company_name）与资料各记录同名值
+  做"包含匹配"（精确一致加分更高）+ 组内 start/end 与记录区间重叠加分 + 学历层次一致加分；
+  组内没有已 resolved 的名称值时不给建议（返回空，由用户在面板手选）。
+  注：协议 §5 隐私边界不上传页面已有值，组内"已 resolved 的名称值"来自 resolver 对该组的
+  实际取值（未绑定时即默认记录），因此建议通常落在默认记录上，用户可在面板调整。
 跨区段歧义用组内上下文消解：重复组内其他成员唯一命中的区段，作为同组歧义字段的首选区段。
 """
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from collections import Counter
 
 from fastapi import HTTPException
@@ -20,6 +28,7 @@ from app.schemas.fill import (
     CandidateItem,
     FillResolveRequest,
     FillResolveResponse,
+    GroupBinding,
     ResolveField,
     ResolveResultItem,
     SourceInfo,
@@ -28,6 +37,7 @@ from app.schemas.fill import (
 from app.security import utcnow
 from app.services.resolver import converting, deriving, matching
 from app.services.resolver.deriving import derive as derive_value
+from app.services.resolver.matching import normalize_text
 
 SESSION_TTL_SECONDS = 15 * 60  # 方案有效期
 MAX_FIELDS = 300
@@ -37,6 +47,13 @@ MAX_BODY_BYTES = 256 * 1024
 
 # 非 record 区段（profile JSON 直存）：key 前缀 → profile 上的 JSON 列
 PROFILE_JSON_SECTIONS = {"basics", "intention"}
+
+# 组绑定建议用的"身份名称"字段：区段 → 组内可识别该组对应哪条记录的名称 key
+_NAME_KEYS = {
+    "education": "education.school_name",
+    "work": "work.company_name",
+    "internship": "internship.company_name",
+}
 
 
 def _value_out(catalog_type: str, value) -> ValueOut:
@@ -111,6 +128,135 @@ def _group_section_votes(fields: list[ResolveField], matches: dict[str, tuple]) 
     return {gid: counter.most_common(1)[0][0] for gid, counter in votes.items() if counter}
 
 
+def _effective_bound_records(profile: ResumeProfile, records: list[ResumeRecord], req: FillResolveRequest) -> dict[str, ResumeRecord]:
+    """消费 req.groups[].bound_record_id（adapter-guide.md §4.3.4）。
+
+    绑定不存在/不属于该用户时忽略（回退默认记录），不报错。
+    """
+    by_id = {r.id: r for r in records}
+    bound: dict[str, ResumeRecord] = {}
+    for group in req.groups:
+        if not group.bound_record_id:
+            continue
+        record = by_id.get(group.bound_record_id)
+        if record is None or record.profile_id != profile.id:
+            continue
+        bound[group.group_id] = record
+    return bound
+
+
+def _parse_iso_date(value: str) -> date | None:
+    s = str(value or "").strip()
+    if not s:
+        return None
+    try:
+        return date.fromisoformat(s[:10])
+    except ValueError:
+        return None
+
+
+def _interval_overlap(group_start: str, group_end: str, rec_start: str, rec_end: str) -> bool:
+    """组内 start/end 与记录区间是否有交集（空值按无界处理；任一侧完全无时间信息则不加分）。"""
+    gs, ge = _parse_iso_date(group_start), _parse_iso_date(group_end)
+    rs, re_ = _parse_iso_date(rec_start), _parse_iso_date(rec_end)
+    if gs is None and ge is None:
+        return False
+    if rs is None and re_ is None:
+        return False
+    return (gs or date.min) <= (re_ or date.max) and (rs or date.min) <= (ge or date.max)
+
+
+def _group_section(group, group_votes: dict[str, str]) -> str | None:
+    """组的记录区段：优先组内投票，回退 section_candidates 中唯一的记录区段。"""
+    voted = group_votes.get(group.group_id)
+    if voted:
+        return voted
+    rec_sections = [s for s in group.section_candidates if s and s not in PROFILE_JSON_SECTIONS]
+    return rec_sections[0] if len(rec_sections) == 1 else None
+
+
+def _suggest_group_bindings(
+    req: FillResolveRequest,
+    records: list[ResumeRecord],
+    results: list[ResolveResultItem],
+    bound: dict[str, ResumeRecord],
+    group_votes: dict[str, str],
+) -> list[GroupBinding]:
+    """组↔记录绑定建议（P2.3）。已带有效绑定的组不再建议；无把握返回空由用户手选。"""
+    field_group = {f.field_id: f.group_id for f in req.fields}
+    bindings: list[GroupBinding] = []
+    for group in req.groups:
+        if group.group_id in bound:
+            continue  # 用户绑定权威（已消费），不再出建议
+        section = _group_section(group, group_votes)
+        name_key = _NAME_KEYS.get(section or "")
+        if not name_key:
+            continue
+        group_results = [
+            r
+            for r in results
+            if r.status == "resolved" and r.source is not None and r.value is not None
+            and field_group.get(r.field_id) == group.group_id
+        ]
+        # 组内已 resolved 的学校/公司名（未绑定时取值来自默认记录，见模块 docstring 注）
+        name_val = next(
+            (str(r.value.value).strip() for r in group_results if r.source.field_key == name_key), ""
+        )
+        if not name_val:
+            continue
+        start_val = next(
+            (str(r.value.value) for r in group_results if r.source.field_key == f"{section}.start_date"), ""
+        )
+        end_val = next(
+            (str(r.value.value) for r in group_results if r.source.field_key == f"{section}.end_date"), ""
+        )
+        # 学历层次：取组内 education_level 来源记录的原始值（resolved 值是枚举转换后的选项值）
+        level_val = None
+        level_result = next(
+            (r for r in group_results if r.source.field_key == "education.education_level" and r.source.record_id),
+            None,
+        )
+        if level_result is not None:
+            level_record = next((r for r in records if r.id == level_result.source.record_id), None)
+            if level_record is not None:
+                level_val = (level_record.content_json or {}).get("education.education_level")
+
+        best: tuple[int, ResumeRecord, list[str]] | None = None
+        for record in (r for r in records if r.section == section):
+            content = record.content_json or {}
+            score = 0
+            parts: list[str] = []
+            rec_name = str(content.get(name_key) or "").strip()
+            if rec_name:
+                if normalize_text(rec_name) == normalize_text(name_val):
+                    score += 12
+                    parts.append(f"名称「{name_val}」与记录一致")
+                elif normalize_text(name_val) in normalize_text(rec_name) or normalize_text(rec_name) in normalize_text(name_val):
+                    score += 10
+                    parts.append(f"名称「{name_val}」与记录「{rec_name}」包含匹配")
+            if _interval_overlap(
+                start_val, end_val,
+                str(content.get(f"{section}.start_date") or ""), str(content.get(f"{section}.end_date") or ""),
+            ):
+                score += 3
+                parts.append("时间线重叠")
+            if level_val and content.get("education.education_level") == level_val:
+                score += 2
+                parts.append(f"学历层次「{level_val}」一致")
+            if best is None or score > best[0]:
+                best = (score, record, parts)
+        if best is not None and best[0] > 0:
+            _score, record, parts = best
+            bindings.append(
+                GroupBinding(
+                    group_id=group.group_id,
+                    record_id=record.id,
+                    match_basis=f"{section}, index {group.index} ↔ " + "、".join(parts),
+                )
+            )
+    return bindings
+
+
 def _build_result(
     field: ResolveField,
     catalog: dict,
@@ -118,6 +264,7 @@ def _build_result(
     profile: ResumeProfile,
     records: list[ResumeRecord],
     group_votes: dict[str, str],
+    bound: dict[str, ResumeRecord],
 ) -> ResolveResultItem:
     # 1. 控件支持矩阵：超出即 unsupported，转人工
     supported, reason = matching.is_supported_control(field.control)
@@ -169,11 +316,12 @@ def _build_result(
     section, name = key.split(".", 1)
     catalog_type = catalog_field.get("type") or "string"
 
-    # 3. 取值：P2.2 无组绑定（响应的 group_bindings 恒为空，P2.3 实现"组↔记录"绑定），
-    #    记录区段字段取确定性默认记录（education=毕业且层次最高，其余=sort_order 第一条）
+    # 3. 取值：组内有用户确认的绑定记录时整组从该记录取值（§4.3.4 禁止跨记录拼接）；
+    #    无绑定才走确定性默认记录（education=毕业且层次最高，其余=sort_order 第一条）
     record: ResumeRecord | None = None
     if section not in PROFILE_JSON_SECTIONS:
-        record = _default_record(section, records)
+        bound_record = bound.get(field.group_id) if field.group_id else None
+        record = bound_record if bound_record is not None else _default_record(section, records)
 
     raw = _raw_value(profile, record, section, name)
 
@@ -253,10 +401,12 @@ def resolve_pipeline(db: Session, user: User, profile_id: str, req: FillResolveR
     # 两遍：先匹配并统计组内区段投票，再逐字段取值/转换
     matches = {f.field_id: matching.match_field(f, catalog) for f in req.fields}
     group_votes = _group_section_votes(req.fields, matches)
+    bound = _effective_bound_records(profile, records, req)
     results = [
-        _build_result(field, catalog, catalog_by_key, profile, records, group_votes)
+        _build_result(field, catalog, catalog_by_key, profile, records, group_votes, bound)
         for field in req.fields
     ]
+    group_bindings = _suggest_group_bindings(req, records, results, bound, group_votes)
 
     truncated = sum(1 for f in req.fields if f.control.options_truncated)
     warnings = [f"{truncated} 个字段选项列表被截断"] if truncated else []
@@ -268,7 +418,7 @@ def resolve_pipeline(db: Session, user: User, profile_id: str, req: FillResolveR
         session_id="",  # 落库后回填
         expires_at=now + timedelta(seconds=SESSION_TTL_SECONDS),
         results=results,
-        group_bindings=[],  # P2.2 为空；P2.3 做"组↔记录"绑定建议
+        group_bindings=group_bindings,
         warnings=warnings,
     )
 

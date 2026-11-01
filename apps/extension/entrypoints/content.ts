@@ -30,6 +30,7 @@ export default defineContentScript({
       selected: string[];
       overrides: string[];
       values: Record<string, FillValue>;
+      adhoc?: Record<string, string>; // P2.3：现场补录「仅本次」
     }): Promise<ContentResponse> => {
       const fresh = parseNow(); // 执行前校验页面版本（协议 §4：任一变化 → 拒绝执行）
       if (payload.form_revision && fresh.formRevision !== payload.form_revision) {
@@ -47,6 +48,7 @@ export default defineContentScript({
         skipNonEmpty: true,
         selected,
         overrides,
+        adhocValues: new Map(Object.entries(payload.adhoc ?? {})),
       });
       return { ok: true, items };
     };

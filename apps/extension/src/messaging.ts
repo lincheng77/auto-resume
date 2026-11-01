@@ -53,7 +53,8 @@ export interface FillResolveResponse {
   session_id: string;
   expires_at: string;
   results: ResolveResultItem[];
-  group_bindings: unknown[];
+  /** P2.3：组↔记录绑定建议（待用户确认；面板可调整后二次 resolve 回传 bound_record_id） */
+  group_bindings: GroupBinding[];
   warnings: string[];
 }
 
@@ -63,11 +64,29 @@ export interface ReportItem {
   verified?: boolean;
   reason?: string | null;
   error_code?: string | null;
+  /** P2.3：值来源（资料/派生/本次输入）；executor 只标 adhoc，其余由面板结合 resolve 结果展示 */
+  source?: 'profile' | 'derived' | 'adhoc';
 }
 
 export interface ReportAck {
   session_id: string;
   stats: Record<string, number>;
+}
+
+/** resolve 响应的 group_bindings 条目（docs/form-protocol.md §2） */
+export interface GroupBinding {
+  group_id: string;
+  record_id: string;
+  match_basis: string;
+}
+
+/** P2.3：重复组绑定下拉用的资料记录摘要（background 经 GET /profiles/{id}/records 取得） */
+export interface RecordSummary {
+  id: string;
+  section: string;
+  sort_order: number;
+  /** 展示名（取 school_name/company_name 等身份字段；取不到用「区段 第n条」） */
+  label: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -84,6 +103,8 @@ export interface FillCommand {
   overrides: string[];
   /** field_id → 协议值（只含 selected 字段） */
   values: Record<string, FillValue>;
+  /** P2.3：missing 现场补录「仅本次」的值（field_id → 输入文本），不落资料 */
+  adhoc?: Record<string, string>;
 }
 
 export interface ExtAuthState {
@@ -97,17 +118,36 @@ export type ContentRequest =
   | { type: 'AR_PARSE_RUN' } // 强制重新解析
   | { type: 'AR_FILL'; payload: FillCommand }; // 执行填写（受控驱动 + 回读）
 
+/** AR_SAVE_FIELD 载荷：missing 现场补录「存到资料」（P2.3） */
+export interface SaveFieldPayload {
+  /** 完整字段 key（必须存在于字段目录） */
+  fieldKey: string;
+  /** 记录区段字段的目标记录；缺省时后端取该区段确定性默认记录 */
+  recordId?: string | null;
+  /** 原样写入资料的值（字符串输入） */
+  value: unknown;
+  saveToProfile: boolean;
+}
+
 export type BackgroundRequest =
   | ContentRequest // 经 background 转发到 content
   | { type: 'AR_CONNECT' } // 发起扩展授权
   | { type: 'AR_GET_STATE' } // 查询授权/档案状态
-  | { type: 'AR_RESOLVE'; summary: ParseSummary }; // 组 resolve 请求并调后端
+  | { type: 'AR_RESOLVE'; summary: ParseSummary; bindings?: Record<string, string> } // 组 resolve 请求；bindings = groupId → recordId（二次 resolve）
+  | { type: 'AR_SAVE_FIELD'; payload: SaveFieldPayload }; // 现场补录存资料（P2.3）
 
 export type BackgroundResponse =
   | { ok: true; summary: ParseSummary; items?: ReportItem[] } // AR_PARSE_*
   | { ok: true; state: ExtAuthState; profileId?: string | null } // AR_CONNECT / AR_GET_STATE
-  | { ok: true; resolve: FillResolveResponse; profileId: string } // AR_RESOLVE
+  | {
+      ok: true;
+      resolve: FillResolveResponse;
+      profileId: string;
+      /** 该档案全部资料记录摘要（重复组绑定下拉选项用） */
+      records?: RecordSummary[];
+    } // AR_RESOLVE
   | { ok: true; items: ReportItem[]; report?: ReportAck } // AR_FILL
+  | { ok: true; revision: number } // AR_SAVE_FIELD
   | { ok: false; error: string; code?: string };
 
 export type ContentResponse =

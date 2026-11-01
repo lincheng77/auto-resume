@@ -1,8 +1,13 @@
 <script setup lang="ts">
 // 悬浮球 + 面板（docs/adapter-guide.md §5）三步流：
 // ①解析（P2.1）→ ②思考：resolved/missing/ambiguous/unsupported 分组预览，resolved 逐项可取消
-// 勾选、已有值默认保护（勾选即覆盖）、missing 显示"仅本次填写"输入（P2.2 仅展示不回传）、
-// ambiguous 显示候选单选 → ③报告：filled/skipped/failed/stale 逐项 + 原因，完成后后台上报。
+// 勾选、已有值默认保护（勾选即覆盖）；P2.3 新增三个交互（机制=多轮 resolve，协议 §4）：
+//   · 重复组绑定区：每组一个下拉（默认后端建议），变更后标记"需重新匹配"，点「重新匹配」
+//     触发二次 resolve（bindings 回传 groups[].bound_record_id）；
+//   · ambiguous：候选单选后加入"待重新匹配"，二次 resolve 时该字段 key_candidates=[所选 key]；
+//   · missing 补录：输入框 + 两态开关「仅本次」（本地 adhoc，不请求）／「存到资料」
+//     （AR_SAVE_FIELD 成功后并入待重新匹配）。
+// → ③报告：filled/skipped/failed/stale 逐项 + 原因 + 来源（资料/派生/本次输入），完成后后台上报。
 // 未授权态只显示授权引导，不透出功能。全程无自动提交。
 
 import { computed, onMounted, ref } from 'vue';
@@ -12,6 +17,8 @@ import type {
   ExtAuthState,
   FillResolveResponse,
   FillValue,
+  GroupBinding,
+  RecordSummary,
   ReportItem,
   ResolveResultItem,
 } from '../messaging';
@@ -34,10 +41,20 @@ const fillItems = ref<ReportItem[]>([]);
 const reportStats = ref<Record<string, number>>({});
 /** resolved 字段勾选状态（field_id → 是否填写） */
 const checked = ref<Record<string, boolean>>({});
-/** missing 字段的"仅本次填写"输入（P2.2 仅展示，不回传） */
+/** missing 字段的现场补录输入（「仅本次」→ adhoc；「存到资料」→ AR_SAVE_FIELD） */
 const missingInput = ref<Record<string, string>>({});
-/** ambiguous 字段选中的候选 key（P2.2 仅展示，不参与填写） */
+/** missing 补录两态开关（field_id → once | profile；目录外字段只有 once） */
+const missingSaveMode = ref<Record<string, 'once' | 'profile'>>({});
+/** ambiguous 字段选中的候选 key（选中即加入待重新匹配） */
 const chosenCandidate = ref<Record<string, string>>({});
+/** 组绑定：groupId → recordId（'' = 未绑定，走后端默认记录） */
+const bindings = ref<Record<string, string>>({});
+/** 用户改过绑定/有字段待重新匹配 → 需点「重新匹配」 */
+const bindingsDirty = ref(false);
+/** 待重新匹配的 field_id（ambiguous 已选 / missing 已存资料） */
+const pendingRematch = ref<string[]>([]);
+/** AR_RESOLVE 回传的资料记录摘要（绑定下拉选项） */
+const records = ref<RecordSummary[]>([]);
 
 const needAuth = computed(() => !authState.value?.connected);
 
@@ -89,6 +106,9 @@ async function backToParse(): Promise<void> {
   resolve.value = null;
   fillItems.value = [];
   error.value = null;
+  bindings.value = {};
+  bindingsDirty.value = false;
+  pendingRematch.value = [];
   await load(true);
 }
 
@@ -101,35 +121,6 @@ function handleAuthError(code?: string): boolean {
   return false;
 }
 
-async function startResolve(): Promise<void> {
-  if (!summary.value) return;
-  resolving.value = true;
-  error.value = null;
-  try {
-    const res = await requestBackground({ type: 'AR_RESOLVE', summary: summary.value });
-    if (!res.ok) {
-      if (!handleAuthError(res.code)) error.value = res.error;
-      return;
-    }
-    if ('resolve' in res) {
-      resolve.value = res.resolve;
-      profileId.value = res.profileId;
-      checked.value = {};
-      missingInput.value = {};
-      chosenCandidate.value = {};
-      for (const item of res.resolve.results) {
-        if (item.status !== 'resolved' || !item.value) continue;
-        const field = fieldOf(item.field_id);
-        // 已有值默认保护（不勾选=跳过；勾选=覆盖），空字段默认填写
-        checked.value[item.field_id] = !(field?.current_value ?? '');
-      }
-      view.value = 'plan';
-    }
-  } finally {
-    resolving.value = false;
-  }
-}
-
 const fieldMap = computed<Map<string, ParsedField>>(() => {
   const map = new Map<string, ParsedField>();
   for (const f of summary.value?.fields ?? []) map.set(f.fieldId, f);
@@ -138,6 +129,198 @@ const fieldMap = computed<Map<string, ParsedField>>(() => {
 
 function fieldOf(fieldId: string): ParsedField | undefined {
   return fieldMap.value.get(fieldId);
+}
+
+/** field_id → groupId（组内上下文/绑定区推断用） */
+const fieldGroup = computed<Map<string, string>>(() => {
+  const map = new Map<string, string>();
+  for (const f of summary.value?.fields ?? []) {
+    if (f.groupId) map.set(f.fieldId, f.groupId);
+  }
+  return map;
+});
+
+/** 重复组出现顺序（页面从上到下） */
+const groupOrder = computed<string[]>(() => {
+  const out: string[] = [];
+  for (const f of summary.value?.fields ?? []) {
+    if (f.groupId && !out.includes(f.groupId)) out.push(f.groupId);
+  }
+  return out;
+});
+
+/** 应用一次 resolve 响应（首轮或二次）：重置计划态，绑定保留用户已设值 */
+function applyResolve(res: { resolve: FillResolveResponse; profileId: string; records?: RecordSummary[] }): void {
+  resolve.value = res.resolve;
+  profileId.value = res.profileId;
+  if (res.records) records.value = res.records;
+  checked.value = {};
+  missingInput.value = {};
+  missingSaveMode.value = {};
+  chosenCandidate.value = {};
+  pendingRematch.value = [];
+  bindingsDirty.value = false;
+  for (const item of res.resolve.results) {
+    if (item.status !== 'resolved' || !item.value) continue;
+    const field = fieldOf(item.field_id);
+    // 已有值默认保护（不勾选=跳过；勾选=覆盖），空字段默认填写
+    checked.value[item.field_id] = !(field?.current_value ?? '');
+  }
+  for (const item of res.resolve.results) {
+    if (item.status !== 'missing' || !item.missing_field_key) continue;
+    missingSaveMode.value[item.field_id] = 'once';
+  }
+  // 绑定默认建议：已设置的（用户确认过的）不覆盖；没建议的组默认未绑定
+  for (const b of res.resolve.group_bindings) {
+    if (!bindings.value[b.group_id]) bindings.value[b.group_id] = b.record_id;
+  }
+  for (const gid of groupOrder.value) {
+    if (bindings.value[gid] === undefined) bindings.value[gid] = '';
+  }
+  view.value = 'plan';
+}
+
+async function startResolve(): Promise<void> {
+  if (!summary.value) return;
+  resolving.value = true;
+  error.value = null;
+  bindings.value = {}; // 全新一轮：绑定从建议重新开始
+  try {
+    const res = await requestBackground({ type: 'AR_RESOLVE', summary: summary.value });
+    if (!res.ok) {
+      if (!handleAuthError(res.code)) error.value = res.error;
+      return;
+    }
+    if ('resolve' in res) applyResolve(res);
+  } finally {
+    resolving.value = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P2.3：重复组绑定 / ambiguous 选择 / missing 补录 → 二次 resolve
+// ---------------------------------------------------------------------------
+
+/** 绑定区行模型：组序号 + 推断区段 + 建议项 + 该区段全部记录选项 */
+interface BindingRow {
+  groupId: string;
+  index: number;
+  section: string | null;
+  suggested: GroupBinding | null;
+  options: RecordSummary[];
+}
+
+function groupSectionOf(gid: string): string | null {
+  // 1) 该组 resolved 结果的 field_key 前缀投票（只看记录区段）
+  const votes = new Map<string, number>();
+  for (const item of resolve.value?.results ?? []) {
+    if (!item.source?.field_key) continue;
+    if (fieldGroup.value.get(item.field_id) !== gid) continue;
+    const section = item.source.field_key.split('.')[0] ?? '';
+    if (!section || section === 'basics' || section === 'intention') continue;
+    votes.set(section, (votes.get(section) ?? 0) + 1);
+  }
+  if (votes.size) {
+    return [...votes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+  }
+  // 2) 回退：建议项对应记录的区段
+  const suggested = resolve.value?.group_bindings.find((x) => x.group_id === gid);
+  if (suggested) {
+    const rec = records.value.find((r) => r.id === suggested.record_id);
+    if (rec) return rec.section;
+  }
+  return null;
+}
+
+const bindingRows = computed<BindingRow[]>(() => {
+  const rows: BindingRow[] = [];
+  const all = resolve.value?.group_bindings ?? [];
+  groupOrder.value.forEach((gid, i) => {
+    const suggested = all.find((b) => b.group_id === gid) ?? null;
+    const section = groupSectionOf(gid);
+    if (!section && !suggested) return; // 非记录区段组（如基本信息组）不出现绑定下拉
+    const inSection = section ? records.value.filter((r) => r.section === section) : [];
+    const sorted = [...inSection].sort((a, b) => a.sort_order - b.sort_order);
+    const head = suggested ? sorted.filter((r) => r.id === suggested.record_id) : [];
+    const rest = sorted.filter((r) => !head.some((h) => h.id === r.id));
+    let options = [...head, ...rest];
+    // 记录摘要缺失时至少保证建议项可选
+    if (suggested && !options.some((o) => o.id === suggested.record_id)) {
+      options = [
+        { id: suggested.record_id, section: section ?? '', sort_order: 0, label: `记录 ${suggested.record_id.slice(0, 8)}` },
+        ...options,
+      ];
+    }
+    rows.push({ groupId: gid, index: i + 1, section, suggested, options });
+  });
+  return rows;
+});
+
+const needRematch = computed(() => bindingsDirty.value || pendingRematch.value.length > 0);
+
+function onBindingChange(): void {
+  bindingsDirty.value = true;
+}
+
+function onChooseCandidate(fieldId: string): void {
+  if (!chosenCandidate.value[fieldId]) return;
+  pendingRematch.value = [...new Set([...pendingRematch.value, fieldId])];
+}
+
+/** 「存到资料」补录清单：missing + 选了存资料 + 已输入值 */
+const profileSaves = computed<Array<{ fieldId: string; fieldKey: string; value: string }>>(() => {
+  const out: Array<{ fieldId: string; fieldKey: string; value: string }> = [];
+  for (const item of resolve.value?.results ?? []) {
+    if (item.status !== 'missing' || !item.missing_field_key) continue;
+    if ((missingSaveMode.value[item.field_id] ?? 'once') !== 'profile') continue;
+    const v = (missingInput.value[item.field_id] ?? '').trim();
+    if (!v) continue;
+    out.push({ fieldId: item.field_id, fieldKey: item.missing_field_key, value: v });
+  }
+  return out;
+});
+
+/** 二次 resolve：先落「存到资料」补录，再带 bindings + ambiguous 所选 key 重新组请求 */
+async function rematch(): Promise<void> {
+  if (!summary.value || !resolve.value) return;
+  resolving.value = true;
+  error.value = null;
+  try {
+    for (const s of profileSaves.value) {
+      const field = fieldOf(s.fieldId);
+      const recordId = (field?.groupId ? bindings.value[field.groupId] : '') || null;
+      const res = await requestBackground({
+        type: 'AR_SAVE_FIELD',
+        payload: { fieldKey: s.fieldKey, recordId, value: s.value, saveToProfile: true },
+      });
+      if (!res.ok) {
+        if (!handleAuthError(res.code)) error.value = `保存「${s.fieldKey}」失败：${res.error}`;
+        return;
+      }
+      pendingRematch.value = [...new Set([...pendingRematch.value, s.fieldId])];
+    }
+    // ambiguous 已选字段：二次请求 key_candidates=[所选 key]（协议 §4 多轮 resolve）
+    const summary2: ParseSummary = {
+      ...summary.value,
+      fields: summary.value.fields.map((f) => {
+        const chosen = chosenCandidate.value[f.fieldId];
+        return chosen ? { ...f, keyCandidates: [chosen] } : f;
+      }),
+    };
+    const cleanBindings = Object.fromEntries(Object.entries(bindings.value).filter(([, v]) => !!v));
+    const res = await requestBackground({
+      type: 'AR_RESOLVE',
+      summary: summary2,
+      bindings: cleanBindings,
+    });
+    if (!res.ok) {
+      if (!handleAuthError(res.code)) error.value = res.error;
+      return;
+    }
+    if ('resolve' in res) applyResolve(res);
+  } finally {
+    resolving.value = false;
+  }
 }
 
 const grouped = computed(() => {
@@ -159,6 +342,20 @@ const selectedIds = computed<string[]>(() =>
 
 const selectedCount = computed(() => selectedIds.value.length);
 
+/** 「仅本次」补录将随本次填充执行的字段（executor opts.adhocValues） */
+const adhocPlan = computed<Array<{ fieldId: string; value: string }>>(() => {
+  const out: Array<{ fieldId: string; value: string }> = [];
+  for (const item of resolve.value?.results ?? []) {
+    if (item.status !== 'missing') continue;
+    if ((missingSaveMode.value[item.field_id] ?? 'once') !== 'once') continue;
+    const v = (missingInput.value[item.field_id] ?? '').trim();
+    if (v) out.push({ fieldId: item.field_id, value: v });
+  }
+  return out;
+});
+
+const fillCount = computed(() => selectedCount.value + adhocPlan.value.length);
+
 /** 勾选即覆盖（已有值字段被勾选 = 用户确认覆盖） */
 const overrides = computed<string[]>(() =>
   selectedIds.value.filter((id) => !!(fieldOf(id)?.current_value ?? '')),
@@ -179,6 +376,17 @@ function statusText(item: ReportItem): string {
   }
 }
 
+/** ③报告的值来源：executor 只标 adhoc，其余结合 resolve 结果推断（资料/派生） */
+function sourceText(item: ReportItem): string {
+  if (item.source === 'adhoc') return '本次输入';
+  if (item.source === 'derived') return '派生';
+  if (item.source === 'profile') return '资料';
+  const r = resolve.value?.results.find((x) => x.field_id === item.field_id);
+  if (r?.source?.reason?.startsWith('由')) return '派生';
+  if (r?.source) return '资料';
+  return '';
+}
+
 async function confirmFill(): Promise<void> {
   const res0 = resolve.value;
   if (!res0 || !summary.value) return;
@@ -189,6 +397,14 @@ async function confirmFill(): Promise<void> {
     // content script 只收到本次确认字段的值
     values[item.field_id] = { type: item.value.type, value: item.value.value };
   }
+  const adhoc: Record<string, string> = {};
+  const extraSelected: string[] = [];
+  const extraOverrides: string[] = [];
+  for (const a of adhocPlan.value) {
+    adhoc[a.fieldId] = a.value;
+    extraSelected.push(a.fieldId);
+    if (fieldOf(a.fieldId)?.current_value) extraOverrides.push(a.fieldId); // 显式补录=确认覆盖
+  }
   filling.value = true;
   error.value = null;
   try {
@@ -197,9 +413,10 @@ async function confirmFill(): Promise<void> {
       payload: {
         session_id: res0.session_id,
         form_revision: summary.value.formRevision,
-        selected: selectedIds.value,
-        overrides: overrides.value,
+        selected: [...selectedIds.value, ...extraSelected],
+        overrides: [...overrides.value, ...extraOverrides],
         values,
+        ...(Object.keys(adhoc).length ? { adhoc } : {}),
       },
     });
     if (!res.ok) {
@@ -256,6 +473,12 @@ function methodText(method: string): string {
     default:
       return method;
   }
+}
+
+/** 记录展示名（绑定下拉/已填来源用） */
+function recordLabel(recordId: string): string {
+  const short = recordId.length > 8 ? recordId.slice(0, 8) : recordId;
+  return records.value.find((r) => r.id === recordId)?.label ?? `记录 ${short}`;
 }
 
 const expiresText = computed<string>(() => {
@@ -387,6 +610,32 @@ onMounted(() => {
         </template>
 
         <div class="ar-list">
+          <!-- P2.3：重复组绑定区（页面组 ↔ 资料记录，默认后端建议，可改后重新匹配） -->
+          <div v-if="bindingRows.length" class="ar-bind">
+            <div class="ar-sec-title">重复组绑定</div>
+            <div v-for="row in bindingRows" :key="row.groupId" class="ar-bind-row">
+              <span class="ar-bind-label">第 {{ row.index }} 组</span>
+              <select v-model="bindings[row.groupId]" class="ar-select" @change="onBindingChange">
+                <option value="">未绑定（用默认记录）</option>
+                <option v-for="opt in row.options" :key="opt.id" :value="opt.id">
+                  {{ opt.label }}{{ row.suggested && opt.id === row.suggested.record_id ? '（建议）' : '' }}
+                </option>
+              </select>
+              <span
+                v-if="bindings[row.groupId] && row.suggested && bindings[row.groupId] !== row.suggested.record_id"
+                class="ar-tag ar-tag-dirty"
+                >已调整</span
+              >
+            </div>
+            <div v-if="bindingRows.some((r) => r.suggested)" class="ar-bind-basis">
+              建议依据：<span :title="bindingRows.map((r) => r.suggested?.match_basis).filter(Boolean).join('；')">{{
+                bindingRows
+                  .map((r) => `第 ${r.index} 组 ${r.suggested ? recordLabel(r.suggested.record_id) : ''}`)
+                  .join('、')
+              }}</span>
+            </div>
+          </div>
+
           <!-- resolved：逐项可取消勾选；已有值勾选=覆盖 -->
           <div v-for="item in grouped.resolved" :key="item.field_id" class="ar-field ar-plan-item">
             <label class="ar-check">
@@ -400,7 +649,9 @@ onMounted(() => {
             <div class="ar-field-sub">
               <span class="ar-tag">{{ methodText(item.source?.match_method ?? '') }}</span>
               <span class="ar-tag">{{ item.source?.field_key }}</span>
-              <span v-if="item.source?.record_id" class="ar-tag">记录 {{ item.source.record_id.slice(0, 6) }}</span>
+              <span v-if="item.source?.record_id" class="ar-tag" :title="item.source.record_id">
+                {{ recordLabel(item.source.record_id) }}
+              </span>
               <span
                 class="ar-tag"
                 :class="{ 'ar-tag-low': item.confidence !== 'high' }"
@@ -410,7 +661,7 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- missing：仅本次填写输入（P2.2 仅展示不回传） -->
+          <!-- missing：现场补录（仅本次 / 存到资料） -->
           <div v-for="item in grouped.missing" :key="item.field_id" class="ar-field ar-plan-item">
             <div class="ar-field-line">
               <span class="ar-label">{{ fieldOf(item.field_id)?.label || item.field_id }}</span>
@@ -419,25 +670,49 @@ onMounted(() => {
             <div class="ar-field-sub">
               <span class="ar-tag ar-tag-low">{{ item.missing_field_key ?? '未匹配' }}</span>
               <span class="ar-miss-reason">{{ item.reason }}</span>
+              <span v-if="pendingRematch.includes(item.field_id)" class="ar-tag ar-tag-dirty">待重新匹配</span>
+              <span
+                v-else-if="(missingSaveMode[item.field_id] ?? 'once') === 'profile' && (missingInput[item.field_id] ?? '').trim()"
+                class="ar-tag ar-tag-dirty"
+                >将存到资料</span
+              >
             </div>
-            <input
-              v-model="missingInput[item.field_id]"
-              class="ar-input"
-              type="text"
-              placeholder="仅本次填写（P2.2 暂存本地，不参与填写）"
-            />
+            <div class="ar-missing-edit">
+              <input
+                v-model="missingInput[item.field_id]"
+                class="ar-input"
+                type="text"
+                :placeholder="item.missing_field_key ? '现场补录' : '未匹配到字段目录，仅本次填写'"
+              />
+              <label v-if="item.missing_field_key && item.prompt_to_profile !== false" class="ar-radio">
+                <input v-model="missingSaveMode[item.field_id]" type="radio" value="once" />
+                仅本次
+              </label>
+              <label v-if="item.missing_field_key && item.prompt_to_profile !== false" class="ar-radio">
+                <input v-model="missingSaveMode[item.field_id]" type="radio" value="profile" />
+                存到资料
+              </label>
+            </div>
           </div>
 
-          <!-- ambiguous：候选单选 -->
+          <!-- ambiguous：候选单选，选中后需重新匹配 -->
           <div v-for="item in grouped.ambiguous" :key="item.field_id" class="ar-field ar-plan-item">
             <div class="ar-field-line">
               <span class="ar-label">{{ fieldOf(item.field_id)?.label || item.field_id }}</span>
               <span class="ar-type">歧义</span>
             </div>
-            <div class="ar-field-sub"><span class="ar-miss-reason">{{ item.reason }}</span></div>
+            <div class="ar-field-sub">
+              <span class="ar-miss-reason">{{ item.reason }}</span>
+              <span v-if="pendingRematch.includes(item.field_id)" class="ar-tag ar-tag-dirty">待重新匹配</span>
+            </div>
             <div class="ar-radios">
               <label v-for="c in item.candidates ?? []" :key="c.field_key" class="ar-radio">
-                <input v-model="chosenCandidate[item.field_id]" type="radio" :value="c.field_key" />
+                <input
+                  v-model="chosenCandidate[item.field_id]"
+                  type="radio"
+                  :value="c.field_key"
+                  @change="onChooseCandidate(item.field_id)"
+                />
                 <code>{{ c.field_key }}</code>
                 <span v-if="c.value">（{{ String(c.value.value) }}）</span>
               </label>
@@ -457,12 +732,21 @@ onMounted(() => {
         <footer class="ar-foot ar-foot-actions">
           <button class="ar-btn" type="button" @click="backToParse">返回解析</button>
           <button
+            class="ar-btn"
+            type="button"
+            :disabled="resolving"
+            :title="needRematch ? '有绑定/歧义/补录变更，重新匹配后生效' : '无待重新匹配的变更'"
+            @click="rematch"
+          >
+            {{ resolving ? '匹配中…' : needRematch ? '重新匹配 ●' : '重新匹配' }}
+          </button>
+          <button
             class="ar-btn ar-btn-primary"
             type="button"
-            :disabled="filling || selectedCount === 0"
+            :disabled="filling || fillCount === 0"
             @click="confirmFill"
           >
-            {{ filling ? '填充中…' : `确认填充（${selectedCount}）` }}
+            {{ filling ? '填充中…' : `确认填充（${fillCount}）` }}
           </button>
         </footer>
       </template>
@@ -485,7 +769,10 @@ onMounted(() => {
               </span>
               <span class="ar-type">{{ item.status }}</span>
             </div>
-            <div class="ar-field-sub"><span class="ar-miss-reason">{{ statusText(item) }}</span></div>
+            <div class="ar-field-sub">
+              <span class="ar-miss-reason">{{ statusText(item) }}</span>
+              <span v-if="sourceText(item)" class="ar-tag">{{ sourceText(item) }}</span>
+            </div>
           </div>
         </div>
 
@@ -499,4 +786,3 @@ onMounted(() => {
     </div>
   </div>
 </template>
-

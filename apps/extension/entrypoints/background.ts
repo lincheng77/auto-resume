@@ -14,13 +14,32 @@ import {
   type ContentResponse,
   type FillCommand,
   type FillResolveResponse,
+  type RecordSummary,
   type ReportItem,
+  type SaveFieldPayload,
 } from '../src/messaging';
 import type { ParseSummary } from '../src/parser/types';
 
 const PROFILE_KEY = 'profile_id';
 // document_id：本次文档实例（跳转即变）。按页面 URL 记忆，首次见到该 URL 时生成。
 const tabDocs = new Map<string, string>();
+
+// 重复组绑定下拉的记录展示名：区段 → 身份字段 key（与 docs/field-catalog-v1.json 一致）
+const RECORD_LABEL_KEYS: Record<string, string> = {
+  education: 'education.school_name',
+  work: 'work.company_name',
+  internship: 'internship.company_name',
+  project: 'project.project_name',
+  campus: 'campus.organization_name',
+  social_practice: 'social_practice.organization_name',
+  skills: 'skills.skill_name',
+  certificates: 'certificates.certificate_name',
+  family: 'family.member_name',
+  awards: 'awards.award_name',
+  patents: 'patents.patent_name',
+  papers: 'papers.paper_title',
+  training: 'training.course_name',
+};
 
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
@@ -64,7 +83,9 @@ async function route(msg: BackgroundRequest): Promise<BackgroundResponse> {
       };
     }
     case 'AR_RESOLVE':
-      return await handleResolve(msg.summary);
+      return await handleResolve(msg.summary, msg.bindings);
+    case 'AR_SAVE_FIELD':
+      return await handleSaveField(msg.payload as SaveFieldPayload);
     case 'AR_FILL':
       return await handleFill(msg.payload as FillCommand);
     case 'AR_PARSE_GET':
@@ -77,25 +98,81 @@ async function route(msg: BackgroundRequest): Promise<BackgroundResponse> {
 
 // ---------------------------------------------------------------------------
 // resolve：组请求 → POST /fill/resolve
+// 二次 resolve（P2.3）：面板回传 bindings（groupId → recordId）写入 groups[].bound_record_id；
+// 同一 document_id/form_revision 复用（docIdFor 按 URL 记忆），request_id 每次重新生成。
 // ---------------------------------------------------------------------------
 
-async function handleResolve(summary: ParseSummary): Promise<BackgroundResponse> {
+async function handleResolve(
+  summary: ParseSummary,
+  bindings?: Record<string, string>,
+): Promise<BackgroundResponse> {
   const token = await getToken();
   if (!token) {
     return { ok: false, error: '尚未连接资料中心，请先在面板中连接', code: 'NOT_CONNECTED' };
   }
   const profileId = await ensureProfileId(token);
-  const body = buildResolveBody(summary, profileId);
+  const body = buildResolveBody(summary, profileId, bindings);
   try {
     const resolve = await request<FillResolveResponse>('/fill/resolve', {
       method: 'POST',
       token,
       body,
     });
-    return { ok: true, resolve, profileId };
+    // 资料记录摘要：重复组绑定下拉的选项（失败不致命，面板退化为仅建议项）
+    const records = await fetchRecordSummaries(token, profileId).catch(() => [] as RecordSummary[]);
+    return { ok: true, resolve, profileId, records };
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
       return { ok: false, error: '扩展令牌已失效，请重新连接', code: 'AUTH_EXPIRED' };
+    }
+    throw e;
+  }
+}
+
+/** 该档案全部资料记录摘要（id/section/排序/展示名），供面板组绑定下拉使用 */
+async function fetchRecordSummaries(token: string, profileId: string): Promise<RecordSummary[]> {
+  const rows = await request<
+    Array<{ id: string; section: string; sort_order: number; content: Record<string, unknown> }>
+  >(`/profiles/${encodeURIComponent(profileId)}/records`, { token });
+  return rows.map((r) => {
+    const labelKey = RECORD_LABEL_KEYS[r.section];
+    const raw = labelKey ? r.content?.[labelKey] : undefined;
+    const label = typeof raw === 'string' && raw.trim() ? raw.trim() : `第 ${r.sort_order + 1} 条`;
+    return { id: r.id, section: r.section, sort_order: r.sort_order, label };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// save-field：missing 现场补录「存到资料」→ POST /fill/save-field（P2.3）
+// ---------------------------------------------------------------------------
+
+async function handleSaveField(payload: SaveFieldPayload): Promise<BackgroundResponse> {
+  const token = await getToken();
+  if (!token) {
+    return { ok: false, error: '尚未连接资料中心，请先在面板中连接', code: 'NOT_CONNECTED' };
+  }
+  const profileId = await ensureProfileId(token);
+  try {
+    const res = await request<{ ok: boolean; revision: number }>('/fill/save-field', {
+      method: 'POST',
+      token,
+      body: {
+        profile_id: profileId,
+        field_key: payload.fieldKey,
+        record_id: payload.recordId ?? null,
+        value: payload.value,
+      },
+    });
+    return { ok: true, revision: res.revision };
+  } catch (e) {
+    if (e instanceof ApiError) {
+      if (e.status === 401) {
+        return { ok: false, error: '扩展令牌已失效，请重新连接', code: 'AUTH_EXPIRED' };
+      }
+      if (e.status === 409) {
+        return { ok: false, error: `保存冲突（资料已被其他会话修改）：${e.message}`, code: 'CONFLICT' };
+      }
+      return { ok: false, error: e.message };
     }
     throw e;
   }
@@ -114,7 +191,7 @@ async function ensureProfileId(token: string): Promise<string> {
   return chosen.id;
 }
 
-function buildResolveBody(summary: ParseSummary, profileId: string) {
+function buildResolveBody(summary: ParseSummary, profileId: string, bindings?: Record<string, string>) {
   const fields = summary.fields.map((f) => ({
     field_id: f.fieldId,
     ...(f.groupId ? { group_id: f.groupId } : {}),
@@ -145,7 +222,8 @@ function buildResolveBody(summary: ParseSummary, profileId: string) {
       group_id: f.groupId,
       section_candidates: [...new Set(members.map((m) => m.section).filter((s): s is string => !!s))],
       index: groups.length + 1,
-      bound_record_id: null, // P2.2 无绑定，P2.3 面板确认
+      // P2.3：面板确认的绑定（groupId → recordId）；未绑定为 null 走后端默认记录
+      bound_record_id: bindings?.[f.groupId] ?? null,
       label_hint: members[0]?.section ?? undefined,
     });
   }

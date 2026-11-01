@@ -9,6 +9,38 @@
     "fillExpectations 的 resolve/expect 基于合成档案「张三-测试」（basics 姓名/性别/手机/邮箱/出生日期 + 一条已毕业教育记录，见 P2.2 验收脚本）",
     "fill 期望默认策略：只填空字段（skipNonEmpty=true）、已有值不覆盖；勾选覆盖时预期变为 filled"
   ],
+  "bindingsExpectations": {
+    "profile": "张三-测试",
+    "notes": [
+      "P2.3 组绑定：记录 id 用符号引用 rec:education[0]（= 该档案 education 区段 sort_order 第一条，即唯一一条已毕业教育记录「郑州轻工业大学」）",
+      "协议 §5 隐私边界不上传页面已有值，组内'已 resolved 的名称值'来自 resolver 取值（未绑定时即默认记录），因此 3 组的建议都落在同一默认记录上，用户可在面板调整后二次 resolve",
+      "bindExpectations.resolve 基于首轮（无 bound_record_id）；afterBinding 基于二次 resolve（groups[].bound_record_id=rec:education[0]）"
+    ],
+    "resolve": {
+      "groupBindings": [
+        { "groupId": "g1-1", "recordId": "rec:education[0]", "matchBasisContains": "郑州轻工业大学" },
+        { "groupId": "g1-2", "recordId": "rec:education[0]", "matchBasisContains": "郑州轻工业大学" },
+        { "groupId": "g1-3", "recordId": "rec:education[0]", "matchBasisContains": "郑州轻工业大学" }
+      ]
+    },
+    "afterBinding": {
+      "boundRecordId": "rec:education[0]",
+      "groupBindingsEmpty": true,
+      "fields": [
+        { "fieldId": "f_0012", "key": "education.school_name", "sourceRecordId": "rec:education[0]", "value": "郑州轻工业大学" },
+        { "fieldId": "f_0015", "key": "education.start_date", "sourceRecordId": "rec:education[0]", "value": "2017-09-01" },
+        { "fieldId": "f_0017", "key": "education.school_name", "sourceRecordId": "rec:education[0]", "value": "郑州轻工业大学" },
+        { "fieldId": "f_0020", "key": "education.start_date", "sourceRecordId": "rec:education[0]", "value": "2017-09-01" },
+        { "fieldId": "f_0022", "key": "education.school_name", "sourceRecordId": "rec:education[0]", "value": "郑州轻工业大学" },
+        { "fieldId": "f_0025", "key": "education.start_date", "sourceRecordId": "rec:education[0]", "value": "2017-09-01" }
+      ],
+      "fallback": {
+        "note": "绑定不存在的 record_id 时忽略并回退默认记录（同 rec:education[0]），不 500",
+        "boundRecordId": "rec:nonexistent",
+        "expectedSourceRecordId": "rec:education[0]"
+      }
+    }
+  },
   "fillExpectations": {
     "profile": "张三-测试",
     "resolve": { "resolved": 21, "missing": 5, "ambiguous": 0, "unsupported": 0 },
