@@ -305,7 +305,7 @@ def _validate_import(data: dict) -> dict:
 def _name_keys_map(catalog: dict) -> dict[str, str]:
     """merge 记录匹配用的名称字段：education 固定 school_name，其余区段取目录内首个 *_name 键。
 
-    没有 *_name 键的区段（papers/language）无法按名匹配，一律按新增处理。
+    没有 *_name 键的区段（papers/language）按 _match_record 的二级口径顺序配对。
     """
     out: dict[str, str] = {}
     for s in catalog.get("sections") or []:
@@ -324,20 +324,26 @@ def _name_keys_map(catalog: dict) -> dict[str, str]:
 
 
 def _match_record(section: str, content: dict, existing: list[ResumeRecord],
-                  name_keys: dict[str, str]) -> ResumeRecord | None:
-    """按 (section, 名称字段值) 精确匹配已有记录；名称缺失或该区段无名称字段时不匹配（新增）。"""
+                  name_keys: dict[str, str], used_ids: set[str]) -> ResumeRecord | None:
+    """按 (section, 名称字段值) 精确匹配已有记录；每条已有记录一次导入至多被配对一次。
+
+    两级口径（任务书"名称字段值匹配"之外的歧义缺口，按最小合理实现）：
+    - 导入记录有名称值 → 与同区段名称值精确相等的记录匹配（同名多条取 sort_order 最小者）；
+    - 导入记录无名称值（含空记录、papers/language 等无名称字段的区段）→ 与同区段
+      同样无名称值的记录按 sort_order 顺序配对——否则导出再合并会把空记录/无名称
+      区段记录每次都新增一份（违反 merge 幂等与"记录未翻倍"验收口径）。
+    """
     name_key = name_keys.get(section)
-    if not name_key:
-        return None
-    name_value = content.get(name_key)
-    if not isinstance(name_value, str) or not name_value.strip():
-        return None
-    target = name_value.strip()
-    for rec in existing:  # 已按 section, sort_order 排序；同名多条时取 sort_order 最小者
-        if rec.section != section:
+    name_value = content.get(name_key) if name_key else None
+    has_name = isinstance(name_value, str) and bool(name_value.strip())
+    for rec in existing:  # 已按 section, sort_order 排序
+        if rec.section != section or rec.id in used_ids:
             continue
-        val = (rec.content_json or {}).get(name_key)
-        if isinstance(val, str) and val.strip() == target:
+        val = (rec.content_json or {}).get(name_key) if name_key else None
+        if has_name:
+            if isinstance(val, str) and val.strip() == name_value.strip():
+                return rec
+        elif not (isinstance(val, str) and val.strip()):
             return rec
     return None
 
@@ -401,9 +407,11 @@ def _apply_merge(db: Session, target: ResumeProfile, checked: dict, name_keys: d
         next_sort[rec.section] = max(next_sort.get(rec.section, 0), rec.sort_order + 1)
 
     created = updated = 0
+    used: set[str] = set()
     for rec in checked["records"]:
-        matched = _match_record(rec["section"], rec["content"], existing, name_keys)
+        matched = _match_record(rec["section"], rec["content"], existing, name_keys, used)
         if matched is not None:
+            used.add(matched.id)
             content = dict(matched.content_json or {})
             for k, v in rec["content"].items():
                 if v is not None:
@@ -468,9 +476,13 @@ def import_profile(body: ProfileImportBody, user: User = Depends(get_current_use
                 .order_by(ResumeRecord.section, ResumeRecord.sort_order)
             ).scalars().all()
         )
-        will_update = sum(
-            1 for r in checked["records"] if _match_record(r["section"], r["content"], existing, name_keys) is not None
-        )
+        will_update = 0
+        used: set[str] = set()
+        for r in checked["records"]:
+            m = _match_record(r["section"], r["content"], existing, name_keys, used)
+            if m is not None:
+                used.add(m.id)
+                will_update += 1
         will_create = len(checked["records"]) - will_update
 
     if body.dry_run:
