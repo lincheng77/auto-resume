@@ -29,6 +29,21 @@ class AuthSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
 
 
+class ExtensionAuthorization(Base):
+    """扩展授权（state + PKCE + 一次性短时授权码）。只存摘要，用后即焚。"""
+
+    __tablename__ = "extension_authorizations"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    state_hash: Mapped[str] = mapped_column(String(64))
+    code_challenge: Mapped[str] = mapped_column(String(64))  # S256：BASE64URL(SHA256(verifier))
+    code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 批准后写入
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+
 class ResumeProfile(Base):
     __tablename__ = "resume_profiles"
 

@@ -1,10 +1,12 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.v1 import fill
 from app.catalog import load_catalog
 from app.config import get_settings
 from app.routers import auth, catalog, health, profiles
 from app.seed import ensure_admin
+from app.services import auth_ext
 
 app = FastAPI(title="auto-resume API", version="0.1.0")
 
@@ -21,6 +23,8 @@ app.include_router(health.router, prefix="/api/v1")
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(catalog.router, prefix="/api/v1")
 app.include_router(profiles.router, prefix="/api/v1")
+app.include_router(auth_ext.router, prefix="/api/v1")
+app.include_router(fill.router, prefix="/api/v1")
 
 
 @app.on_event("startup")

@@ -1,0 +1,132 @@
+"""值转换：把资料里的原始值转换成控件可填写的值（协议：resolved = 转换成功）。
+
+规则（P2 任务书）：
+- 枚举：资料值 == 选项 label 或 value（优先回 option.value，供原生 select/radio 精确选中）
+- 日期：统一 YYYY-MM-DD；精度不足（只有年/月）宁可失败，不虚构
+- 布尔：是/否 → true/false
+- 数字：转字符串（控件填的是文本；17000.0 → "17000"）
+
+返回 (ok, value | reason)。失败时第二个元素是给人看的 reason 字符串。
+"""
+import re
+from datetime import date, datetime
+
+_DATE_FORMATS = (
+    "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y%m%d", "%Y年%m月%d日", "%Y-%m-%dT%H:%M:%S",
+)
+_LEVEL_TO_BOOL = {"是": True, "否": False, "true": True, "false": False, "y": True, "n": False}
+
+
+def _parse_date(value) -> date | None:
+    if isinstance(value, date):
+        return value
+    s = str(value).strip()
+    # 月/年精度：date 控件填不了完整日期，宁缺勿错（协议 §2 禁止虚构）
+    if re.fullmatch(r"\d{4}[-/.年]\d{1,2}月?", s):
+        return None
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    m = re.fullmatch(r"(\d{4})年(\d{1,2})月(\d{1,2})[日号]?", s)
+    if m:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    return None
+
+
+def _as_number(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    s = str(value).strip().replace(",", "").replace("，", "")
+    if re.fullmatch(r"-?\d+(\.\d+)?", s):
+        return float(s)
+    return None
+
+
+def _number_to_str(n: float) -> str:
+    if n == int(n):
+        return str(int(n))
+    return f"{n:.6f}".rstrip("0").rstrip(".")
+
+
+def _match_option(options, value) -> str | None:
+    """在控件选项里找 label==value 或 value==value 的项，返回 option.value。"""
+    wanted = str(value).strip()
+    if not wanted:
+        return None
+    for opt in options or []:
+        ov = (opt.value or "").strip()
+        ol = (opt.label or "").strip()
+        if not ov and not ol:
+            continue
+        if wanted in (ov, ol):
+            return ov or ol
+    return None
+
+
+def convert_value(field_key: str, catalog_field: dict, control, profile_value):
+    """按目录类型转换资料值。返回 (ok, value|reason)。"""
+    if profile_value is None:
+        return False, "资料值为空"
+    ftype = (catalog_field.get("type") or "string").strip()
+    options = list(getattr(control, "options", None) or [])
+
+    if ftype == "boolean":
+        raw = profile_value
+        if isinstance(raw, bool):
+            b = raw
+        else:
+            b = _LEVEL_TO_BOOL.get(str(raw).strip().lower())
+            if b is None:
+                b = _LEVEL_TO_BOOL.get(str(raw).strip())
+            if b is None and isinstance(raw, (int, float)):
+                b = bool(raw)
+        if b is None:
+            return False, f"布尔值无法识别：{raw}"
+        hit = _match_option(options, "是" if b else "否")
+        return (True, hit) if hit is not None else (True, b)
+
+    if ftype in ("enum", "dict_ref"):
+        hit = _match_option(options, profile_value)
+        if hit is not None:
+            return True, hit
+        if options:
+            return False, f"资料值「{profile_value}」不在控件选项中"
+        if isinstance(profile_value, (str, int, float)) and not isinstance(profile_value, bool):
+            return True, str(profile_value).strip()
+        return False, "枚举值类型不支持"
+
+    if ftype == "date":
+        d = _parse_date(profile_value)
+        if d is None:
+            return False, f"日期精度不足或格式无法解析：{profile_value}（宁缺勿错，不虚构）"
+        return True, d.isoformat()
+
+    if ftype in ("integer", "number"):
+        n = _as_number(profile_value)
+        if n is None:
+            return False, f"资料值不是数字：{profile_value}"
+        return True, _number_to_str(n)
+
+    if ftype == "multi_enum":
+        items = profile_value if isinstance(profile_value, list) else [profile_value]
+        texts = [str(x).strip() for x in items if str(x).strip()]
+        if not texts:
+            return False, "资料值为空"
+        return True, "、".join(texts)
+
+    if ftype == "region":
+        if isinstance(profile_value, list):
+            texts = [str(x).strip() for x in profile_value if str(x).strip()]
+            return (True, "/".join(texts)) if texts else (False, "资料值为空")
+        s = str(profile_value).strip()
+        return (True, s) if s else (False, "资料值为空")
+
+    if ftype in ("string", "text", "url"):
+        s = str(profile_value).strip()
+        return (True, s) if s else (False, "资料值为空")
+
+    return False, f"字段类型 {ftype} 暂不支持自动转换"

@@ -1,0 +1,94 @@
+"""派生规则：目录里 derivation 标识对应的已实现处理器（不存任意表达式）。
+
+P2.2 实现（任务书范围）：
+- basics.age ← basics.birth_date（derive_age_from_birthdate）
+- *.date_range ← 记录 start_date/end_date 拼接（derive_range_from_start_end）
+- basics.highest_education / graduate_school / graduate_major
+  ← 教育记录中 最高学历层次 且 状态=毕业（derive_highest_education /
+    derive_from_highest_education_record）
+"""
+from datetime import date
+
+from app.models import ResumeRecord
+
+# 学历层次排序（docs/field-catalog-v1.json：basics.highest_education / education.education_level）
+_LEVEL_ORDER = {"高中": 1, "中专": 2, "大专": 3, "本科": 4, "硕士研究生": 5, "博士研究生": 6}
+
+
+def _parse_date(value) -> date | None:
+    if isinstance(value, date):
+        return value
+    s = str(value or "").strip()
+    try:
+        from datetime import datetime
+
+        return datetime.strptime(s[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _basics(profile) -> dict:
+    return getattr(profile, "basics_json", None) or {}
+
+
+def _graduated_education_records(records: list[ResumeRecord]) -> list[ResumeRecord]:
+    return [r for r in records if r.section == "education" and (r.content_json or {}).get("education_status") == "毕业"]
+
+
+def _highest_graduated_record(records: list[ResumeRecord]) -> ResumeRecord | None:
+    def level_key(r: ResumeRecord) -> int:
+        return _LEVEL_ORDER.get((r.content_json or {}).get("education_level") or "", 0)
+
+    graduated = sorted(_graduated_education_records(records), key=level_key, reverse=True)
+    return graduated[0] if graduated else None
+
+
+def derive(field_key: str, profile, records: list[ResumeRecord]):
+    """按 field_key 派生值；无依据返回 None（调用方按 missing 处理，不编造）。"""
+    if field_key == "basics.age":
+        birth = _parse_date(_basics(profile).get("birth_date"))
+        if birth is None:
+            return None
+        today = date.today()
+        return today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
+
+    if field_key.endswith(".date_range"):
+        if not records:
+            return None
+        content = records[0].content_json or {}
+        start = _parse_date(content.get("start_date"))
+        end_text = str(content.get("end_date") or "").strip()
+        if start is None:
+            return None
+        if end_text in ("", "present", "至今", "now"):
+            return f"{start.isoformat()} ~ 至今"
+        end = _parse_date(end_text)
+        if end is None:
+            return None
+        return f"{start.isoformat()} ~ {end.isoformat()}"
+
+    if field_key in ("basics.highest_education", "basics.graduate_school", "basics.graduate_major"):
+        record = _highest_graduated_record(records)
+        if record is None:
+            return None
+        content = record.content_json or {}
+        if field_key == "basics.highest_education":
+            return content.get("education_level") or None
+        if field_key == "basics.graduate_school":
+            return content.get("school_name") or None
+        return content.get("major") or None
+
+    return None
+
+
+def default_record_for_section(section: str, records: list[ResumeRecord]) -> ResumeRecord | None:
+    """P2.2 无组绑定时记录区段字段的默认取值记录（确定性，P2.3 由 group_bindings 替代）。
+
+    education：毕业且层次最高者优先；其余区段按 sort_order 取第一条。
+    """
+    if section == "education":
+        return _highest_graduated_record(records)
+    section_records = sorted(
+        (r for r in records if r.section == section), key=lambda r: r.sort_order or 0
+    )
+    return section_records[0] if section_records else None
