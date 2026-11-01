@@ -11,6 +11,7 @@
         </template>
         <template v-else-if="column.key === 'actions'">
           <a-space>
+            <a @click="$router.push(`/profiles/${record.id}`)">编辑</a>
             <a @click="rename(record)">重命名</a>
             <a-popconfirm title="确认删除该档案及其全部经历记录？" @confirm="remove(record)">
               <a style="color: #cf1322">删除</a>

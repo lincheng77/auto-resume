@@ -1,0 +1,253 @@
+<template>
+  <div v-if="profile">
+    <a-page-header
+      :title="profile.name"
+      :sub-title="`目录 v${profile.catalog_version} · revision ${profile.revision}`"
+      @back="() => $router.push('/profiles')"
+    >
+      <template #extra>
+        <a-button @click="load()">重新加载</a-button>
+      </template>
+    </a-page-header>
+
+    <a-row :gutter="16">
+      <!-- 左侧分区导航 -->
+      <a-col :span="5">
+        <a-card size="small">
+          <a-menu v-model:selectedKeys="menuSel" mode="inline" @click="onMenu">
+            <a-menu-item v-for="s in sections" :key="s.id">
+              <div class="sec-item">
+                <span>{{ s.name }}</span>
+                <span class="sec-meta">{{ sectionMeta(s) }}</span>
+              </div>
+            </a-menu-item>
+          </a-menu>
+        </a-card>
+      </a-col>
+
+      <!-- 右侧编辑区 -->
+      <a-col :span="19">
+        <!-- 非重复分区 -->
+        <a-card v-if="current && !current.repeatable" :title="current.name" size="small">
+          <template #extra>
+            <a-button type="primary" :loading="saving" :disabled="!dirty" @click="saveSingle">
+              保存{{ dirty ? '（有修改）' : '' }}
+            </a-button>
+          </template>
+          <SchemaForm
+            v-if="singleFields.length"
+            :fields="singleFields"
+            :model="singleModel"
+            @change="dirty = true"
+          />
+        </a-card>
+
+        <!-- 重复分区 -->
+        <template v-else-if="current">
+          <a-card size="small" :title="current.name">
+            <template #extra>
+              <a-button type="primary" :loading="saving" :disabled="!dirtyRecords.size" @click="saveAllRecords">
+                保存全部{{ dirtyRecords.size ? `（${dirtyRecords.size} 条有修改）` : '' }}
+              </a-button>
+            </template>
+            <a-empty v-if="!records.length" description="还没有记录" />
+            <a-card
+              v-for="(rec, i) in records"
+              :key="rec.id"
+              size="small"
+              class="rec-card"
+              :title="recordTitle(rec, i)"
+            >
+              <template #extra>
+                <a-space>
+                  <a-button size="small" :disabled="i === 0" @click="moveUp(i)">上移</a-button>
+                  <a-popconfirm title="删除该条记录？" @confirm="removeRecord(rec)">
+                    <a-button size="small" danger>删除</a-button>
+                  </a-popconfirm>
+                </a-space>
+              </template>
+              <SchemaForm
+                :fields="recordFields"
+                :model="rec.content"
+                @change="markDirty(rec.id)"
+              />
+            </a-card>
+            <a-button block style="margin-top: 12px" @click="addRecord">＋ 新增一条{{ current.name }}</a-button>
+          </a-card>
+        </template>
+      </a-col>
+    </a-row>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { http, errText, message } from '@/api'
+import SchemaForm, { type FieldDef } from '@/components/SchemaForm.vue'
+
+interface Section { id: string; name: string; repeatable: boolean; field_count: number }
+interface Profile { id: string; name: string; basics_json: Record<string, unknown>; intention_json: Record<string, unknown>; revision: number; catalog_version: string }
+interface Rec { id: string; section: string; sort_order: number; content: Record<string, unknown> }
+
+const route = useRoute()
+const pid = computed(() => String(route.params.id))
+
+const profile = ref<Profile | null>(null)
+const sections = ref<Section[]>([])
+const singleFields = ref<FieldDef[]>([])
+const recordFields = ref<FieldDef[]>([])
+const singleModel = reactive<Record<string, unknown>>({})
+const records = ref<Rec[]>([])
+const menuSel = ref<string[]>(['basics'])
+const currentId = ref('basics')
+const dirty = ref(false)
+const dirtyRecords = reactive(new Set<string>())
+const saving = ref(false)
+
+const current = computed(() => sections.value.find((s) => s.id === currentId.value) ?? null)
+const isBasics = computed(() => currentId.value === 'basics')
+const isIntention = computed(() => currentId.value === 'intention')
+
+function onMenu({ key }: { key: string | number }) {
+  switchSection(String(key))
+}
+
+async function switchSection(id: string) {
+  currentId.value = id
+  menuSel.value = [id]
+  dirty.value = false
+  dirtyRecords.clear()
+  const { data } = await http.get(`/field-catalog/sections/${id}`)
+  if (data.repeatable) {
+    recordFields.value = data.fields
+    records.value = allRecords.value.filter((r) => r.section === id).sort((a, b) => a.sort_order - b.sort_order)
+  } else {
+    singleFields.value = data.fields
+    Object.keys(singleModel).forEach((k) => delete singleModel[k])
+    const src = isBasics.value ? profile.value!.basics_json : profile.value!.intention_json
+    Object.assign(singleModel, src || {})
+  }
+}
+
+const allRecords = ref<Rec[]>([])
+
+async function load() {
+  const [p, s, r] = await Promise.all([
+    http.get(`/profiles/${pid.value}`),
+    http.get('/field-catalog/summary'),
+    http.get(`/profiles/${pid.value}/records`),
+  ])
+  profile.value = p.data
+  sections.value = s.data.sections
+  allRecords.value = r.data
+  if (!current.value) await switchSection(currentId.value)
+  else await switchSection(currentId.value)
+}
+
+function sectionMeta(s: Section): string {
+  if (s.repeatable) {
+    const n = allRecords.value.filter((r) => r.section === s.id).length
+    return n ? `${n} 条` : ''
+  }
+  const src = s.id === 'basics' ? profile.value?.basics_json : profile.value?.intention_json
+  const filled = Object.values(src || {}).filter((v) => v !== null && v !== undefined && v !== '').length
+  return `${filled}/${s.field_count}`
+}
+
+async function saveSingle() {
+  if (!profile.value) return
+  saving.value = true
+  try {
+    const body = isBasics.value
+      ? { basics_json: { ...singleModel }, expected_revision: profile.value.revision }
+      : { intention_json: { ...singleModel }, expected_revision: profile.value.revision }
+    const { data } = await http.patch(`/profiles/${pid.value}`, body)
+    profile.value = data
+    dirty.value = false
+    message.success('已保存')
+  } catch (err) {
+    message.error(errText(err))
+  } finally {
+    saving.value = false
+  }
+}
+
+function markDirty(id: string) {
+  dirtyRecords.add(id)
+}
+
+async function saveAllRecords() {
+  saving.value = true
+  try {
+    for (const id of dirtyRecords) {
+      const rec = records.value.find((r) => r.id === id)
+      if (rec) await http.patch(`/profiles/${pid.value}/records/${id}`, { content: rec.content })
+    }
+    dirtyRecords.clear()
+    message.success(`已保存 ${'全部记录'}`)
+  } catch (err) {
+    message.error(errText(err))
+  } finally {
+    saving.value = false
+  }
+}
+
+async function addRecord() {
+  if (!current.value) return
+  try {
+    const { data } = await http.post(`/profiles/${pid.value}/records`, {
+      section: current.value.id,
+      content: {},
+      sort_order: records.value.length,
+    })
+    records.value.push(data)
+    allRecords.value.push(data)
+    message.success('已新增，编辑后请保存')
+  } catch (err) {
+    message.error(errText(err))
+  }
+}
+
+async function removeRecord(rec: Rec) {
+  try {
+    await http.delete(`/profiles/${pid.value}/records/${rec.id}`)
+    records.value = records.value.filter((r) => r.id !== rec.id)
+    allRecords.value = allRecords.value.filter((r) => r.id !== rec.id)
+    message.success('已删除')
+  } catch (err) {
+    message.error(errText(err))
+  }
+}
+
+async function moveUp(i: number) {
+  const a = records.value[i]
+  const b = records.value[i - 1]
+  try {
+    await Promise.all([
+      http.patch(`/profiles/${pid.value}/records/${a.id}`, { sort_order: b.sort_order }),
+      http.patch(`/profiles/${pid.value}/records/${b.id}`, { sort_order: a.sort_order }),
+    ])
+    ;[a.sort_order, b.sort_order] = [b.sort_order, a.sort_order]
+    records.value.sort((x, y) => x.sort_order - y.sort_order)
+  } catch (err) {
+    message.error(errText(err))
+  }
+}
+
+function recordTitle(rec: Rec, i: number): string {
+  const nameKey = Object.entries(rec.content).find(
+    ([k, v]) => v && typeof v === 'string' && k.endsWith('_name') || k.endsWith('school_name') || k === 'project_name',
+  )
+  const label = nameKey ? String(nameKey[1]) : `第 ${i + 1} 条`
+  return `第 ${i + 1} 条 · ${label}`
+}
+
+onMounted(load)
+</script>
+
+<style scoped>
+.sec-item { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+.sec-meta { color: #999; font-size: 12px; }
+.rec-card { margin-bottom: 12px; }
+</style>

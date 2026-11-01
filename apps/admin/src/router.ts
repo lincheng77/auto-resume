@@ -25,6 +25,7 @@ export const router = createRouter({
       children: [
         { path: '', redirect: '/profiles' },
         { path: 'profiles', component: () => import('./views/Profiles.vue') },
+        { path: 'profiles/:id', component: () => import('./views/ProfileDetail.vue') },
         { path: 'catalog', component: () => import('./views/Catalog.vue') },
         { path: 'fills', component: () => import('./views/Placeholder.vue'), props: { title: '填充记录' } },
         { path: 'extension', component: () => import('./views/Placeholder.vue'), props: { title: '插件与账号' } },
