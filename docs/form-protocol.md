@@ -132,6 +132,11 @@
 
 **禁止**：用 `resolved` 表达"大概对"；日期精度不足时宁可 `missing`+reason，不虚构；无依据的性别/意向推断一律不做。
 
+**边界状态裁定（P2.2 实现定稿）**：
+- 匹配成功但枚举选项不含资料值 → `missing`，reason 建议码 `enum_no_match`（字段可识别、资料有值、但放不进该控件选项）。
+- 标签完全未匹配到字段目录 → `missing` 且 `prompt_to_profile=false`（说明是目录外的字段，不是资料缺失）。
+- report 的 revision 冲突路径（409）：resolve 请求当前不含期望资料版本，待 P2.3 引入 group_bindings 确认回传时一并对齐。
+
 ## 3. report 上报
 
 `POST /api/v1/fill/report`（同一 session 的执行摘要）
