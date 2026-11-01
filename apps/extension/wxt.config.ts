@@ -1,18 +1,21 @@
 import { defineConfig } from 'wxt';
 
-// P2.1 骨架：MV3 + 最小权限。
+// P2.2：MV3 + 授权/填写闭环。
 // 权限说明：
 // - activeTab：用户主动操作时获取当前标签页信息
-// - storage：预留（授权态/设置，P2.2+）
-// - scripting：预留（P2.2+ 需要时向页面注入/刷新解析脚本）
-// 不申请 <all_urls>、不申请 host_permissions；content script 仅匹配 localhost/127.0.0.1
+// - storage：授权态（令牌只存 background 的 chrome.storage.local）/记住的档案选择
+// - scripting：需要时向页面注入/刷新解析脚本
+// - identity：chrome.identity.launchWebAuthFlow（docs/architecture.md §4.2 授权时序）
+// host_permissions：API_BASE（127.0.0.1:8320）与管理站同源，允许 background 直连 API
+// （跨源 fetch + Cookie 会话），不申请 <all_urls>；content script 仅匹配 localhost/127.0.0.1
 // 用于夹具联调，后续平台适配阶段按平台追加 host。
 export default defineConfig({
   srcDir: '.',
   modules: ['@wxt-dev/module-vue'],
   manifest: {
     name: 'Auto Resume 简历助手',
-    description: '解析当前页面表单并辅助填写（P2.1：仅解析展示，不联网、不提交）。',
-    permissions: ['activeTab', 'storage', 'scripting'],
+    description: '解析当前页面表单并辅助填写（P2.2：授权→匹配→预览→填充+回读+报告，不自动提交）。',
+    permissions: ['activeTab', 'storage', 'scripting', 'identity'],
+    host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'],
   },
 });

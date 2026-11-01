@@ -19,6 +19,8 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', component: () => import('./views/Login.vue') },
+    // 扩展授权确认页：不在侧栏菜单，无需登录框架（未登录时页面内提示先登录）
+    { path: '/extension-auth', component: () => import('./views/ExtensionAuth.vue') },
     {
       path: '/',
       component: () => import('./views/Layout.vue'),
@@ -35,7 +37,7 @@ export const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
-  if (to.path === '/login') return true
+  if (to.path === '/login' || to.path === '/extension-auth') return true
   const ok = await checkAuth()
   return ok ? true : { path: '/login' }
 })

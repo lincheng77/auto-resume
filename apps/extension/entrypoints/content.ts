@@ -1,12 +1,14 @@
-// content script：页面 load 后调用通用解析器，结果存内存并通过消息暴露给面板。
-// P2.1 仅匹配 localhost/127.0.0.1（夹具联调），不申请 <all_urls>；
-// 不做任何网络请求；解析摘要打到 console 供人工核对。
+// content script：页面 load 后调用通用解析器，结果存内存并通过消息暴露给面板；
+// P2.2 起还承接 AR_FILL：执行受控驱动填写 + 回读，返回执行态 items。
+// 红线：本脚本不做任何网络请求、拿不到令牌，只收到本次确认字段的值；
+//       表单协议 staleness：执行前重解析并比对 form_revision，变化即拒绝执行。
 
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { parseGenericForm } from '../src/parser/generic';
 import type { ParseSummary } from '../src/parser/types';
-import { MSG_PREFIX, type ContentRequest, type ContentResponse } from '../src/messaging';
+import { MSG_PREFIX, type ContentRequest, type ContentResponse, type FillValue, type ReportItem } from '../src/messaging';
+import { executeFill } from '../src/fill/executor';
 import { mountPanel } from '../src/panel/mount';
 
 export default defineContentScript({
@@ -22,19 +24,47 @@ export default defineContentScript({
       return summary;
     };
 
-    const respond = (req: ContentRequest): ContentResponse => {
+    const handleFill = async (payload: {
+      session_id: string;
+      form_revision: string;
+      selected: string[];
+      overrides: string[];
+      values: Record<string, FillValue>;
+    }): Promise<ContentResponse> => {
+      const fresh = parseNow(); // 执行前校验页面版本（协议 §4：任一变化 → 拒绝执行）
+      if (payload.form_revision && fresh.formRevision !== payload.form_revision) {
+        return { ok: false, error: '页面已变化（form_revision 不一致），请重新解析后再填充' };
+      }
+      const summary = cached ?? fresh;
+      const selected = new Set(payload.selected ?? []);
+      const overrides = new Set(payload.overrides ?? []);
+      const results = Object.entries(payload.values ?? {}).map(([field_id, value]) => ({
+        field_id,
+        status: 'resolved' as const,
+        value,
+      }));
+      const items: ReportItem[] = await executeFill(summary.fields, results, {
+        skipNonEmpty: true,
+        selected,
+        overrides,
+      });
+      return { ok: true, items };
+    };
+
+    const respond = async (req: ContentRequest): Promise<ContentResponse> => {
       try {
-        const type: string = req.type;
-        switch (type) {
+        switch (req.type) {
           case 'AR_PARSE_GET':
             return { ok: true, summary: cached ?? parseNow() };
           case 'AR_PARSE_RUN':
             return { ok: true, summary: parseNow() };
+          case 'AR_FILL':
+            return await handleFill(req.payload);
           default:
-            return { ok: false, error: `未知消息类型：${type}` };
+            return { ok: false, error: `未知消息类型：${(req as { type: string }).type}` };
         }
       } catch (e) {
-        return { ok: false, error: `解析失败：${e instanceof Error ? e.message : String(e)}` };
+        return { ok: false, error: `处理失败：${e instanceof Error ? e.message : String(e)}` };
       }
     };
 
@@ -48,7 +78,12 @@ export default defineContentScript({
       ) {
         return;
       }
-      sendResponse(respond(req as ContentRequest));
+      respond(req as ContentRequest)
+        .then(sendResponse)
+        .catch((e: unknown) => {
+          sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        });
+      return true; // 异步 sendResponse
     });
 
     const boot = () => {

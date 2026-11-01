@@ -1,21 +1,39 @@
-// MV3 service worker 空壳：只做面板↔content 的消息转发，不做任何网络请求。
-// P2.2+ 预留：授权流程、API 调用都放在这里（令牌不进 content script）。
+// MV3 service worker：授权、API 调用、消息路由。
+// 红线：令牌只存在本文件的 chrome.storage（经 src/api/auth）；content script 只接收
+// 本次确认字段的值；任何 locator/DOM 信息不上行（组请求只含字段元信息）。
+// 消息白名单：仅处理本扩展内部（sender.id === runtime.id）且 AR_ 前缀的消息。
 
 import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
-import { MSG_PREFIX, type ContentResponse } from '../src/messaging';
+import { connect, getState, getToken } from '../src/api/auth';
+import { request, ApiError } from '../src/api/client';
+import {
+  MSG_PREFIX,
+  type BackgroundRequest,
+  type BackgroundResponse,
+  type ContentResponse,
+  type FillCommand,
+  type FillResolveResponse,
+  type ReportItem,
+} from '../src/messaging';
+import type { ParseSummary } from '../src/parser/types';
+
+const PROFILE_KEY = 'profile_id';
+// document_id：本次文档实例（跳转即变）。按页面 URL 记忆，首次见到该 URL 时生成。
+const tabDocs = new Map<string, string>();
 
 export default defineBackground(() => {
-  browser.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
+  browser.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     if (!isPluginMessage(msg)) return; // 非本插件消息：不接管
+    if (sender.id && sender.id !== browser.runtime.id) return; // 命令白名单：仅本扩展内部
 
-    forwardToActiveTab(msg)
+    route(msg as BackgroundRequest)
       .then((res) => sendResponse(res))
       .catch((e: unknown) => {
         sendResponse({
           ok: false,
           error: e instanceof Error ? e.message : String(e),
-        } satisfies ContentResponse);
+        } satisfies BackgroundResponse);
       });
     return true; // 异步 sendResponse
   });
@@ -30,7 +48,182 @@ function isPluginMessage(msg: unknown): msg is { type: string } {
   );
 }
 
-async function forwardToActiveTab(msg: { type: string }): Promise<ContentResponse> {
+async function route(msg: BackgroundRequest): Promise<BackgroundResponse> {
+  switch (msg.type) {
+    case 'AR_CONNECT': {
+      const state = await connect();
+      return { ok: true, state };
+    }
+    case 'AR_GET_STATE': {
+      const state = await getState();
+      const { profile_id: profileId } = await browser.storage.local.get(PROFILE_KEY);
+      return {
+        ok: true,
+        state: { connected: state.connected, exp: state.exp },
+        profileId: (profileId as string) ?? null,
+      };
+    }
+    case 'AR_RESOLVE':
+      return await handleResolve(msg.summary);
+    case 'AR_FILL':
+      return await handleFill(msg.payload as FillCommand);
+    case 'AR_PARSE_GET':
+    case 'AR_PARSE_RUN':
+      return await forwardToActiveTab(msg);
+    default:
+      return { ok: false, error: `未知消息类型：${(msg as { type: string }).type}` };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// resolve：组请求 → POST /fill/resolve
+// ---------------------------------------------------------------------------
+
+async function handleResolve(summary: ParseSummary): Promise<BackgroundResponse> {
+  const token = await getToken();
+  if (!token) {
+    return { ok: false, error: '尚未连接资料中心，请先在面板中连接', code: 'NOT_CONNECTED' };
+  }
+  const profileId = await ensureProfileId(token);
+  const body = buildResolveBody(summary, profileId);
+  try {
+    const resolve = await request<FillResolveResponse>('/fill/resolve', {
+      method: 'POST',
+      token,
+      body,
+    });
+    return { ok: true, resolve, profileId };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) {
+      return { ok: false, error: '扩展令牌已失效，请重新连接', code: 'AUTH_EXPIRED' };
+    }
+    throw e;
+  }
+}
+
+/** 从 storage 记住的选择取 profile_id；没有则取默认档案并记住 */
+async function ensureProfileId(token: string): Promise<string> {
+  const { profile_id: stored } = await browser.storage.local.get(PROFILE_KEY);
+  if (typeof stored === 'string' && stored) return stored;
+  const profiles = await request<Array<{ id: string; name: string; is_default: boolean }>>('/profiles', { token });
+  if (!profiles.length) {
+    throw new Error('资料中心还没有档案，请先在管理站创建档案');
+  }
+  const chosen = profiles.find((p) => p.is_default) ?? profiles[0]!;
+  await browser.storage.local.set({ [PROFILE_KEY]: chosen.id });
+  return chosen.id;
+}
+
+function buildResolveBody(summary: ParseSummary, profileId: string) {
+  const fields = summary.fields.map((f) => ({
+    field_id: f.fieldId,
+    ...(f.groupId ? { group_id: f.groupId } : {}),
+    label: f.label ?? '',
+    key_candidates: f.keyCandidates ?? [],
+    control: {
+      type: f.control.type,
+      required: f.control.required === true,
+      options: (f.control.options ?? []).map((o) => ({ value: o.value, label: o.label })),
+      options_truncated: false,
+      ...(typeof f.control.constraints?.maxlength === 'number'
+        ? { max_length: f.control.constraints.maxlength }
+        : {}),
+    },
+    // 隐私边界：只传已有值状态枚举，不传原值
+    current_value: { state: f.current_value ? 'non_empty' : 'empty' },
+    depends_on: [],
+  }));
+
+  // 重复组：聚合 groupId → section 候选（页面侧标题文本）
+  const groups: Array<Record<string, unknown>> = [];
+  const seen = new Map<string, number>();
+  for (const f of summary.fields) {
+    if (!f.groupId || seen.has(f.groupId)) continue;
+    const members = summary.fields.filter((x) => x.groupId === f.groupId);
+    seen.set(f.groupId, groups.length + 1);
+    groups.push({
+      group_id: f.groupId,
+      section_candidates: [...new Set(members.map((m) => m.section).filter((s): s is string => !!s))],
+      index: groups.length + 1,
+      bound_record_id: null, // P2.2 无绑定，P2.3 面板确认
+      label_hint: members[0]?.section ?? undefined,
+    });
+  }
+
+  const manifest = browser.runtime.getManifest();
+  return {
+    schema_version: 1,
+    request_id: crypto.randomUUID(),
+    profile_id: profileId,
+    adapter: { id: 'generic', version: manifest.version ?? '0.1.0' },
+    page: {
+      host_hint: hostHint(summary.url),
+      document_id: docIdFor(summary),
+      form_revision: summary.formRevision,
+      application_context: null,
+    },
+    groups,
+    fields,
+  };
+}
+
+function hostHint(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+}
+
+function docIdFor(summary: ParseSummary): string {
+  const url = summary.url || 'about:blank';
+  let docId = tabDocs.get(url);
+  if (!docId) {
+    docId = crypto.randomUUID();
+    tabDocs.set(url, docId);
+    if (tabDocs.size > 50) {
+      const firstKey = tabDocs.keys().next().value;
+      if (firstKey !== undefined) tabDocs.delete(firstKey);
+    }
+  }
+  return docId;
+}
+
+// ---------------------------------------------------------------------------
+// fill：转发执行命令 → content 执行 → 上报 /fill/report
+// ---------------------------------------------------------------------------
+
+async function handleFill(payload: FillCommand): Promise<BackgroundResponse> {
+  const token = await getToken();
+  if (!token) {
+    return { ok: false, error: '扩展令牌已失效，请重新连接', code: 'AUTH_EXPIRED' };
+  }
+  const content = await forwardToActiveTab({ type: 'AR_FILL', payload });
+  if (!content.ok || !('items' in content) || !Array.isArray(content.items)) {
+    return { ok: false, error: `执行失败：${'error' in content && content.error ? content.error : 'content script 无响应'}` };
+  }
+  const items = content.items as ReportItem[];
+  let report: { session_id: string; stats: Record<string, number> } = { session_id: payload.session_id, stats: {} };
+  try {
+    report = await request<typeof report>('/fill/report', {
+      method: 'POST',
+      token,
+      body: {
+        schema_version: 1,
+        session_id: payload.session_id,
+        form_revision: payload.form_revision,
+        items,
+        user_added: [], // P2.2 现场补录仅展示，不回传
+      },
+    });
+  } catch {
+    // report 至少一次送达；失败不吞掉执行结果，仅标记上报未成功
+    return { ok: true, items, report: { ...report, stats: { report_error: 1 } } };
+  }
+  return { ok: true, items, report };
+}
+
+async function forwardToActiveTab(msg: { type: string; payload?: unknown }): Promise<ContentResponse> {
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   if (!tab || typeof tab.id !== 'number') {
     return { ok: false, error: 'NO_ACTIVE_TAB' };
@@ -44,8 +237,7 @@ async function forwardToActiveTab(msg: { type: string }): Promise<ContentRespons
   } catch {
     return {
       ok: false,
-      error:
-        'NO_CONTENT_SCRIPT：当前页面未注入解析脚本（P2.1 仅匹配 localhost/127.0.0.1）',
+      error: 'NO_CONTENT_SCRIPT：当前页面未注入脚本（仅匹配 localhost/127.0.0.1）',
     };
   }
 }

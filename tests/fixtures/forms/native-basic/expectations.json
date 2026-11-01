@@ -6,8 +6,41 @@
     "fields 数组按文档顺序 = 解析器 fieldId 顺序（f_0001 起）",
     "type=radio 的性别与 checkbox 的技能各归并为一个字段，options 为成员枚举",
     "requiredConfidence=high 表示 required/aria-required 属性；low 表示红星/类名启发式",
-    "期望填写结果（fill expectations）将在 P2.2 控件驱动完成后补充"
+    "fillExpectations 的 resolve/expect 基于合成档案「张三-测试」（basics 姓名/性别/手机/邮箱/出生日期 + 一条已毕业教育记录，见 P2.2 验收脚本）",
+    "fill 期望默认策略：只填空字段（skipNonEmpty=true）、已有值不覆盖；勾选覆盖时预期变为 filled"
   ],
+  "fillExpectations": {
+    "profile": "张三-测试",
+    "resolve": { "resolved": 21, "missing": 5, "ambiguous": 0, "unsupported": 0 },
+    "fields": [
+      { "fieldId": "f_0001", "resolve": "resolved", "key": "basics.full_name", "value": "张三", "fill": "filled" },
+      { "fieldId": "f_0002", "resolve": "resolved", "key": "basics.gender", "value": "male", "readBack": "男", "fill": "filled" },
+      { "fieldId": "f_0003", "resolve": "resolved", "key": "basics.phone", "value": "13800138000", "fill": "skipped", "skipReason": "已有值，默认不覆盖" },
+      { "fieldId": "f_0004", "resolve": "resolved", "key": "basics.email", "value": "zhangsan@example.com", "fill": "filled" },
+      { "fieldId": "f_0005", "resolve": "missing", "key": "basics.wechat", "fill": null },
+      { "fieldId": "f_0006", "resolve": "resolved", "key": "basics.birth_date", "value": "1998-07-03", "fill": "filled" },
+      { "fieldId": "f_0007", "resolve": "resolved", "key": "education.education_level", "value": "bachelor", "readBack": "本科", "fill": "filled" },
+      { "fieldId": "f_0008", "resolve": "missing", "key": "intention.expected_cities", "fill": null },
+      { "fieldId": "f_0009", "resolve": "missing", "key": "intention.expected_salary_monthly", "fill": null },
+      { "fieldId": "f_0010", "resolve": "missing", "key": "basics.self_introduction", "fill": null },
+      { "fieldId": "f_0011", "resolve": "missing", "key": "skills.skill_name", "fill": null },
+      { "fieldId": "f_0012", "resolve": "resolved", "key": "education.school_name", "value": "郑州轻工业大学", "fill": "skipped", "skipReason": "已有值，默认不覆盖" },
+      { "fieldId": "f_0013", "resolve": "resolved", "key": "education.major", "value": "软件工程", "fill": "filled" },
+      { "fieldId": "f_0014", "resolve": "resolved", "key": "education.education_level", "value": "bachelor", "readBack": "本科", "fill": "skipped", "skipReason": "已有值，默认不覆盖" },
+      { "fieldId": "f_0015", "resolve": "resolved", "key": "education.start_date", "value": "2017-09-01", "fill": "filled" },
+      { "fieldId": "f_0016", "resolve": "resolved", "key": "education.end_date", "value": "2021-06-30", "fill": "filled" },
+      { "fieldId": "f_0017", "resolve": "resolved", "key": "education.school_name", "value": "郑州轻工业大学", "fill": "filled", "note": "P2.2 无组绑定，默认记录=最高毕业学历记录；P2.3 绑定后三组应可各取一条记录" },
+      { "fieldId": "f_0018", "resolve": "resolved", "key": "education.major", "value": "软件工程", "fill": "filled" },
+      { "fieldId": "f_0019", "resolve": "resolved", "key": "education.education_level", "value": "bachelor", "readBack": "本科", "fill": "filled" },
+      { "fieldId": "f_0020", "resolve": "resolved", "key": "education.start_date", "value": "2017-09-01", "fill": "filled" },
+      { "fieldId": "f_0021", "resolve": "resolved", "key": "education.end_date", "value": "2021-06-30", "fill": "filled" },
+      { "fieldId": "f_0022", "resolve": "resolved", "key": "education.school_name", "value": "郑州轻工业大学", "fill": "filled", "note": "同 f_0017" },
+      { "fieldId": "f_0023", "resolve": "resolved", "key": "education.major", "value": "软件工程", "fill": "filled" },
+      { "fieldId": "f_0024", "resolve": "resolved", "key": "education.education_level", "value": "bachelor", "readBack": "本科", "fill": "filled" },
+      { "fieldId": "f_0025", "resolve": "resolved", "key": "education.start_date", "value": "2017-09-01", "fill": "filled" },
+      { "fieldId": "f_0026", "resolve": "resolved", "key": "education.end_date", "value": "2021-06-30", "fill": "filled" }
+    ]
+  },
   "parserExpectations": {
     "fieldCount": 26,
     "groupCount": 3,

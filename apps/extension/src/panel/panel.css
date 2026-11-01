@@ -249,3 +249,186 @@
   font-size: 11px;
   background: #fafbfc;
 }
+
+/* ---------- P2.2：授权引导 / 三步流 ---------- */
+
+.ar-auth {
+  padding: 18px 16px;
+  text-align: center;
+}
+
+.ar-auth-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.ar-auth-sub {
+  color: #646a73;
+  margin-bottom: 14px;
+}
+
+.ar-auth-hint {
+  margin-top: 12px;
+  color: #8f959e;
+  font-size: 11px;
+}
+
+.ar-btn-primary {
+  background: #2f66f6;
+  border-color: #2f66f6;
+  color: #fff;
+}
+
+.ar-btn-primary:hover:not(:disabled) {
+  background: #2557d6;
+}
+
+.ar-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ar-foot-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ar-foot-note {
+  color: #8f959e;
+  font-size: 11px;
+}
+
+.ar-stat-ok b {
+  color: #1f9254;
+}
+
+.ar-stat-warn b {
+  color: #d46b08;
+}
+
+.ar-warn {
+  margin: 4px 12px 0;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: #fff7e8;
+  color: #874d00;
+  font-size: 11px;
+}
+
+.ar-plan-item {
+  padding: 4px 0;
+}
+
+.ar-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.ar-check input[type='checkbox'],
+.ar-radio input[type='radio'] {
+  flex-shrink: 0;
+  accent-color: #2f66f6;
+}
+
+.ar-plan-value {
+  margin-left: auto;
+  color: #1f9254;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 110px;
+}
+
+.ar-tag-override {
+  color: #d46b08;
+  background: #fff3ea;
+  font-style: normal;
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+.ar-tag-low {
+  color: #8f959e;
+  background: #f2f3f5;
+}
+
+.ar-input {
+  margin-top: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid #cdd2da;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.ar-input:focus {
+  outline: none;
+  border-color: #2f66f6;
+}
+
+.ar-radios {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ar-radio {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #383a42;
+}
+
+.ar-radio code {
+  background: #f2f3f5;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+.ar-miss-reason {
+  color: #646a73;
+  font-size: 11px;
+}
+
+.ar-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 2px;
+  background: #bbb;
+}
+
+.ar-dot-filled {
+  background: #1f9254;
+}
+
+.ar-dot-skipped {
+  background: #8f959e;
+}
+
+.ar-dot-failed {
+  background: #d92d20;
+}
+
+.ar-dot-stale {
+  background: #d46b08;
+}
+
+.ar-foot code,
+.ar-meta code {
+  background: #f2f3f5;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 11px;
+}
