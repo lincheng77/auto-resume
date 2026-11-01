@@ -77,10 +77,13 @@ def _default_record(section: str, records: list[ResumeRecord]) -> ResumeRecord |
 
 
 def _raw_value(profile: ResumeProfile, record: ResumeRecord | None, section: str, name: str):
+    # 存储约定：basics_json/intention_json/content_json 的键均为完整字段 key（如 "basics.full_name"），
+    # 与管理端 SchemaForm(field.key 作 v-model 键) 及字段目录一致。
+    full_key = f"{section}.{name}"
     if section in PROFILE_JSON_SECTIONS:
         source = profile.basics_json if section == "basics" else profile.intention_json
-        return (source or {}).get(name)
-    return (record.content_json if record else {}).get(name)
+        return (source or {}).get(full_key)
+    return (record.content_json if record else {}).get(full_key)
 
 
 def _lookup_for_key(profile: ResumeProfile, records: list[ResumeRecord], key: str):
