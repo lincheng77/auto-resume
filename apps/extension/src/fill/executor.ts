@@ -3,7 +3,8 @@
 // P4.2：panel_select/region_cascade/date_panel 分派 src/drivers/panel 的真站校准驱动
 //       （openElSelect / fillSCascader / fillZhaopinDate，docs/adapter-zhaopin-dom-notes.md），
 //       失败原因透传驱动 Error 上下文（selector/弹层状态）；其余仍走 native；
-//       region_cascade 回读比较带地区段等价。
+//       region_cascade 回读比较带地区段等价；FIX-A：date/date_panel 回读比较带日期数值等价
+//       （dateEquivalent，executor→panel 单向依赖，无循环）。
 // 执行态语义（协议 §3）：filled=已写入且回读一致（verified 来自真实回读）；
 // skipped=策略性跳过；failed=尝试但失败；stale=执行时字段已从 DOM 消失。
 // P2.3：opts.adhocValues 为 missing 现场补录「仅本次」的值，命中字段直接填充并同样回读，
@@ -11,7 +12,7 @@
 // 红线：不静默重试超过 1 次（P2.2 单次尝试）；绝不点击 submit/投递类按钮。
 
 import { blurControl, fillNative, optionEquivalents, readBackNative } from '../drivers/native';
-import { fillSCascader, fillZhaopinDate, openElSelect, regionEquivalent } from '../drivers/panel';
+import { dateEquivalent, fillSCascader, fillZhaopinDate, openElSelect, regionEquivalent } from '../drivers/panel';
 import type { FillValue, ReportItem, ResolveResultItem } from '../messaging';
 import type { ControlInfo, FieldLocator, ParsedField } from '../parser/types';
 
@@ -41,10 +42,13 @@ function normText(s: string): string {
 }
 
 /** 回读比较：文本相等，或枚举按 value/label 等价命中（如 bachelor == 本科）；
- *  P4.1 region_cascade 走地区段等价（「河南省/郑州市/郑州高新技术产业开发区」≈「河南-郑州-高新区」） */
+ *  P4.1 region_cascade 走地区段等价（「河南省/郑州市/郑州高新技术产业开发区」≈「河南-郑州-高新区」）；
+ *  FIX-A date/date_panel 走日期数值等价（「1998-07-15」≈「1998/7/15」，容忍分隔符与补零差异，
+ *  与 panel 驱动 fillZhaopinDate 的回读判定同一实现，避免真站显示 1998/7/15 时误报 verify_mismatch） */
 export function verifyReadBack(control: ControlInfo, expected: string, actual: string | null): boolean {
   if (actual === null || actual === undefined) return false;
   if (normText(expected) === normText(actual)) return true;
+  if (control.type === 'date' || control.type === 'date_panel') return dateEquivalent(expected, actual);
   if (control.type === 'region_cascade' && regionEquivalent(expected, actual)) return true;
   return optionEquivalents(control, expected).some((e) => normText(e) === normText(actual));
 }

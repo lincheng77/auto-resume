@@ -19,8 +19,8 @@
 //
 // 失败语义：函数返回 Promise<boolean>（true=完成）；失败一律 throw Error（message 带 selector 与
 // 上下文），调用方（fill/executor）catch 后转 failed(reason)。
-// 纯函数（normalizeOptionText/matchOption/matchOptionText/splitRegionPath/regionEquivalent 等）
-// 导出供 scripts/drivers-unit.mjs 做 node 直跑单测；DOM 部分由主会话在
+// 纯函数（normalizeOptionText/matchOption/matchOptionText/splitRegionPath/regionEquivalent/
+// dateEquivalent 等）导出供 scripts/drivers-unit.mjs 做 node 直跑单测；DOM 部分由主会话在
 // tests/fixtures/forms/zhaopin-like/（Element Plus / s-cascader 真实类名夹具）上验证。
 
 import type { FieldLocator } from '../parser/types';
@@ -108,6 +108,20 @@ export function regionEquivalent(a: string, b: string): boolean {
   const sb = splitRegionPath(b);
   if (!sa.length || sa.length !== sb.length) return false;
   return sa.every((seg, i) => regionSegmentEquivalent(seg, sb[i] as string));
+}
+
+/**
+ * 日期数值等价（任务书 FIX-A 导出）：两串日期各解析为年月日后按「年月日数值」比较，
+ * 容忍分隔符（-/./年月日）与补零差异——「1998-07-15」≈「1998/7/15」≈「1998年7月15日」；
+ * 任一侧解析失败（含月 1-12 / 日 1-31 越界）返回 false。
+ * executor.verifyReadBack（date/date_panel 回读）与 fillZhaopinDate 直填/面板回读共用
+ * （解析入口 parseDateText 为函数声明，模块内提升可用）。
+ */
+export function dateEquivalent(a: string, b: string): boolean {
+  const pa = parseDateText(a);
+  const pb = parseDateText(b);
+  if (!pa || !pb) return false;
+  return pa.year === pb.year && pa.month === pb.month && pa.day === pb.day;
 }
 
 // ---------------------------------------------------------------------------
@@ -402,11 +416,8 @@ function formatDateText(t: DateYMD): string {
   return `${t.year}-${pad2(t.month)}-${pad2(t.day)}`;
 }
 
-/** 回读比较按「年月日数值」等价（容忍补零/分隔符差异；年份格式以 YYYY-MM-DD 为准） */
-function sameDateText(text: string, target: DateYMD): boolean {
-  const parsed = parseDateText(text);
-  return !!parsed && parsed.year === target.year && parsed.month === target.month && parsed.day === target.day;
-}
+// 回读比较按「年月日数值」等价：统一走导出纯函数 dateEquivalent（FIX-A，供 executor 共用），
+// target 以标准 YYYY-MM-DD 文本参与比较（容忍补零/分隔符差异；年份格式以 YYYY-MM-DD 为准）。
 
 /** 读面板头部展示年月：拼接 .el-date-picker__header-label 文本取前两个数字（年、月） */
 function readPickerHeader(panel: HTMLElement): DateYMD | null {
@@ -439,7 +450,7 @@ export async function fillZhaopinDate(input: FieldLocator, value: string): Promi
     const stable = await pollUntil(() => {
       try {
         const v = locateInput(input).value ?? '';
-        return sameDateText(v, target) || null;
+        return dateEquivalent(v, formatDateText(target)) || null;
       } catch {
         return null;
       }
@@ -529,7 +540,7 @@ async function waitForDateValue(input: FieldLocator, target: DateYMD): Promise<s
       return null;
     }
     const value = el.value ?? '';
-    return sameDateText(value, target) ? value : null;
+    return dateEquivalent(value, formatDateText(target)) ? value : null;
   };
   const hit = await pollUntil(probe, PANEL_TIMEOUT_MS);
   if (hit === null) {

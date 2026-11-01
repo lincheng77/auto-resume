@@ -2,6 +2,7 @@
 // 覆盖：
 //   - panel.ts   归一化文本匹配（normalizeOptionText / matchOption / matchOptionText / matchOptionTextLoose）
 //   - panel.ts   地区路径拆段与等价（splitRegionPath / regionSegmentEquivalent / regionEquivalent）
+//   - panel.ts   日期数值等价（dateEquivalent，FIX-A：executor 回读与 fillZhaopinDate 共用）
 //   - zhaopin-campus.ts  分区映射（SECTION_MAP / lookupSection / normalizeSectionName）
 // DOM 交互部分（openPanelSelect / fillDateInput / fillRegionCascade / enterEdit / enterSection /
 // readCardMissing 等）是依赖真实浏览器事件时序与布局的薄壳，按任务书不做 DOM 单测，
@@ -140,7 +141,27 @@ check('regionSegmentEquivalent 单字不算子序列等价', !panel.regionSegmen
 check('regionSegmentEquivalent 无关段不等价', !panel.regionSegmentEquivalent('海淀区', '郑州高新技术产业开发区'));
 
 // ---------------------------------------------------------------------------
-// 4) SECTION_MAP 分区映射（zhaopin-campus 适配器）
+// 4) 日期数值等价（FIX-A：executor.verifyReadBack 对 date/date_panel 的回读比较，
+//    与 fillZhaopinDate 直填/面板回读共用；容忍分隔符与补零差异，解析失败一律不等价）
+// ---------------------------------------------------------------------------
+
+check('dateEquivalent 相同格式相等', panel.dateEquivalent('1998-07-15', '1998-07-15'));
+check('dateEquivalent 横杠 ≈ 斜杠（真站 1998/7/15 显示场景）', panel.dateEquivalent('1998-07-15', '1998/7/15'));
+check('dateEquivalent 横杠 ≈ 年月日中文格式', panel.dateEquivalent('1998-07-15', '1998年7月15日'));
+check('dateEquivalent 横杠 ≈ 点分隔', panel.dateEquivalent('1998-07-15', '1998.7.15'));
+check('dateEquivalent 月日单位数（补零差异）', panel.dateEquivalent('1998-7-5', '1998-07-05'));
+check('dateEquivalent 首尾空白容忍', panel.dateEquivalent(' 1998-7-15 ', '1998/07/15'));
+check('dateEquivalent 年份不同不等价', !panel.dateEquivalent('1998-07-15', '1999-07-15'));
+check('dateEquivalent 月份不同不等价', !panel.dateEquivalent('1998-07-15', '1998-08-15'));
+check('dateEquivalent 日不同不等价', !panel.dateEquivalent('1998-07-15', '1998-07-16'));
+check('dateEquivalent 带时间后缀解析失败不等价', !panel.dateEquivalent('1998-07-15 00:00', '1998-07-15'));
+check('dateEquivalent 非日期文本不等价', !panel.dateEquivalent('1998年7月', '1998-07-15'));
+check('dateEquivalent 空串不等价', !panel.dateEquivalent('', '1998-07-15'));
+check('dateEquivalent 月份越界(13月)不等价', !panel.dateEquivalent('1998-13-01', '1998-12-01'));
+check('dateEquivalent 日越界(32日)不等价', !panel.dateEquivalent('1998-07-32', '1998-07-15'));
+
+// ---------------------------------------------------------------------------
+// 5) SECTION_MAP 分区映射（zhaopin-campus 适配器）
 // ---------------------------------------------------------------------------
 
 const sectionNames = (m) => (m && m.sections ? m.sections : null);
@@ -196,6 +217,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / 地区拆段与等价 / SECTION_MAP）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / 地区拆段与等价 / 日期数值等价 / SECTION_MAP）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillDateInput/fillRegionCascade/enterEdit 等）不在本脚本覆盖，');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上浏览器验证。');
