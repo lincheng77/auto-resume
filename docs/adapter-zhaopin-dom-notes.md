@@ -48,3 +48,27 @@
 3. zhaopin-campus.ts：行定位基于 .el-form-item__label 文本（placeholder 不可靠）
 4. 夹具 zhaopin-like：结构改为 el-form-item/el-select-dropdown/s-cascader 真实类名（保留合成数据）
 5. 值绑定失败时的 pointer 事件序列备选
+
+## 6. 学习经历分区校准（2026-11-02 补采，P4.3 输入）
+
+编辑态 13 行（.el-form-item）：
+
+| 行标签 | 控件 | 类型 |
+|---|---|---|
+| 学校名称 | el-input--suffix，placeholder"请填写学校全称" | **search_select：Element Plus autocomplete** |
+| 入学时间 / 毕业时间 | el-date-editor | date_panel |
+| 学制时间 / 受教育类型 / 学位 / 学历 / 是否有补考情况 | el-input--suffix | panel_select |
+| 本教育阶段是否为2027年应届毕业生（超长标签含时间窗） | el-input--suffix | panel_select（application 级语义） |
+| 研究方向 / 院系 / 专业课程 | el-input | text |
+| 专业（label 超长："请填写专业名称，所填专业须与毕业证/…一致"） | el-input--suffix | 疑似 search_select（P4.3 实测确认） |
+
+- **学校 autocomplete 实测**：focus + 原生 setter 键入"郑州" + input 事件 → 1.2s 内出现 `el-autocomplete-suggestion el-popper`（apply-autocomplete 类前缀），建议项为 `li/[class*=item]`（郑州大学/郑州财经学院/…）。驱动=search_select：清场→键入→轮询建议面板→归一化匹配→pointerTap 选项→断言行值
+- 重复条目新增按钮文本=「添加」；多条教育经历=多组同构表单（每条自带添加/删除）
+- 长标签处理：parser 的 label 归一化需容忍"括号补充说明"（"本教育阶段是否为2027年应届毕业生（毕业时间在…）"→主标签+括注拆分，matching 已有去括注归一化）
+
+## 7. P4.3 改造清单（给执行者）
+
+1. drivers/panel.ts 新增 `fillAutocomplete(input, text)`：search_select 驱动（键入→el-autocomplete-suggestion 匹配→pointerTap→断言）
+2. parser 识别：`.el-autocomplete` 或 el-input--suffix 且键入出建议 → search_select 类型
+3. zhaopin-campus.ts：学习经历分区表单=多组同构+「添加」按钮（只读已有条目优先，新增待用户确认后点「添加」）
+4. 夹具补学习经历分区（autocomplete+添加按钮）
