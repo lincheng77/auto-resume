@@ -1,0 +1,137 @@
+{
+  "format": "auto-resume-profile",
+  "format_version": 1,
+  "catalog_version": "1.0.0",
+  "name": "示例档案·合成数据",
+  "_note": "全部字段值为合成数据（示例人物：林晓阳/男/1999-03-12/13800000000/lin@example.com），不含任何真实个人信息；键=完整 field_key，值类型与 docs/field-catalog-v1.json 严格一致（region 按编辑器当前约定存 '省/市' 文本，date 存 YYYY-MM-DD）。",
+  "basics": {
+    "basics.full_name": "林晓阳",
+    "basics.gender": "男",
+    "basics.birth_date": "1999-03-12",
+    "basics.phone": "13800000000",
+    "basics.email": "lin@example.com",
+    "basics.nationality": "中国",
+    "basics.political_status": "共青团员",
+    "basics.marital_status": "未婚",
+    "basics.native_place": "广东省/广州市",
+    "basics.residence_region": "广东省/广州市",
+    "basics.hukou_type": "家庭户口",
+    "basics.study_mode": "全日制",
+    "basics.english_level": "CET-6",
+    "basics.is_fresh_graduate": false,
+    "basics.employment_status": "在职",
+    "basics.work_years": 2,
+    "basics.height": 172,
+    "basics.self_introduction": "热爱编程与开源，具备扎实的计算机基础与良好的团队协作能力。"
+  },
+  "intention": {
+    "intention.target_positions": "后端开发工程师",
+    "intention.expected_industry": "互联网/IT",
+    "intention.expected_cities": ["广东省/广州市", "广东省/深圳市"],
+    "intention.expected_salary_monthly": 15000
+  },
+  "records": [
+    {
+      "section": "education",
+      "sort_order": 0,
+      "content": {
+        "education.school_name": "华南理工大学",
+        "education.education_level": "本科",
+        "education.department": "计算机科学与工程学院",
+        "education.major": "计算机科学与技术",
+        "education.education_status": "毕业",
+        "education.start_date": "2017-09-01",
+        "education.end_date": "2021-06-30",
+        "education.degree": "学士"
+      }
+    },
+    {
+      "section": "education",
+      "sort_order": 1,
+      "content": {
+        "education.school_name": "中山大学",
+        "education.education_level": "硕士研究生",
+        "education.department": "软件工程学院",
+        "education.major": "软件工程",
+        "education.education_status": "毕业",
+        "education.start_date": "2021-09-01",
+        "education.end_date": "2024-06-30",
+        "education.degree": "硕士"
+      }
+    },
+    {
+      "section": "work",
+      "sort_order": 0,
+      "content": {
+        "work.company_name": "示例科技有限公司",
+        "work.position": "后端开发工程师",
+        "work.employment_type": "全职",
+        "work.start_date": "2024-07-01",
+        "work.end_date": "2026-03-31",
+        "work.work_description": "负责核心业务系统的设计与开发，参与高并发服务优化。"
+      }
+    },
+    {
+      "section": "internship",
+      "sort_order": 0,
+      "content": {
+        "internship.company_name": "示例网络股份有限公司",
+        "internship.position": "后端开发实习生",
+        "internship.start_date": "2023-07-01",
+        "internship.end_date": "2023-09-30",
+        "internship.internship_description": "参与用户中心微服务开发，编写单元测试与接口文档。"
+      }
+    },
+    {
+      "section": "project",
+      "sort_order": 0,
+      "content": {
+        "project.project_name": "校园二手交易平台",
+        "project.project_role": "后端负责人",
+        "project.team_size": "6-15人",
+        "project.start_date": "2022-03-01",
+        "project.end_date": "2022-12-31",
+        "project.project_description": "面向校园场景的二手交易 Web 平台，支持发布、搜索与站内信。"
+      }
+    },
+    {
+      "section": "skills",
+      "sort_order": 0,
+      "content": {
+        "skills.skill_name": "Python",
+        "skills.proficiency": "精通",
+        "skills.category": "编程语言",
+        "skills.duration_months": 48
+      }
+    },
+    {
+      "section": "skills",
+      "sort_order": 1,
+      "content": {
+        "skills.skill_name": "MySQL",
+        "skills.proficiency": "熟悉",
+        "skills.category": "数据库",
+        "skills.duration_months": 36
+      }
+    },
+    {
+      "section": "language",
+      "sort_order": 0,
+      "content": {
+        "language.language": "英语",
+        "language.exam_type": "CET-6",
+        "language.total_score": 568
+      }
+    },
+    {
+      "section": "awards",
+      "sort_order": 0,
+      "content": {
+        "awards.award_name": "全国大学生数学建模竞赛省级二等奖",
+        "awards.award_level": "省级",
+        "awards.award_type": "团体",
+        "awards.award_date": "2020-11-15"
+      }
+    }
+  ]
+}

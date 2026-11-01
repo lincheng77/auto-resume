@@ -1,8 +1,14 @@
+import json
+from collections import Counter
+from datetime import date
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.catalog import load_catalog
 from app.db import get_db
 from app.models import SECTION_IDS, ResumeProfile, ResumeRecord
 from app.routers.auth import get_current_user
@@ -179,3 +185,375 @@ def delete_record(
     record = _own_record(db, user, profile_id, record_id)
     db.delete(record)
     db.commit()
+
+
+# ---------- P3.1 档案 JSON 导入/导出 + 缺失清单 + 示例档案 ----------
+#
+# 数据格式（导入=导出，round-trip 一致）：键一律为完整 field_key（与编辑器/Resolver
+# 存储约定一致，见 resolver.pipeline._raw_value 注释）；records 数组顺序即 sort_order。
+
+EXPORT_FORMAT = "auto-resume-profile"
+EXPORT_FORMAT_VERSION = 1
+
+# 显式空值语义（field-catalog conventions.value_semantics）：这三类字符串任何类型均放行
+NULL_SENTINELS = {"unknown", "not_applicable", "explicit_no"}
+
+SAMPLE_PROFILE_PATH = Path(__file__).resolve().parent.parent / "data" / "sample-profile.json"
+
+
+class ProfileImportBody(BaseModel):
+    data: dict
+    mode: str  # create_new | merge
+    target_profile_id: str | None = None
+    dry_run: bool = False
+
+
+def _catalog_by_key(catalog: dict) -> dict[str, dict]:
+    return {f.get("key"): f for s in catalog.get("sections") or [] for f in (s.get("fields") or [])}
+
+
+def _type_issue(key: str, field: dict, value) -> str | None:
+    """类型粗校验：只拦 integer/number 的非数字与 boolean 的非布尔（其余类型从宽，不做枚举/格式校验）。"""
+    t = field.get("type")
+    if t in ("integer", "number"):
+        if isinstance(value, bool):  # bool 是 int 子类，先排除
+            return f"{key}: 期望 {t}，得到布尔值"
+        if isinstance(value, (int, float)):
+            return None
+        if isinstance(value, str):
+            try:
+                float(value.strip())
+                return None
+            except ValueError:
+                return f"{key}: 期望 {t}，得到非数字字符串「{value}」"
+        return f"{key}: 期望 {t}，得到 {type(value).__name__}"
+    if t == "boolean" and not isinstance(value, bool):
+        return f"{key}: 期望 boolean，得到 {type(value).__name__}"
+    return None
+
+
+def _clean_payload(payload, section: str, catalog_by_key: dict[str, dict],
+                   unknown_keys: list[str], type_issues: list[str]) -> dict:
+    """校验并清洗一个分区载荷（basics/intention 或记录 content）。
+
+    键必须在目录且分区前缀匹配（否则进 unknown_keys，忽略不写）；
+    类型粗校验不过的键进 type_issues 并跳过；空串视同未填，不写入。
+    """
+    cleaned: dict = {}
+    if not isinstance(payload, dict):
+        return cleaned
+    for key, value in payload.items():
+        field = catalog_by_key.get(key) if isinstance(key, str) else None
+        if field is None or not key.startswith(f"{section}."):
+            unknown_keys.append(key if isinstance(key, str) else repr(key))
+            continue
+        if isinstance(value, str) and not value.strip():
+            continue  # 空串视同未填（编辑器清空文本框即产生 null，空串属异常残留）
+        issue = _type_issue(key, field, value)
+        if issue:
+            type_issues.append(issue)
+            continue
+        cleaned[key] = value
+    return cleaned
+
+
+def _validate_import(data: dict) -> dict:
+    """校验导入载荷：返回清洗后的 basics/intention/records 与报告信息。不写库。"""
+    if data.get("format") != EXPORT_FORMAT:
+        raise HTTPException(status_code=422, detail=f"data.format 须为 {EXPORT_FORMAT}")
+    if data.get("format_version") not in (None, EXPORT_FORMAT_VERSION):
+        raise HTTPException(status_code=422, detail=f"data.format_version 须为 {EXPORT_FORMAT_VERSION}")
+
+    catalog = load_catalog()
+    live_version = str(catalog.get("catalog_version") or "")
+    catalog_by_key = _catalog_by_key(catalog)
+    unknown_keys: list[str] = []
+    type_issues: list[str] = []
+
+    basics = _clean_payload(data.get("basics"), "basics", catalog_by_key, unknown_keys, type_issues)
+    intention = _clean_payload(data.get("intention"), "intention", catalog_by_key, unknown_keys, type_issues)
+
+    records_in = data.get("records") or []
+    if not isinstance(records_in, list):
+        raise HTTPException(status_code=422, detail="data.records 须为数组")
+    valid_records: list[dict] = []
+    for i, rec in enumerate(records_in):
+        if not isinstance(rec, dict):
+            unknown_keys.append(f"records[{i}]: 非对象")
+            continue
+        section = rec.get("section")
+        if section not in SECTION_IDS:
+            unknown_keys.append(f"records[{i}].section={section!r}")
+            continue
+        # records 数组顺序即 sort_order：写入时按分区内出现顺序重排，保证导出顺序一致
+        content = _clean_payload(rec.get("content"), section, catalog_by_key, unknown_keys, type_issues)
+        valid_records.append({"section": section, "content": content})
+
+    given_version = str(data.get("catalog_version") or "")
+    return {
+        "basics": basics,
+        "intention": intention,
+        "records": valid_records,
+        "unknown_keys": unknown_keys,
+        "type_issues": type_issues,
+        "name": str(data.get("name") or "").strip()[:128],
+        "catalog_version": (given_version or live_version)[:16],
+        "catalog_version_mismatch": given_version != live_version,
+    }
+
+
+def _name_keys_map(catalog: dict) -> dict[str, str]:
+    """merge 记录匹配用的名称字段：education 固定 school_name，其余区段取目录内首个 *_name 键。
+
+    没有 *_name 键的区段（papers/language）无法按名匹配，一律按新增处理。
+    """
+    out: dict[str, str] = {}
+    for s in catalog.get("sections") or []:
+        sid = s.get("id") or ""
+        if not sid or sid in ("basics", "intention"):
+            continue
+        if sid == "education":
+            out[sid] = "education.school_name"
+            continue
+        for f in s.get("fields") or []:
+            key = f.get("key") or ""
+            if key.endswith("_name"):
+                out[sid] = key
+                break
+    return out
+
+
+def _match_record(section: str, content: dict, existing: list[ResumeRecord],
+                  name_keys: dict[str, str]) -> ResumeRecord | None:
+    """按 (section, 名称字段值) 精确匹配已有记录；名称缺失或该区段无名称字段时不匹配（新增）。"""
+    name_key = name_keys.get(section)
+    if not name_key:
+        return None
+    name_value = content.get(name_key)
+    if not isinstance(name_value, str) or not name_value.strip():
+        return None
+    target = name_value.strip()
+    for rec in existing:  # 已按 section, sort_order 排序；同名多条时取 sort_order 最小者
+        if rec.section != section:
+            continue
+        val = (rec.content_json or {}).get(name_key)
+        if isinstance(val, str) and val.strip() == target:
+            return rec
+    return None
+
+
+def _import_report(checked: dict, will_create: int, will_update: int) -> dict:
+    return {
+        "unknown_keys": checked["unknown_keys"],
+        "type_issues": checked["type_issues"],
+        "will_create_records": will_create,
+        "will_update_records": will_update,
+        "catalog_version_mismatch": checked["catalog_version_mismatch"],
+    }
+
+
+def _apply_create_new(db: Session, user: User, checked: dict, name: str) -> tuple[ResumeProfile, int]:
+    count = len(db.execute(select(ResumeProfile.id).where(ResumeProfile.user_id == user.id)).all())
+    profile = ResumeProfile(
+        user_id=user.id,
+        name=name,
+        basics_json=checked["basics"],
+        intention_json=checked["intention"],
+        catalog_version=checked["catalog_version"],
+        is_default=count == 0,
+    )
+    db.add(profile)
+    db.flush()  # 取 profile.id
+    counters: dict[str, int] = {}
+    for rec in checked["records"]:
+        idx = counters.get(rec["section"], 0)
+        counters[rec["section"]] = idx + 1
+        db.add(ResumeRecord(profile_id=profile.id, section=rec["section"],
+                            content_json=rec["content"], sort_order=idx))
+    db.commit()
+    return profile, len(checked["records"])
+
+
+def _apply_merge(db: Session, target: ResumeProfile, checked: dict, name_keys: dict[str, str]) -> tuple[int, int]:
+    """basics/intention 键级覆盖（仅非 null 值覆盖）；记录按名称匹配则 content 键级合并，否则新增。"""
+    if checked["basics"]:
+        merged = dict(target.basics_json or {})
+        for k, v in checked["basics"].items():
+            if v is not None:
+                merged[k] = v
+        target.basics_json = merged  # 整体重赋值触发 JSON 列变更检测
+    if checked["intention"]:
+        merged = dict(target.intention_json or {})
+        for k, v in checked["intention"].items():
+            if v is not None:
+                merged[k] = v
+        target.intention_json = merged
+
+    existing = list(
+        db.execute(
+            select(ResumeRecord)
+            .where(ResumeRecord.profile_id == target.id)
+            .order_by(ResumeRecord.section, ResumeRecord.sort_order)
+        ).scalars().all()
+    )
+    next_sort: dict[str, int] = {}
+    for rec in existing:
+        next_sort[rec.section] = max(next_sort.get(rec.section, 0), rec.sort_order + 1)
+
+    created = updated = 0
+    for rec in checked["records"]:
+        matched = _match_record(rec["section"], rec["content"], existing, name_keys)
+        if matched is not None:
+            content = dict(matched.content_json or {})
+            for k, v in rec["content"].items():
+                if v is not None:
+                    content[k] = v
+            matched.content_json = content
+            updated += 1
+        else:
+            idx = next_sort.get(rec["section"], 0)
+            next_sort[rec["section"]] = idx + 1
+            db.add(ResumeRecord(profile_id=target.id, section=rec["section"],
+                                content_json=rec["content"], sort_order=idx))
+            created += 1
+
+    target.revision += 1  # 每次导入 bump 一次 revision
+    db.commit()
+    return created, updated
+
+
+@router.get("/{profile_id}/export")
+def export_profile(profile_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    """导出档案为可再导入的 JSON（含全部记录，按 section+sort_order 排序；目录版本取档案记录值）。"""
+    profile = _own_profile(db, user, profile_id)
+    records = db.execute(
+        select(ResumeRecord)
+        .where(ResumeRecord.profile_id == profile.id)
+        .order_by(ResumeRecord.section, ResumeRecord.sort_order)
+    ).scalars().all()
+    return {
+        "format": EXPORT_FORMAT,
+        "format_version": EXPORT_FORMAT_VERSION,
+        "catalog_version": profile.catalog_version,
+        "name": profile.name,
+        "basics": dict(profile.basics_json or {}),
+        "intention": dict(profile.intention_json or {}),
+        "records": [
+            {"section": r.section, "sort_order": r.sort_order, "content": dict(r.content_json or {})}
+            for r in records
+        ],
+    }
+
+
+@router.post("/import")
+def import_profile(body: ProfileImportBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    """导入档案 JSON。dry_run=true 只校验返回报告不写库；create_new 建新档案，merge 键级合并进目标档案。"""
+    if body.mode not in ("create_new", "merge"):
+        raise HTTPException(status_code=422, detail="mode 须为 create_new 或 merge")
+    if body.mode == "merge" and not body.target_profile_id:
+        raise HTTPException(status_code=422, detail="merge 模式必须提供 target_profile_id")
+
+    checked = _validate_import(body.data)
+    name_keys: dict[str, str] = {}
+    target: ResumeProfile | None = None
+
+    if body.mode == "create_new":
+        will_create, will_update = len(checked["records"]), 0
+    else:
+        target = _own_profile(db, user, body.target_profile_id or "")
+        name_keys = _name_keys_map(load_catalog())
+        existing = list(
+            db.execute(
+                select(ResumeRecord).where(ResumeRecord.profile_id == target.id)
+                .order_by(ResumeRecord.section, ResumeRecord.sort_order)
+            ).scalars().all()
+        )
+        will_update = sum(
+            1 for r in checked["records"] if _match_record(r["section"], r["content"], existing, name_keys) is not None
+        )
+        will_create = len(checked["records"]) - will_update
+
+    if body.dry_run:
+        return _import_report(checked, will_create, will_update)
+
+    if body.mode == "create_new":
+        name = checked["name"] or f"导入档案 {date.today().strftime('%Y%m%d')}"
+        profile, created = _apply_create_new(db, user, checked, name)
+        out = _profile_out(profile)
+        out.update({
+            "mode": "create_new", "created_records": created, "updated_records": 0,
+            "skipped_unknown_keys": checked["unknown_keys"], "skipped_type_issues": checked["type_issues"],
+        })
+        return out
+
+    created, updated = _apply_merge(db, target, checked, name_keys)  # type: ignore[arg-type]
+    out = _profile_out(target)  # type: ignore[arg-type]
+    out.update({
+        "mode": "merge", "created_records": created, "updated_records": updated,
+        "skipped_unknown_keys": checked["unknown_keys"], "skipped_type_issues": checked["type_issues"],
+    })
+    return out
+
+
+@router.get("/{profile_id}/missing")
+def missing_report(profile_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    """缺失清单：目录中 required_for_completion 字段且当前无值（unknown），按分区分组。
+
+    口径说明（与验收一致；任务书"敏感字段不列入"条款按此解释）：
+    - basics/intention 直查档案 JSON 列；
+    - 重复分区仅当该区段"0 条记录"时列出其必填字段（有记录不催填——简化口径，不逐条催）；
+    - 清单只含必填项，可选敏感字段（不催填敏感项）天然不会出现；
+      必填但敏感的字段（basics.phone/email、family.* 等）仍列入——验收明确要求
+      "missing 含 basics.phone、family 出现必填字段组"，若排除敏感项这两条验收必然失败。
+    """
+    profile = _own_profile(db, user, profile_id)
+    catalog = load_catalog()
+    section_rows = db.execute(
+        select(ResumeRecord.section).where(ResumeRecord.profile_id == profile.id)
+    ).scalars().all()
+    record_counts = Counter(section_rows)
+    basics = profile.basics_json or {}
+    intention = profile.intention_json or {}
+
+    sections_out = []
+    for s in catalog.get("sections") or []:
+        sid = s.get("id") or ""
+        src = basics if sid == "basics" else intention if sid == "intention" else None
+        missing = []
+        for f in s.get("fields") or []:
+            if not f.get("required_for_completion"):
+                continue
+            if src is not None:
+                no_value = _is_no_value(src.get(f["key"]))
+            else:
+                # 重复分区：仅当该区段 0 条记录时催填必填字段（有记录不催填）
+                no_value = record_counts.get(sid, 0) == 0
+            if no_value:
+                missing.append({"key": f["key"], "label": f.get("label") or f["key"]})
+        sections_out.append({"id": sid, "name": s.get("name") or sid, "missing": missing})
+    return {"sections": sections_out}
+
+
+def _is_no_value(v) -> bool:
+    """无值口径：缺键/None/空串/空数组/显式 unknown 视为缺失；false、not_applicable、explicit_no 为显式值。"""
+    if v is None:
+        return True
+    if isinstance(v, str):
+        s = v.strip()
+        return s == "" or s == "unknown"
+    if isinstance(v, list):
+        return len(v) == 0
+    return False
+
+
+@router.post("/from-sample", status_code=201)
+def create_from_sample(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    """用合成示例数据创建新档案（sample-profile.json 全部为合成数据，不含真实个人信息）。"""
+    if not SAMPLE_PROFILE_PATH.exists():
+        raise HTTPException(status_code=500, detail=f"示例档案文件缺失: {SAMPLE_PROFILE_PATH.name}")
+    data = json.loads(SAMPLE_PROFILE_PATH.read_text(encoding="utf-8"))
+    checked = _validate_import(data)
+    profile, created = _apply_create_new(db, user, checked, "示例档案·合成数据")
+    out = _profile_out(profile)
+    out["records_created"] = created
+    return out

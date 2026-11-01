@@ -6,7 +6,11 @@
       @back="() => $router.push('/profiles')"
     >
       <template #extra>
-        <a-button @click="load()">重新加载</a-button>
+        <a-space>
+          <a-button :loading="exporting" @click="exportJson">导出 JSON</a-button>
+          <a-button @click="openMissing">缺失清单</a-button>
+          <a-button @click="load()">重新加载</a-button>
+        </a-space>
       </template>
     </a-page-header>
 
@@ -77,13 +81,42 @@
         </template>
       </a-col>
     </a-row>
+
+    <!-- 缺失清单抽屉（P3.1）：必填未填项按分区分组，点击跳对应分区 -->
+    <a-drawer v-model:open="missingOpen" title="缺失清单 · 必填未填项" width="420">
+      <a-spin v-if="missingLoading" style="display: block; margin: 40px auto" />
+      <template v-else>
+        <a-empty v-if="missingTotal === 0" description="必填项都已填写" />
+        <template v-else>
+          <template v-for="s in missingData?.sections ?? []" :key="s.id">
+            <template v-if="s.missing.length">
+              <a-divider orientation="left" plain class="miss-divider">
+                {{ s.name }}（{{ s.missing.length }}）
+              </a-divider>
+              <a-tag
+                v-for="m in s.missing"
+                :key="m.key"
+                color="orange"
+                class="miss-tag"
+                :title="m.key"
+                @click="gotoMissing(m.key)"
+              >
+                {{ m.label }}
+              </a-tag>
+            </template>
+          </template>
+          <p class="miss-hint">点击条目跳到对应分区填写；重复区段已有记录时不重复催填。</p>
+        </template>
+      </template>
+    </a-drawer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { http, errText, message } from '@/api'
+import { http, errText, message, profileIoApi } from '@/api'
+import { downloadProfile, type MissingReport } from '@/profileIo'
 import SchemaForm, { type FieldDef } from '@/components/SchemaForm.vue'
 
 interface Section { id: string; name: string; repeatable: boolean; field_count: number }
@@ -243,6 +276,45 @@ function recordTitle(rec: Rec, i: number): string {
   return `第 ${i + 1} 条 · ${label}`
 }
 
+// ---------- P3.1：导出 JSON + 缺失清单抽屉 ----------
+const exporting = ref(false)
+const missingOpen = ref(false)
+const missingLoading = ref(false)
+const missingData = ref<MissingReport | null>(null)
+const missingTotal = computed(() =>
+  (missingData.value?.sections ?? []).reduce((n, s) => n + s.missing.length, 0),
+)
+
+async function exportJson() {
+  if (!profile.value) return
+  exporting.value = true
+  try {
+    await downloadProfile(pid.value, profile.value.name)
+  } catch (err) {
+    message.error(errText(err))
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function openMissing() {
+  missingOpen.value = true
+  missingLoading.value = true
+  try {
+    const { data } = await profileIoApi.missing(pid.value)
+    missingData.value = data as MissingReport
+  } catch (err) {
+    message.error(errText(err))
+  } finally {
+    missingLoading.value = false
+  }
+}
+
+function gotoMissing(key: string) {
+  missingOpen.value = false
+  void switchSection(key.split('.')[0])
+}
+
 onMounted(load)
 </script>
 
@@ -250,4 +322,7 @@ onMounted(load)
 .sec-item { display: flex; justify-content: space-between; align-items: center; width: 100%; }
 .sec-meta { color: #999; font-size: 12px; }
 .rec-card { margin-bottom: 12px; }
+.miss-divider { margin: 12px 0 8px; }
+.miss-tag { cursor: pointer; margin-bottom: 6px; }
+.miss-hint { color: #999; font-size: 12px; margin-top: 16px; }
 </style>

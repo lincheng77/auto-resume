@@ -23,4 +23,19 @@ export function errText(err: unknown): string {
   return e.message || '请求失败'
 }
 
+// ---------- P3.1 档案导入/导出/缺失清单/示例档案 ----------
+export const profileIoApi = {
+  // 导出档案 JSON（blob 下载用）
+  export: (id: string) => http.get(`/profiles/${id}/export`, { responseType: 'blob' }),
+  // 导入（dry_run=true 只校验返回差异报告；false 正式写库）
+  importDryRun: (data: object, mode: 'create_new' | 'merge', target_profile_id?: string) =>
+    http.post('/profiles/import', { data, mode, target_profile_id, dry_run: true }),
+  importApply: (data: object, mode: 'create_new' | 'merge', target_profile_id?: string) =>
+    http.post('/profiles/import', { data, mode, target_profile_id, dry_run: false }),
+  // 缺失清单（必填未填，按分区分组）
+  missing: (id: string) => http.get(`/profiles/${id}/missing`),
+  // 用合成示例数据创建档案
+  fromSample: () => http.post('/profiles/from-sample'),
+}
+
 export { message }
