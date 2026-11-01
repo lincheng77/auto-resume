@@ -10,8 +10,13 @@ match_method 取值（协议枚举）：
 - exact_key：插件侧 key_candidates 命中目录 key
 - alias：label/aliases 文本命中（精确或归一化；DB 别名命中同样记 alias）
 
-跨区段歧义（如「开始日期」同命中 education/project/... 的 alias）由 pipeline 结合
-组内上下文二次消解，本模块只负责返回候选与歧义标记。
+跨区段歧义（如「开始时间」同命中多区段 start_date）由 pipeline 结合组内上下文二次
+消解；FIX-B 起消解过滤下沉到本模块：match_field 的 section_scope 非 None 且首中同层
+多候选时，取各层候选 key 的并集按区段过滤（真实目录里「开始时间」的候选横跨 label 层
+social_practice/training 与 aliases 层 education/work/...，仅过滤首层会使组上下文
+消解对真实页面标签失效），唯一则返回内部标记 match_method="section_scope"、
+confidence="medium"——"section_scope" 不是协议枚举，调用方（pipeline）须映射为
+"alias" 后再入响应；过滤后仍多/空则维持原判定（ambiguous）。None 时行为完全不变。
 """
 import re
 import unicodedata
@@ -156,24 +161,51 @@ def collect_candidates(
     return [k for k, _text in hit[1]]
 
 
+def _pool_keys(tiers) -> list[str]:
+    """各层候选 key 的并集（按层序去重），供 section_scope 过滤。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for _kind, hits in tiers:
+        for key, _text in hits:
+            if key and key not in seen:
+                seen.add(key)
+                out.append(key)
+    return out
+
+
 def match_field(
-    field, catalog: dict, extra_aliases: dict[str, list[str]] | None = None
+    field,
+    catalog: dict,
+    extra_aliases: dict[str, list[str]] | None = None,
+    section_scope: str | None = None,
 ) -> tuple[str | None, str, str]:
     """匹配一个页面字段。
 
     extra_aliases（P3.2）：DB 别名 key→aliases，与目录 aliases 同层精确匹配并参与
     归一化比对；None 时行为与 P2 完全一致（向后兼容）。
 
+    section_scope（FIX-B）：组上下文区段（pipeline 按 section_candidates 唯一 > 组内
+    票选 > None 计算后传入）。仅当首中同层多候选（ambiguous）时生效：取各层候选 key
+    并集按 key.split('.')[0] == section_scope 过滤，唯一则命中——返回内部标记
+    "section_scope"/"medium"（调用方须映射为协议枚举 "alias"）；并集是首层的超集且
+    结果单调：不会改写首层唯一的命中，只在首层过滤无果时由后续层补足。过滤后仍多/空
+    维持原判定。None 时行为完全不变（向后兼容）。
+
     返回 (field_key | None, match_method, confidence)：
-    - 命中唯一：("education.school_name", "exact_key"|"alias", "high"|"medium")
-    - 歧义（同层多候选）：(None, "ambiguous", "")
+    - 命中唯一：("education.school_name", "exact_key"|"alias"|"section_scope", "high"|"medium")
+    - 歧义（同层多候选且 scope 过滤无果）：(None, "ambiguous", "")
     - 未命中：(None, "", "")
     """
-    hit = _first_hit(_tiers(field, catalog, extra_aliases))
+    tiers = _tiers(field, catalog, extra_aliases)
+    hit = _first_hit(tiers)
     if hit is None:
         return None, "", ""
     kind, hits = hit
     if len(hits) > 1:
+        if section_scope is not None:
+            in_scope = [k for k in _pool_keys(tiers) if k.split(".", 1)[0] == section_scope]
+            if len(in_scope) == 1:
+                return in_scope[0], "section_scope", "medium"
         return None, "ambiguous", ""
     key = hits[0][0]
     if kind == "key":

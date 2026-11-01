@@ -12,7 +12,11 @@ P2.3 起支持组↔记录绑定（adapter-guide.md §4.3）：
   组内没有已 resolved 的名称值时不给建议（返回空，由用户在面板手选）。
   注：协议 §5 隐私边界不上传页面已有值，组内"已 resolved 的名称值"来自 resolver 对该组的
   实际取值（未绑定时即默认记录），因此建议通常落在默认记录上，用户可在面板调整。
-跨区段歧义用组内上下文消解：重复组内其他成员唯一命中的区段，作为同组歧义字段的首选区段。
+跨区段歧义用组内上下文消解（FIX-B 下沉到匹配层）：先按两遍结构第一遍无 scope 匹配并
+统计组内区段投票，第二遍对组内字段以 section_scope 重判——scope 取值优先级：
+req.groups[].section_candidates 唯一 > 组内票选区段 > None；match_field 内部完成
+「歧义候选按区段过滤」并返回内部标记 section_scope（本模块映射为协议枚举 alias 并写
+消解原因），scope=None 的字段行为与原来完全一致。
 """
 import json
 from datetime import date, timedelta
@@ -127,6 +131,23 @@ def _group_section_votes(fields: list[ResolveField], matches: dict[str, tuple]) 
             continue
         votes.setdefault(field.group_id, Counter())[section] += 1
     return {gid: counter.most_common(1)[0][0] for gid, counter in votes.items() if counter}
+
+
+def _group_match_scopes(req: FillResolveRequest, group_votes: dict[str, str]) -> dict[str, str | None]:
+    """组内字段匹配用的上下文区段 scope（FIX-B，传给 matching.match_field 的 section_scope）。
+
+    取值优先级：req.groups[].section_candidates 唯一 > _group_section_votes 票选 > None。
+    fields 引用了未在 groups 声明的 group_id 时退回票选（与 P2.3 的 votes 消解口径一致）。
+    scope 只参与「歧义候选按区段过滤」，命中与否仍由匹配层判定，不影响唯一命中的字段。
+    """
+    scopes: dict[str, str | None] = {}
+    for group in req.groups:
+        cands = [s.strip() for s in group.section_candidates if s and s.strip()]
+        scopes[group.group_id] = cands[0] if len(cands) == 1 else group_votes.get(group.group_id)
+    for f in req.fields:
+        if f.group_id and f.group_id not in scopes:
+            scopes[f.group_id] = group_votes.get(f.group_id)
+    return scopes
 
 
 def _effective_bound_records(profile: ResumeProfile, records: list[ResumeRecord], req: FillResolveRequest) -> dict[str, ResumeRecord]:
@@ -264,7 +285,7 @@ def _build_result(
     catalog_by_key: dict[str, dict],
     profile: ResumeProfile,
     records: list[ResumeRecord],
-    group_votes: dict[str, str],
+    group_scopes: dict[str, str | None],
     bound: dict[str, ResumeRecord],
     extra_aliases: dict[str, list[str]] | None = None,
 ) -> ResolveResultItem:
@@ -274,20 +295,15 @@ def _build_result(
         return ResolveResultItem(field_id=field.field_id, status="unsupported", reason=reason)
 
     label = field.label or "(未命名)"
-    key, method, confidence = matching.match_field(field, catalog, extra_aliases)
+    # 2. 匹配（FIX-B）：组内字段带上下文区段 scope 重判，组上下文消解在匹配层完成
+    scope = group_scopes.get(field.group_id) if field.group_id else None
+    key, method, confidence = matching.match_field(field, catalog, extra_aliases, section_scope=scope)
 
-    # 2. 跨区段歧义 → 组内上下文消解（如教育组内「开始日期」→ education.start_date）
+    # match_field 的组上下文消解命中以内部标记 section_scope 返回 → 映射回协议枚举 alias
     context_reason = ""
-    if method == "ambiguous" and field.group_id and field.group_id in group_votes:
-        voted_section = group_votes[field.group_id]
-        in_section = [
-            k
-            for k in matching.collect_candidates(field, catalog, extra_aliases)
-            if k.split(".", 1)[0] == voted_section
-        ]
-        if len(in_section) == 1:
-            key, method, confidence = in_section[0], "alias", "medium"
-            context_reason = f"组内上下文消解：同组其他字段命中 {voted_section} 区段"
+    if method == "section_scope":
+        context_reason = f"组内上下文消解：按组上下文区段 {scope} 唯一命中"
+        method = "alias"
 
     if method == "ambiguous":
         candidates: list[CandidateItem] = []
@@ -409,12 +425,14 @@ def resolve_pipeline(db: Session, user: User, profile_id: str, req: FillResolveR
         ).scalars().all()
     )
 
-    # 两遍：先匹配并统计组内区段投票，再逐字段取值/转换
+    # 两遍：第一遍无 scope 匹配并统计组内区段投票（投票不被 scope 消解结果污染），
+    # 第二遍（_build_result）对组内字段按 FIX-B 的 scope 优先级重判歧义字段
     matches = {f.field_id: matching.match_field(f, catalog, extra_aliases) for f in req.fields}
     group_votes = _group_section_votes(req.fields, matches)
+    group_scopes = _group_match_scopes(req, group_votes)
     bound = _effective_bound_records(profile, records, req)
     results = [
-        _build_result(field, catalog, catalog_by_key, profile, records, group_votes, bound, extra_aliases)
+        _build_result(field, catalog, catalog_by_key, profile, records, group_scopes, bound, extra_aliases)
         for field in req.fields
     ]
     group_bindings = _suggest_group_bindings(req, records, results, bound, group_votes)
