@@ -1,5 +1,9 @@
 from alembic import context
 import os
+import sys
+
+# alembic CLI 不会把项目根加入 sys.path，手动补上
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.db import Base
 from app import models  # noqa: F401  确保模型注册
