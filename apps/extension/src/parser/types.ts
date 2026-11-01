@@ -5,6 +5,10 @@
 // - ParsedField.labelSource：§2 要求"解析器输出必须携带每条信息的来源"
 // - ControlInfo.requiredConfidence：§2.5 红星必填为低置信
 // - ControlInfo.constraints：§0 注释中的"约束"（maxlength/min/max/step 等，尽力提取）
+// P4.1 增量：
+// - ControlType 新增自定义控件类型 panel_select / region_cascade / date_panel（§3.1 平台适配行，
+//   由 generic 解析器按 data-role / readonly 启发识别，fill/executor 分派到 src/drivers/panel）
+// - ParseSummary.missingOnPage：适配器 readCardMissing 附加的「页面显示未填」标签集合
 
 export type ControlType =
   | 'text'
@@ -22,7 +26,10 @@ export type ControlType =
   | 'radio'
   | 'checkbox'
   | 'checkbox-group'
-  | 'file';
+  | 'file'
+  | 'panel_select'
+  | 'region_cascade'
+  | 'date_panel';
 
 /** §2：解析器输出必须携带每条信息的来源（label/name/placeholder/…） */
 export type LabelSource =
@@ -99,4 +106,6 @@ export interface ParseSummary {
   formRevision: string;
   stats: ParseStats;
   fields: ParsedField[];
+  /** P4.1：适配器 readCardMissing 附加的「页面显示未填」标签（只读卡片值为 -- 的字段），面板标注展示 */
+  missingOnPage?: string[];
 }

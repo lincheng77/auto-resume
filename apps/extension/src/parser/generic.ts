@@ -36,6 +36,13 @@ const REQUIRED_CLASS_RE = /(?:^|\s)(?:is-)?required(?:\s|$)/;
 const DOC_POSITION_FOLLOWING = 4;
 const DOC_POSITION_PRECEDING = 2;
 
+/** P4.1 自定义控件 data-role 约定 → 控件类型（docs/adapter-zhaopin-campus.md §4 + P4.1 任务书） */
+const PANEL_DATA_ROLE_MAP: Record<string, ControlType> = {
+  'panel-select': 'panel_select',
+  cascader: 'region_cascade',
+  'date-panel': 'date_panel',
+};
+
 interface ControlUnit {
   kind: 'control' | 'group';
   type: ControlType;
@@ -134,7 +141,31 @@ function countEligibleControls(container: Element): number {
 // 逻辑字段单元：radio/checkbox 同名成员归并为一组，其余单控件一个单元
 // ---------------------------------------------------------------------------
 
+/**
+ * P4.1 自定义控件类型识别（docs/adapter-zhaopin-campus.md §4：编辑态全是自定义控件）。
+ * 识别序（fill/executor 的映射以此为准，control.type 分派 panel 驱动）：
+ * 1. data-role 属性（确定性）：panel-select→panel_select、cascader→region_cascade、date-panel→date_panel；
+ * 2. 回退启发：input[readonly] 或 aria-readonly="true" —— 日期类输入→date_panel，
+ *    文本类输入→panel_select（智联下拉/级联外观一致，级联无法凭外观识别，必须显式 data-role="cascader"）。
+ * 级联外的其他 data-role 值不属于本约定，返回 null 走原生识别。
+ */
+export function detectCustomControlType(input: HTMLInputElement): ControlType | null {
+  const role = (input.getAttribute('data-role') ?? '').trim().toLowerCase();
+  if (role) {
+    return PANEL_DATA_ROLE_MAP[role] ?? null;
+  }
+  const readonlyLike = input.hasAttribute('readonly') || input.getAttribute('aria-readonly') === 'true';
+  if (!readonlyLike) return null;
+  const t = (input.getAttribute('type') ?? 'text').toLowerCase();
+  if (t === 'date' || t === 'time' || t === 'month' || t === 'datetime-local') return 'date_panel';
+  if (t === 'text' || t === '') return 'panel_select';
+  return null; // radio/checkbox/file 等不走自定义控件启发
+}
+
 function inputControlType(input: HTMLInputElement): ControlType {
+  // P4.1：自定义控件识别放在现有识别最前（任务书），命中即不落入原生 type 推断
+  const custom = detectCustomControlType(input);
+  if (custom) return custom;
   const t = (input.getAttribute('type') ?? 'text').toLowerCase();
   switch (t) {
     case 'text':

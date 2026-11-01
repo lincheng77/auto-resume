@@ -9,6 +9,9 @@ import { defineConfig } from 'wxt';
 // host_permissions：API_BASE（127.0.0.1:8320）与管理站同源，允许 background 直连 API
 // （跨源 fetch + Cookie 会话），不申请 <all_urls>；content script 仅匹配 localhost/127.0.0.1
 // 用于夹具联调，后续平台适配阶段按平台追加 host。
+// P4.1：追加智联校园网申域名 https://xiaoyuan.zhaopin.com/*（只加这一个域名）。
+// 注意：WXT 由 entrypoints/content.ts 的 defineContentScript.matches 生成 manifest.content_scripts，
+// 该处已同步追加同域匹配；本文件只负责 host_permissions。
 export default defineConfig({
   srcDir: '.',
   modules: ['@wxt-dev/module-vue'],
@@ -16,6 +19,6 @@ export default defineConfig({
     name: 'Auto Resume 简历助手',
     description: '解析当前页面表单并辅助填写（P2.2：授权→匹配→预览→填充+回读+报告，不自动提交）。',
     permissions: ['activeTab', 'storage', 'scripting', 'identity'],
-    host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'],
+    host_permissions: ['http://127.0.0.1/*', 'http://localhost/*', 'https://xiaoyuan.zhaopin.com/*'],
   },
 });

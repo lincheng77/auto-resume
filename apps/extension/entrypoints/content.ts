@@ -1,26 +1,50 @@
-// content script：页面 load 后调用通用解析器，结果存内存并通过消息暴露给面板；
+// content script：页面 load 后经适配器注册表（getAdapter）解析，结果存内存并通过消息暴露给面板；
 // P2.2 起还承接 AR_FILL：执行受控驱动填写 + 回读，返回执行态 items。
+// P4.1：智联模式下「解析」动作 = enterEdit() → parse()（只读卡片无表单控件可解析；面板展示后
+//       用户手动点「保 存」，插件永不点保存/投递）；解析摘要附 readCardMissing() 结果
+//       （summary.missingOnPage，面板标注「页面显示未填」）。
 // 红线：本脚本不做任何网络请求、拿不到令牌，只收到本次确认字段的值；
 //       表单协议 staleness：执行前重解析并比对 form_revision，变化即拒绝执行。
 
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
-import { parseGenericForm } from '../src/parser/generic';
+import { getAdapter } from '../src/adapters';
+import { fillDateInput, fillRegionCascade, openPanelSelect } from '../src/drivers/panel';
 import type { ParseSummary } from '../src/parser/types';
 import { MSG_PREFIX, type ContentRequest, type ContentResponse, type FillValue, type ReportItem } from '../src/messaging';
 import { executeFill } from '../src/fill/executor';
 import { mountPanel } from '../src/panel/mount';
 
 export default defineContentScript({
-  matches: ['http://localhost/*', 'http://127.0.0.1/*'],
+  // P4.1：追加智联校园网申域名（wxt.config.ts host_permissions 同步增加）
+  matches: ['http://localhost/*', 'http://127.0.0.1/*', 'https://xiaoyuan.zhaopin.com/*'],
   runAt: 'document_idle',
   main() {
     let cached: ParseSummary | null = null;
 
-    const parseNow = (): ParseSummary => {
-      const summary = parseGenericForm(document, { visibilityCheck: true });
+    /**
+     * 解析当前页面（走适配器注册表）。
+     * - interactive=true（用户点「解析/重新解析」）：平台适配器先进编辑态再解析；
+     * - interactive=false（load 自启 / AR_FILL 前的 staleness 复查）：只解析当前 DOM，
+     *   不主动改页面状态（智联只读卡片上解析出 0 字段属预期，用户点「重新解析」即进编辑态）。
+     */
+    const parseNow = async (opts: { interactive?: boolean } = {}): Promise<ParseSummary> => {
+      const adapter = getAdapter();
+      if (opts.interactive && adapter.enterEdit) {
+        // 智联模式：「解析」动作 = 进入编辑态 → 解析编辑表单（adapter-zhaopin-campus.md §6.1）
+        await adapter.enterEdit();
+      }
+      const summary = adapter.parse(document);
+      if (adapter.readCardMissing) {
+        try {
+          // 页面侧缺失信号（只读卡片值为 -- 的标签），面板标注「页面显示未填」
+          summary.missingOnPage = [...(await adapter.readCardMissing())];
+        } catch {
+          // 缺失信号读取失败不阻塞解析主流程
+        }
+      }
       cached = summary;
-      logSummary(summary);
+      logSummary(summary, adapter.id);
       return summary;
     };
 
@@ -32,7 +56,7 @@ export default defineContentScript({
       values: Record<string, FillValue>;
       adhoc?: Record<string, string>; // P2.3：现场补录「仅本次」
     }): Promise<ContentResponse> => {
-      const fresh = parseNow(); // 执行前校验页面版本（协议 §4：任一变化 → 拒绝执行）
+      const fresh = await parseNow({ interactive: false }); // 执行前校验页面版本（协议 §4：任一变化 → 拒绝执行）
       if (payload.form_revision && fresh.formRevision !== payload.form_revision) {
         return { ok: false, error: '页面已变化（form_revision 不一致），请重新解析后再填充' };
       }
@@ -57,9 +81,9 @@ export default defineContentScript({
       try {
         switch (req.type) {
           case 'AR_PARSE_GET':
-            return { ok: true, summary: cached ?? parseNow() };
+            return { ok: true, summary: cached ?? (await parseNow({ interactive: true })) };
           case 'AR_PARSE_RUN':
-            return { ok: true, summary: parseNow() };
+            return { ok: true, summary: await parseNow({ interactive: true }) };
           case 'AR_FILL':
             return await handleFill(req.payload);
           default:
@@ -89,11 +113,10 @@ export default defineContentScript({
     });
 
     const boot = () => {
-      try {
-        parseNow();
-      } catch (e) {
+      // load 自启：只解析当前 DOM（interactive=false，智联只读态不主动进编辑）
+      parseNow({ interactive: false }).catch((e: unknown) => {
         console.warn('[auto-resume] 页面解析失败：', e);
-      }
+      });
       try {
         mountPanel();
       } catch (e) {
@@ -106,14 +129,31 @@ export default defineContentScript({
     } else {
       window.addEventListener('load', boot, { once: true });
     }
+
+    // P4.1 主会话浏览器验证钩子：暴露只读/驱动级函数供夹具上手工验证 driverExpectations
+    // （openPanelSelect/fillDateInput/fillRegionCascade/适配器导航；均不含保存/投递动作）。
+    // 无新增权限、无网络行为；如后续认为多余可直接移除本段。
+    try {
+      (window as unknown as Record<string, unknown>).__AR_DEBUG__ = {
+        openPanelSelect,
+        fillDateInput,
+        fillRegionCascade,
+        getAdapter,
+      };
+    } catch {
+      // 赋值失败不影响主流程
+    }
   },
 });
 
-function logSummary(summary: ParseSummary): void {
+function logSummary(summary: ParseSummary, adapterId: string): void {
   try {
     console.groupCollapsed(
-      `[auto-resume] 解析摘要：${summary.stats.fieldCount} 字段 / ${summary.stats.groupCount} 重复组 · formRevision=${summary.formRevision}`,
+      `[auto-resume] 解析摘要（adapter=${adapterId}）：${summary.stats.fieldCount} 字段 / ${summary.stats.groupCount} 重复组 · formRevision=${summary.formRevision}`,
     );
+    if (summary.missingOnPage?.length) {
+      console.log(`页面显示未填：${summary.missingOnPage.join('、')}`);
+    }
     console.table(
       summary.fields.map((f) => ({
         fieldId: f.fieldId,

@@ -8,6 +8,7 @@
 //   · missing 补录：输入框 + 两态开关「仅本次」（本地 adhoc，不请求）／「存到资料」
 //     （AR_SAVE_FIELD 成功后并入待重新匹配）。
 // → ③报告：filled/skipped/failed/stale 逐项 + 原因 + 来源（资料/派生/本次输入），完成后后台上报。
+// P4.1：解析视图附适配器回传的「页面显示未填」标注（summary.missingOnPage，智联只读卡片 -- 信号）。
 // 未授权态只显示授权引导，不透出功能。全程无自动提交。
 
 import { computed, onMounted, ref } from 'vue';
@@ -548,6 +549,11 @@ onMounted(() => {
           <span>重复组 <b>{{ summary.stats.groupCount }}</b></span>
           <span>必填 <b>{{ summary.stats.requiredCount }}</b></span>
           <span>已有值 <b>{{ summary.stats.prefilledCount }}</b></span>
+        </div>
+
+        <!-- P4.1：适配器 readCardMissing 附带的页面侧缺失信号（智联只读卡片值为 -- 的标签） -->
+        <div v-if="summary.missingOnPage?.length" class="ar-warn">
+          页面显示未填：{{ summary.missingOnPage.join('、') }}
         </div>
 
         <div v-if="typeChips.length" class="ar-chips">

@@ -1,5 +1,7 @@
 // 填写执行器（content script 侧）：
-// 定位 → 跳过判定（用户取消 / 已有值保护）→ fillNative → blur → readBack → 规范化比较。
+// 定位 → 跳过判定（用户取消 / 已有值保护）→ 按 control.type 分派驱动 → blur → readBack → 规范化比较。
+// P4.1：panel_select/region_cascade/date_panel 分派 src/drivers/panel（失败原因透传 data-role 上下文），
+//       其余仍走 native；region_cascade 回读比较带地区段等价。
 // 执行态语义（协议 §3）：filled=已写入且回读一致（verified 来自真实回读）；
 // skipped=策略性跳过；failed=尝试但失败；stale=执行时字段已从 DOM 消失。
 // P2.3：opts.adhocValues 为 missing 现场补录「仅本次」的值，命中字段直接填充并同样回读，
@@ -7,8 +9,9 @@
 // 红线：不静默重试超过 1 次（P2.2 单次尝试）；绝不点击 submit/投递类按钮。
 
 import { blurControl, fillNative, optionEquivalents, readBackNative } from '../drivers/native';
+import { fillDateInput, fillRegionCascade, openPanelSelect, regionEquivalent } from '../drivers/panel';
 import type { FillValue, ReportItem, ResolveResultItem } from '../messaging';
-import type { ControlInfo, ParsedField } from '../parser/types';
+import type { ControlInfo, FieldLocator, ParsedField } from '../parser/types';
 
 export interface FillOptions {
   /** 默认 true：已有值字段不覆盖，除非同时出现在 overrides */
@@ -35,24 +38,50 @@ function normText(s: string): string {
   return s.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 }
 
-/** 回读比较：文本相等，或枚举按 value/label 等价命中（如 bachelor == 本科） */
+/** 回读比较：文本相等，或枚举按 value/label 等价命中（如 bachelor == 本科）；
+ *  P4.1 region_cascade 走地区段等价（「河南省/郑州市/郑州高新技术产业开发区」≈「河南-郑州-高新区」） */
 export function verifyReadBack(control: ControlInfo, expected: string, actual: string | null): boolean {
   if (actual === null || actual === undefined) return false;
   if (normText(expected) === normText(actual)) return true;
+  if (control.type === 'region_cascade' && regionEquivalent(expected, actual)) return true;
   return optionEquivalents(control, expected).some((e) => normText(e) === normText(actual));
+}
+
+/** P4.1 控件类型 → 驱动分派：panel_select/region_cascade/date_panel 走 panel 驱动（失败 throw
+ *  带 data-role 上下文的 Error），其余走 native。识别依据：generic 解析器 detectCustomControlType
+ *  （data-role 属性优先，回退 input[readonly]/aria-readonly 启发）已写入 control.type。 */
+async function fillByControlType(control: ControlInfo, locator: FieldLocator, value: string): Promise<boolean> {
+  switch (control.type) {
+    case 'panel_select':
+      return openPanelSelect(locator, value);
+    case 'region_cascade':
+      return fillRegionCascade(locator, value);
+    case 'date_panel':
+      return fillDateInput(locator, value);
+    default:
+      return fillNative(control, locator, value);
+  }
 }
 
 /** 单字段执行：写入 → blur → 回读验证，产出 filled/failed 项（adhoc 字段标 source） */
 async function fillAndVerify(field: ParsedField, input: string, fieldId: string, adhoc: boolean): Promise<ReportItem> {
   const source = adhoc ? { source: 'adhoc' as const } : {};
-  const ok = await fillNative(field.control, field.locator, input);
+  let ok = false;
+  let failReason: string | null = null;
+  try {
+    ok = await fillByControlType(field.control, field.locator, input);
+  } catch (e) {
+    // panel 驱动失败以 Error 抛出（含 data-role 上下文），转为 failed 并透传原因
+    ok = false;
+    failReason = e instanceof Error ? e.message : String(e);
+  }
   if (!ok) {
     return {
       field_id: fieldId,
       status: 'failed',
       verified: false,
       ...source,
-      reason: '控件定位或写入失败',
+      reason: failReason ?? '控件定位或写入失败',
       error_code: 'fill_failed',
     };
   }

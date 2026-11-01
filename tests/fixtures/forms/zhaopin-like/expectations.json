@@ -1,0 +1,181 @@
+{
+  "fixture": "zhaopin-like",
+  "description": "智联校园网申风格夹具（全部合成数据）：右侧分区列表 + 左侧只读卡片（-- 缺失信号）+ 编辑态自定义控件（panel-select×3 / region_cascade×1 / date_panel×1 / 普通 input×4）。「保 存」「取 消」只由用户点击。",
+  "urlPath": "/fixtures/forms/zhaopin-like/",
+  "notes": [
+    "页面加载时 history.replaceState 到 /scrd/resume?fixture=zhaopin-like —— 适配器 detect 要求路径前缀 /scrd/resume（docs/adapter-zhaopin-campus.md §1），因此解析摘要 url 显示为 /scrd/resume 而非 /fixtures/ 路径",
+    "解析须在编辑态进行：智联模式「解析」动作 = enterEdit() → parse()；只读卡片下解析结果为 0 字段属预期",
+    "自定义控件（panel-select/cascader/date-panel）进入编辑态时保持为空：夹具目的是让驱动演练面板交互（预填会导致驱动「值未变化」断言超时）；普通 input 中 姓名/手机号码 预填，用于已有值保护展示",
+    "日期字段程序化直填被受控回滚（input/change 后清空），fillDateInput 必须走面板按钮路径",
+    "级联选区后输入框回填站点简称组合「省-市-区」（如 河南-郑州-高新区），与选项全名不同——驱动最终断言走地区段等价",
+    "fieldId 按编辑表单文档顺序（f_0001 起）；locator 由 generic 解析器 data-* 优先策略产出（data-label 唯一者用 data-label，data-role 唯一者用 data-role）",
+    "缺失集合（readCardMissing）在只读卡片态读取：性别/籍贯/健康状况 三项值为 --"
+  ],
+  "pageExpectations": {
+    "detect": {
+      "pathnamePrefix": "/scrd/resume",
+      "evidence": "右侧分区列表含「个人信息」「学习经历」文本项"
+    },
+    "sections": [
+      { "name": "个人信息", "required": true, "undone": true },
+      { "name": "学习经历", "required": true, "undone": true },
+      { "name": "学生团体、社会实践或工作经历", "required": false, "undone": true },
+      { "name": "奖励荣誉", "required": false, "undone": true },
+      { "name": "语言能力", "required": false, "undone": false },
+      { "name": "家庭成员", "required": false, "undone": false },
+      { "name": "本行内亲属", "required": false, "undone": false },
+      { "name": "附件", "required": false, "undone": false },
+      { "name": "应聘者申明", "required": false, "undone": false }
+    ],
+    "card": {
+      "rows": [
+        { "label": "姓名", "value": "张三" },
+        { "label": "性别", "value": "--" },
+        { "label": "籍贯", "value": "--" },
+        { "label": "出生日期", "value": "2000-01-01" },
+        { "label": "民族", "value": "汉族" },
+        { "label": "政治面貌", "value": "共青团员" },
+        { "label": "婚姻状况", "value": "未婚" },
+        { "label": "健康状况", "value": "--" },
+        { "label": "最高学历", "value": "本科" },
+        { "label": "手机号码", "value": "13800000000" },
+        { "label": "电子邮箱", "value": "zhangsan@example.com" },
+        { "label": "现居住城市", "value": "河南-郑州-高新区" }
+      ],
+      "missing": ["性别", "籍贯", "健康状况"]
+    }
+  },
+  "parserExpectations": {
+    "state": "编辑态（个人信息分区）",
+    "fieldCount": 9,
+    "groupCount": 0,
+    "requiredCount": 2,
+    "prefilledCount": 2,
+    "typeCounts": {
+      "text": 2,
+      "tel": 1,
+      "email": 1,
+      "panel_select": 3,
+      "date_panel": 1,
+      "region_cascade": 1
+    },
+    "fields": [
+      {
+        "fieldId": "f_0001",
+        "label": "姓名",
+        "type": "text",
+        "required": true,
+        "requiredConfidence": "high",
+        "requiredSource": "required 属性 + 红星",
+        "prefilled": true,
+        "current_value": "张三",
+        "locator": "input[data-label=\"姓名\"]"
+      },
+      {
+        "fieldId": "f_0002",
+        "label": "性别",
+        "type": "panel_select",
+        "required": false,
+        "prefilled": false,
+        "locator": "input[data-label=\"性别\"]"
+      },
+      {
+        "fieldId": "f_0003",
+        "label": "民族",
+        "type": "panel_select",
+        "required": false,
+        "prefilled": false,
+        "locator": "input[data-label=\"民族\"]"
+      },
+      {
+        "fieldId": "f_0004",
+        "label": "政治面貌",
+        "type": "panel_select",
+        "required": false,
+        "prefilled": false,
+        "locator": "input[data-label=\"政治面貌\"]"
+      },
+      {
+        "fieldId": "f_0005",
+        "label": "出生日期",
+        "type": "date_panel",
+        "required": false,
+        "prefilled": false,
+        "locator": "input[data-role=\"date-panel\"]"
+      },
+      {
+        "fieldId": "f_0006",
+        "label": "现居住城市",
+        "type": "region_cascade",
+        "required": true,
+        "requiredConfidence": "high",
+        "requiredSource": "aria-required + 红星",
+        "prefilled": false,
+        "locator": "input[data-role=\"cascader\"]"
+      },
+      {
+        "fieldId": "f_0007",
+        "label": "证件号码",
+        "type": "text",
+        "required": false,
+        "prefilled": false,
+        "locator": "input[data-label=\"证件号码\"]"
+      },
+      {
+        "fieldId": "f_0008",
+        "label": "手机号码",
+        "type": "tel",
+        "required": false,
+        "prefilled": true,
+        "current_value": "13800000000",
+        "locator": "input[data-label=\"手机号码\"]"
+      },
+      {
+        "fieldId": "f_0009",
+        "label": "电子邮箱",
+        "type": "email",
+        "required": false,
+        "prefilled": false,
+        "locator": "input[data-label=\"电子邮箱\"]"
+      }
+    ]
+  },
+  "driverExpectations": {
+    "notes": [
+      "由主会话在浏览器（加载扩展后）验证：可通过面板「重新解析」走 enterEdit→parse，再经 window.__AR_DEBUG__ 钩子调用驱动",
+      "panel-select 点选项后输入框回填选项文本并关面板；date 直填被夹具回滚、必须走面板按钮；级联最后一级回填简称组合"
+    ],
+    "openPanelSelect": [
+      {
+        "field": "性别",
+        "locator": { "strategy": "css", "selector": "input[data-label=\"性别\"]", "framePath": [] },
+        "optionText": "男",
+        "expectedValue": "男"
+      }
+    ],
+    "fillRegionCascade": [
+      {
+        "field": "现居住城市",
+        "locator": { "strategy": "css", "selector": "input[data-role=\"cascader\"]", "framePath": [] },
+        "regionPath": "河南省/郑州市/郑州高新技术产业开发区",
+        "expectedValue": "河南-郑州-高新区",
+        "note": "也接受简称路径「河南-郑州-高新区」（段名与选项全名做段等价匹配）"
+      }
+    ],
+    "fillDateInput": [
+      {
+        "field": "出生日期",
+        "locator": { "strategy": "css", "selector": "input[data-role=\"date-panel\"]", "framePath": [] },
+        "value": "2026-01-01",
+        "path": "panel",
+        "panelOption": "2026-01-01",
+        "expectedValue": "2026-01-01",
+        "note": "直填路径被夹具受控回滚（回读为空），驱动应自动落到面板按钮「2026-01-01」"
+      }
+    ],
+    "redLines": [
+      "插件/驱动绝不点击「保 存」「取 消」「预览」「立即投递」；保存由用户手动确认",
+      "panel 驱动只点击选项列表内（[data-role=popup] 内）的元素"
+    ]
+  }
+}
