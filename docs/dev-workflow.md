@@ -35,6 +35,14 @@
 | 2b | P2.3 | **deriving.py 同类残留**：P2.2 监督热修只改了 pipeline._raw_value，deriving 仍按去前缀 key 读 age/date_range/highest_*，真实数据永不命中；执行者验收时自查发现并独立提交修复（78de43a） | 事故#2 修复不彻底：同类读取点没有全仓排查 | 整改：修"存储约定"类 bug 必须 `grep -rn "\.get(" services/` 全仓扫同类模式；执行者本轮主动上报+自修，监督有效性得到验证 |
 | 4 | P2.3 | 监督者本人两次复核脚本失误：①PKCE state 太短 ②bash 变量把 HTTP 状态码和档案 ID 拼接 | 复核脚本同样要"合规+自检" | 复核前先跑无害 echo 自检变量长度/取值；错误数据导致的失败先怀疑自己的脚本再怀疑系统 |
 | 5 | P3.1 | 监督者任务书两处瑕疵：①文件路径写错（app/api/v1/ 实为 app/routers/）②条款自相矛盾（sensitive 不列入 vs 验收要求 phone/family 必填出现） | 任务书凭记忆写，未对照仓库现状 | 整改：任务书下发前 grep 确认路径与文件名；互斥条款先自查。裁定落定：**缺失清单=必填优先（必填必列，可选敏感不催填）**；merge 二级口径=无名称值记录按 sort_order 顺序一对一配对（每条至多一次），已实现于 1132aab |
+| 6 | P3.2/P4.1 并行部署 | 监督者部署两连错：①`build api web` 漏了 **migrate**（同 Dockerfile 但独立镜像，旧镜像无 0003 脚本，alembic 显示 0002(head) 却无报错）②迁移与启动用 `;` 串联，迁移失败照样启动 → api 崩溃循环 | 对 compose "同上下文=同镜像" 的误判 | 整改：**部署命令模板固定为 `docker compose build api migrate web && docker compose run --rm migrate && docker compose up -d`**（&& 串联 + 永远显式 build migrate）；另：missing 态的字段 key 在 `missing_field_key`，不在 `source.field_key`（复核断言又踩一次） |
+
+## 6. 并行模式（P3.2/P4.1 起启用）
+
+- **前提**：任务按目录墙切分（如 extension+tests / api+admin），零文件交集。
+- **规则**：并行任务一律**禁止 git/ssh/docker**，只写代码+本地构建/单测；主会话统一审查→分任务提交→统一部署→统一独立复核。
+- **上限 2 个**：监督是质量闸门，3+ 并行监督不过来。
+- 实测：两任务并行 ~54 分钟（串行预估 90+），P4.1 智能体还复核利用了此前中断运行留下的半成品工作树（逐文件对照任务书后修正沿用），无浪费。
 
 ## 5. 版本与发布纪律
 
