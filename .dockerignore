@@ -1,0 +1,10 @@
+# web 服务构建上下文为仓库根目录（docker/compose.yml），这里控制进入上下文的内容
+.git
+.playwright-mcp
+.zcode
+**/node_modules
+**/.output
+**/.wxt
+**/dist
+**/__pycache__
+**/.venv

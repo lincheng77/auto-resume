@@ -1,0 +1,25 @@
+{
+  "name": "extension",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "auto-resume 浏览器扩展（WXT + Vue3 + MV3）。P2.1：仅本地解析展示，不联网。",
+  "scripts": {
+    "build": "wxt build",
+    "prepare-types": "wxt prepare",
+    "typecheck": "vue-tsc --noEmit",
+    "test:parser": "node scripts/parser-smoke.mjs"
+  },
+  "dependencies": {
+    "vue": "^3.5.44"
+  },
+  "devDependencies": {
+    "@wxt-dev/module-vue": "^1.0.3",
+    "esbuild": "^0.28.2",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.6.3",
+    "vite": "^6.4.5",
+    "vue-tsc": "^3.3.14",
+    "wxt": "^0.21.5"
+  }
+}

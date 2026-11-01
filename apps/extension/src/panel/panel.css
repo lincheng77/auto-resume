@@ -1,0 +1,251 @@
+/* 面板样式：注入在 Shadow Root 内，与页面样式完全隔离。
+   所有选择器都挂在宿主根节点 .ar-root 下，避免污染也避免被污染。 */
+
+.ar-shell {
+  all: initial;
+  font-family: 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #1f2329;
+}
+
+.ar-shell * {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+}
+
+/* ---------- 悬浮球 ---------- */
+
+.ar-ball {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483646;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: none;
+  background: #1f2d3d;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(31, 45, 61, 0.35);
+  transition: transform 0.15s ease;
+}
+
+.ar-ball:hover {
+  transform: scale(1.06);
+}
+
+/* ---------- 面板 ---------- */
+
+.ar-panel {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483647;
+  width: 330px;
+  max-height: 72vh;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border: 1px solid #e5e6eb;
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(31, 45, 61, 0.22);
+  overflow: hidden;
+}
+
+.ar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #f0f1f3;
+  background: #f7f8fa;
+}
+
+.ar-title {
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ar-time {
+  margin-left: 6px;
+  font-weight: 400;
+  font-size: 11px;
+  color: #86909c;
+}
+
+.ar-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ar-btn {
+  border: 1px solid #d0d3d9;
+  background: #fff;
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ar-btn:hover:not(:disabled) {
+  border-color: #1f2d3d;
+}
+
+.ar-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.ar-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: #4e5969;
+}
+
+.ar-error {
+  padding: 10px 12px;
+  color: #b42318;
+  background: #fef3f2;
+  word-break: break-all;
+}
+
+.ar-loading {
+  padding: 16px 12px;
+  color: #86909c;
+}
+
+.ar-meta {
+  padding: 8px 12px 0;
+  font-size: 11px;
+  color: #86909c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ar-stats {
+  display: flex;
+  gap: 14px;
+  padding: 6px 12px;
+  color: #4e5969;
+}
+
+.ar-stats b {
+  color: #1f2329;
+  font-weight: 600;
+}
+
+.ar-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 12px 8px;
+}
+
+.ar-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #f2f3f5;
+  color: #4e5969;
+  font-size: 11px;
+}
+
+/* ---------- 字段列表 ---------- */
+
+.ar-list {
+  flex: 1;
+  overflow-y: auto;
+  border-top: 1px solid #f0f1f3;
+}
+
+.ar-field {
+  padding: 7px 12px;
+  border-bottom: 1px solid #f5f6f7;
+}
+
+.ar-field-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ar-label {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ar-req {
+  color: #d92d20;
+  font-style: normal;
+  font-weight: 700;
+  margin-left: 2px;
+}
+
+.ar-req-low {
+  color: #dc8f0f;
+}
+
+.ar-type {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #4e5969;
+  background: #f2f3f5;
+  border-radius: 4px;
+  padding: 0 6px;
+}
+
+.ar-field-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.ar-tag {
+  font-size: 11px;
+  color: #4e5969;
+  background: #f7f8fa;
+  border: 1px solid #eceef1;
+  border-radius: 4px;
+  padding: 0 5px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ar-tag-group {
+  color: #175cd3;
+  border-color: #d4e4fb;
+  background: #f2f7fe;
+}
+
+.ar-value {
+  color: #067647;
+}
+
+.ar-empty {
+  color: #b8bcc4;
+}
+
+.ar-foot {
+  padding: 6px 12px;
+  border-top: 1px solid #f0f1f3;
+  color: #98a2b3;
+  font-size: 11px;
+  background: #fafbfc;
+}

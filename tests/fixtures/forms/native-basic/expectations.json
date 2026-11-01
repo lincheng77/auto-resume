@@ -1,0 +1,350 @@
+{
+  "fixture": "native-basic",
+  "description": "原生控件全类型 + required/红星混合必填 + 预填值已有值识别 + 3 条同构教育经历重复组。数据全部合成。",
+  "urlPath": "/fixtures/forms/native-basic/",
+  "notes": [
+    "fields 数组按文档顺序 = 解析器 fieldId 顺序（f_0001 起）",
+    "type=radio 的性别与 checkbox 的技能各归并为一个字段，options 为成员枚举",
+    "requiredConfidence=high 表示 required/aria-required 属性；low 表示红星/类名启发式",
+    "期望填写结果（fill expectations）将在 P2.2 控件驱动完成后补充"
+  ],
+  "parserExpectations": {
+    "fieldCount": 26,
+    "groupCount": 3,
+    "requiredCount": 7,
+    "prefilledCount": 4,
+    "typeCounts": {
+      "text": 9,
+      "tel": 1,
+      "email": 1,
+      "date": 7,
+      "number": 1,
+      "select": 4,
+      "textarea": 1,
+      "radio": 1,
+      "checkbox-group": 1
+    },
+    "fields": [
+      {
+        "fieldId": "f_0001",
+        "key": "name",
+        "label": "姓名",
+        "type": "text",
+        "required": true,
+        "requiredConfidence": "high",
+        "requiredSource": "required 属性 + 红星",
+        "prefilled": false,
+        "locator": "#fullname"
+      },
+      {
+        "fieldId": "f_0002",
+        "key": "gender",
+        "label": "性别",
+        "type": "radio",
+        "required": false,
+        "labelSource": "fieldset-legend",
+        "options": [
+          { "value": "male", "label": "男" },
+          { "value": "female", "label": "女" }
+        ],
+        "prefilled": false,
+        "locator": "input[name=\"gender\"][value=\"male\"]"
+      },
+      {
+        "fieldId": "f_0003",
+        "key": "phone",
+        "label": "手机号",
+        "type": "tel",
+        "required": true,
+        "requiredConfidence": "high",
+        "requiredSource": "required 属性",
+        "prefilled": true,
+        "current_value": "13800000000",
+        "locator": "#phone"
+      },
+      {
+        "fieldId": "f_0004",
+        "key": "email",
+        "label": "邮箱",
+        "type": "email",
+        "required": false,
+        "prefilled": false,
+        "locator": "#email"
+      },
+      {
+        "fieldId": "f_0005",
+        "key": "wechat",
+        "label": "微信号",
+        "type": "text",
+        "required": false,
+        "labelSource": "aria-label",
+        "prefilled": false,
+        "locator": "#wechat"
+      },
+      {
+        "fieldId": "f_0006",
+        "key": "birthday",
+        "label": "出生日期",
+        "type": "date",
+        "required": false,
+        "prefilled": false,
+        "locator": "#birthday"
+      },
+      {
+        "fieldId": "f_0007",
+        "key": "degree",
+        "label": "学历",
+        "type": "select",
+        "required": true,
+        "requiredConfidence": "high",
+        "requiredSource": "required 属性 + 红星",
+        "options": [
+          { "value": "", "label": "请选择" },
+          { "value": "high_school", "label": "高中及以下" },
+          { "value": "college", "label": "大专" },
+          { "value": "bachelor", "label": "本科" },
+          { "value": "master", "label": "硕士" },
+          { "value": "doctor", "label": "博士" }
+        ],
+        "prefilled": false,
+        "locator": "#degree"
+      },
+      {
+        "fieldId": "f_0008",
+        "key": "expect_city",
+        "label": "期望城市",
+        "type": "text",
+        "required": false,
+        "section": "求职意向",
+        "prefilled": true,
+        "current_value": "示例市",
+        "locator": "#expect-city"
+      },
+      {
+        "fieldId": "f_0009",
+        "key": "expect_salary",
+        "label": "期望薪资",
+        "type": "number",
+        "required": true,
+        "requiredConfidence": "low",
+        "requiredSource": "红星（低置信）",
+        "section": "求职意向",
+        "prefilled": false,
+        "locator": "#expect-salary"
+      },
+      {
+        "fieldId": "f_0010",
+        "key": "summary",
+        "label": "自我评价",
+        "type": "textarea",
+        "required": false,
+        "labelSource": "label-wrap",
+        "prefilled": false,
+        "locator": "#summary"
+      },
+      {
+        "fieldId": "f_0011",
+        "key": "skills",
+        "label": "技能",
+        "type": "checkbox-group",
+        "required": false,
+        "labelSource": "group-ancestor",
+        "options": [
+          { "value": "js", "label": "JavaScript" },
+          { "value": "python", "label": "Python" },
+          { "value": "sql", "label": "SQL" }
+        ],
+        "prefilled": false,
+        "locator": "input[name=\"skills\"][value=\"js\"]"
+      },
+      {
+        "fieldId": "f_0012",
+        "key": "edu_1_school",
+        "label": "学校名称",
+        "type": "text",
+        "required": true,
+        "requiredConfidence": "low",
+        "requiredSource": "红星（低置信）",
+        "groupId": "g1-1",
+        "section": "教育经历 1",
+        "prefilled": true,
+        "current_value": "示例大学",
+        "locator": "#edu-1-school"
+      },
+      {
+        "fieldId": "f_0013",
+        "key": "edu_1_major",
+        "label": "专业",
+        "type": "text",
+        "required": false,
+        "groupId": "g1-1",
+        "section": "教育经历 1",
+        "prefilled": false,
+        "locator": "#edu-1-major"
+      },
+      {
+        "fieldId": "f_0014",
+        "key": "edu_1_degree",
+        "label": "学历",
+        "type": "select",
+        "required": false,
+        "groupId": "g1-1",
+        "section": "教育经历 1",
+        "options": [
+          { "value": "", "label": "请选择" },
+          { "value": "bachelor", "label": "本科" },
+          { "value": "master", "label": "硕士" }
+        ],
+        "prefilled": true,
+        "current_value": "本科",
+        "locator": "#edu-1-degree"
+      },
+      {
+        "fieldId": "f_0015",
+        "key": "edu_1_start",
+        "label": "开始日期",
+        "type": "date",
+        "required": false,
+        "groupId": "g1-1",
+        "section": "教育经历 1",
+        "prefilled": false,
+        "locator": "#edu-1-start"
+      },
+      {
+        "fieldId": "f_0016",
+        "key": "edu_1_end",
+        "label": "结束日期",
+        "type": "date",
+        "required": false,
+        "groupId": "g1-1",
+        "section": "教育经历 1",
+        "prefilled": false,
+        "locator": "#edu-1-end"
+      },
+      {
+        "fieldId": "f_0017",
+        "key": "edu_2_school",
+        "label": "学校名称",
+        "type": "text",
+        "required": true,
+        "requiredConfidence": "low",
+        "requiredSource": "红星（低置信）",
+        "groupId": "g1-2",
+        "section": "教育经历 2",
+        "prefilled": false,
+        "locator": "#edu-2-school"
+      },
+      {
+        "fieldId": "f_0018",
+        "key": "edu_2_major",
+        "label": "专业",
+        "type": "text",
+        "required": false,
+        "groupId": "g1-2",
+        "section": "教育经历 2",
+        "prefilled": false,
+        "locator": "#edu-2-major"
+      },
+      {
+        "fieldId": "f_0019",
+        "key": "edu_2_degree",
+        "label": "学历",
+        "type": "select",
+        "required": false,
+        "groupId": "g1-2",
+        "section": "教育经历 2",
+        "options": [
+          { "value": "", "label": "请选择" },
+          { "value": "bachelor", "label": "本科" },
+          { "value": "master", "label": "硕士" }
+        ],
+        "prefilled": false,
+        "locator": "#edu-2-degree"
+      },
+      {
+        "fieldId": "f_0020",
+        "key": "edu_2_start",
+        "label": "开始日期",
+        "type": "date",
+        "required": false,
+        "groupId": "g1-2",
+        "section": "教育经历 2",
+        "prefilled": false,
+        "locator": "#edu-2-start"
+      },
+      {
+        "fieldId": "f_0021",
+        "key": "edu_2_end",
+        "label": "结束日期",
+        "type": "date",
+        "required": false,
+        "groupId": "g1-2",
+        "section": "教育经历 2",
+        "prefilled": false,
+        "locator": "#edu-2-end"
+      },
+      {
+        "fieldId": "f_0022",
+        "key": "edu_3_school",
+        "label": "学校名称",
+        "type": "text",
+        "required": true,
+        "requiredConfidence": "low",
+        "requiredSource": "红星（低置信）",
+        "groupId": "g1-3",
+        "section": "教育经历 3",
+        "prefilled": false,
+        "locator": "#edu-3-school"
+      },
+      {
+        "fieldId": "f_0023",
+        "key": "edu_3_major",
+        "label": "专业",
+        "type": "text",
+        "required": false,
+        "groupId": "g1-3",
+        "section": "教育经历 3",
+        "prefilled": false,
+        "locator": "#edu-3-major"
+      },
+      {
+        "fieldId": "f_0024",
+        "key": "edu_3_degree",
+        "label": "学历",
+        "type": "select",
+        "required": false,
+        "groupId": "g1-3",
+        "section": "教育经历 3",
+        "options": [
+          { "value": "", "label": "请选择" },
+          { "value": "bachelor", "label": "本科" },
+          { "value": "master", "label": "硕士" }
+        ],
+        "prefilled": false,
+        "locator": "#edu-3-degree"
+      },
+      {
+        "fieldId": "f_0025",
+        "key": "edu_3_start",
+        "label": "开始日期",
+        "type": "date",
+        "required": false,
+        "groupId": "g1-3",
+        "section": "教育经历 3",
+        "prefilled": false,
+        "locator": "#edu-3-start"
+      },
+      {
+        "fieldId": "f_0026",
+        "key": "edu_3_end",
+        "label": "结束日期",
+        "type": "date",
+        "required": false,
+        "groupId": "g1-3",
+        "section": "教育经历 3",
+        "prefilled": false,
+        "locator": "#edu-3-end"
+      }
+    ]
+  }
+}

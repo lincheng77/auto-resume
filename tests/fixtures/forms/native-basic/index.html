@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>原生控件测试表单 · native-basic</title>
+  <style>
+    body { font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif; background: #f5f6f8; margin: 0; }
+    .page { max-width: 640px; margin: 24px auto; padding: 24px 32px; background: #fff; border-radius: 8px; }
+    h1 { font-size: 20px; }
+    h2 { font-size: 16px; margin-top: 28px; border-left: 4px solid #3b6ef5; padding-left: 8px; }
+    h3 { font-size: 14px; margin: 12px 0 6px; color: #333; }
+    .hint { color: #888; font-size: 13px; }
+    fieldset { border: 1px solid #d9dee5; border-radius: 6px; margin: 12px 0; }
+    legend { font-weight: 600; padding: 0 6px; }
+    .form-row { margin: 12px 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .form-row > label:first-child, .form-row > label[for] { width: 96px; text-align: right; flex-shrink: 0; }
+    input[type='text'], input[type='tel'], input[type='email'], input[type='number'], input[type='date'], select, textarea {
+      padding: 6px 8px; border: 1px solid #cdd2da; border-radius: 4px; font-size: 14px; min-width: 220px;
+    }
+    textarea { min-width: 320px; }
+    .req-star { color: #d92d20; font-weight: 700; margin-left: 2px; }
+    .option-list { display: flex; gap: 16px; }
+    .opt { display: inline-flex; align-items: center; gap: 4px; }
+    .edu-item { border: 1px dashed #c4cad3; border-radius: 6px; padding: 4px 16px 8px; margin: 10px 0; }
+    .edu-list { display: block; }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <h1>示例求职表单（原生控件）</h1>
+    <p class="hint">全部为合成数据，仅用于插件解析测试；无提交按钮，不会发生任何提交行为。</p>
+
+    <form id="apply-form" novalidate>
+      <h2>基本信息</h2>
+
+      <div class="form-row">
+        <label for="fullname">姓名<span class="req-star">*</span></label>
+        <input type="text" id="fullname" name="fullname" required />
+      </div>
+
+      <fieldset class="form-row">
+        <legend>性别</legend>
+        <label class="opt"><input type="radio" name="gender" value="male" /> 男</label>
+        <label class="opt"><input type="radio" name="gender" value="female" /> 女</label>
+      </fieldset>
+
+      <div class="form-row">
+        <label for="phone">手机号</label>
+        <input type="tel" id="phone" name="phone" required value="13800000000" />
+      </div>
+
+      <div class="form-row">
+        <label for="email">邮箱</label>
+        <input type="email" id="email" name="email" />
+      </div>
+
+      <div class="form-row">
+        <input type="text" id="wechat" name="wechat" aria-label="微信号" placeholder="请输入微信号" />
+      </div>
+
+      <div class="form-row">
+        <label for="birthday">出生日期</label>
+        <input type="date" id="birthday" name="birthday" />
+      </div>
+
+      <div class="form-row">
+        <label for="degree">学历<span class="req-star">*</span></label>
+        <select id="degree" name="degree" required>
+          <option value="">请选择</option>
+          <option value="high_school">高中及以下</option>
+          <option value="college">大专</option>
+          <option value="bachelor">本科</option>
+          <option value="master">硕士</option>
+          <option value="doctor">博士</option>
+        </select>
+      </div>
+
+      <fieldset>
+        <legend>求职意向</legend>
+        <div class="form-row">
+          <label for="expect-city">期望城市</label>
+          <input type="text" id="expect-city" name="expect_city" value="示例市" />
+        </div>
+        <div class="form-row">
+          <label for="expect-salary">期望薪资<span class="req-star">*</span></label>
+          <input type="number" id="expect-salary" name="expect_salary" min="0" step="1000" placeholder="例如 15000" />
+        </div>
+      </fieldset>
+
+      <div class="form-row">
+        <label>自我评价<textarea id="summary" name="summary" rows="3" placeholder="用两三句话介绍自己"></textarea></label>
+      </div>
+
+      <div class="form-row group-block">
+        <p class="group-title">技能</p>
+        <div class="option-list">
+          <label class="opt"><input type="checkbox" name="skills" value="js" /> JavaScript</label>
+          <label class="opt"><input type="checkbox" name="skills" value="python" /> Python</label>
+          <label class="opt"><input type="checkbox" name="skills" value="sql" /> SQL</label>
+        </div>
+      </div>
+
+      <h2>教育经历</h2>
+      <div class="edu-list">
+        <div class="edu-item">
+          <h3>教育经历 1</h3>
+          <div class="form-row">
+            <label for="edu-1-school">学校名称<span class="req-star">*</span></label>
+            <input type="text" id="edu-1-school" name="edu_1_school" value="示例大学" />
+          </div>
+          <div class="form-row">
+            <label for="edu-1-major">专业</label>
+            <input type="text" id="edu-1-major" name="edu_1_major" />
+          </div>
+          <div class="form-row">
+            <label for="edu-1-degree">学历</label>
+            <select id="edu-1-degree" name="edu_1_degree">
+              <option value="">请选择</option>
+              <option value="bachelor" selected>本科</option>
+              <option value="master">硕士</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="edu-1-start">开始日期</label>
+            <input type="date" id="edu-1-start" name="edu_1_start" />
+          </div>
+          <div class="form-row">
+            <label for="edu-1-end">结束日期</label>
+            <input type="date" id="edu-1-end" name="edu_1_end" />
+          </div>
+        </div>
+
+        <div class="edu-item">
+          <h3>教育经历 2</h3>
+          <div class="form-row">
+            <label for="edu-2-school">学校名称<span class="req-star">*</span></label>
+            <input type="text" id="edu-2-school" name="edu_2_school" />
+          </div>
+          <div class="form-row">
+            <label for="edu-2-major">专业</label>
+            <input type="text" id="edu-2-major" name="edu_2_major" />
+          </div>
+          <div class="form-row">
+            <label for="edu-2-degree">学历</label>
+            <select id="edu-2-degree" name="edu_2_degree">
+              <option value="">请选择</option>
+              <option value="bachelor">本科</option>
+              <option value="master">硕士</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="edu-2-start">开始日期</label>
+            <input type="date" id="edu-2-start" name="edu_2_start" />
+          </div>
+          <div class="form-row">
+            <label for="edu-2-end">结束日期</label>
+            <input type="date" id="edu-2-end" name="edu_2_end" />
+          </div>
+        </div>
+
+        <div class="edu-item">
+          <h3>教育经历 3</h3>
+          <div class="form-row">
+            <label for="edu-3-school">学校名称<span class="req-star">*</span></label>
+            <input type="text" id="edu-3-school" name="edu_3_school" />
+          </div>
+          <div class="form-row">
+            <label for="edu-3-major">专业</label>
+            <input type="text" id="edu-3-major" name="edu_3_major" />
+          </div>
+          <div class="form-row">
+            <label for="edu-3-degree">学历</label>
+            <select id="edu-3-degree" name="edu_3_degree">
+              <option value="">请选择</option>
+              <option value="bachelor">本科</option>
+              <option value="master">硕士</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="edu-3-start">开始日期</label>
+            <input type="date" id="edu-3-start" name="edu_3_start" />
+          </div>
+          <div class="form-row">
+            <label for="edu-3-end">结束日期</label>
+            <input type="date" id="edu-3-end" name="edu_3_end" />
+          </div>
+        </div>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

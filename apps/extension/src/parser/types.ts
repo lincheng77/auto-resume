@@ -1,0 +1,102 @@
+// 统一数据结构 —— 依据 docs/adapter-guide.md §1。
+// P2.1 相对文档的增量（均为可选展示用字段，不改变既有契约）：
+// - ParsedField.current_value：任务书要求，识别"已有值"用于保护展示
+// - ParsedField.section：fieldset legend / 重复块标题（§2.2、§2.6 的 section 候选）
+// - ParsedField.labelSource：§2 要求"解析器输出必须携带每条信息的来源"
+// - ControlInfo.requiredConfidence：§2.5 红星必填为低置信
+// - ControlInfo.constraints：§0 注释中的"约束"（maxlength/min/max/step 等，尽力提取）
+
+export type ControlType =
+  | 'text'
+  | 'email'
+  | 'tel'
+  | 'url'
+  | 'number'
+  | 'date'
+  | 'time'
+  | 'month'
+  | 'datetime-local'
+  | 'textarea'
+  | 'select'
+  | 'select-multiple'
+  | 'radio'
+  | 'checkbox'
+  | 'checkbox-group'
+  | 'file';
+
+/** §2：解析器输出必须携带每条信息的来源（label/name/placeholder/…） */
+export type LabelSource =
+  | 'label-for'
+  | 'label-wrap'
+  | 'aria-labelledby'
+  | 'aria-label'
+  | 'table-th'
+  | 'fieldset-legend'
+  | 'group-ancestor'
+  | 'name'
+  | 'id'
+  | 'placeholder'
+  | 'title'
+  | 'none';
+
+export type RequiredConfidence = 'high' | 'low';
+
+export interface SelectOption {
+  value: string;
+  label: string;
+}
+
+/** §0：control: ControlInfo —— 类型/必填/选项/约束 */
+export interface ControlInfo {
+  type: ControlType;
+  required: boolean;
+  requiredConfidence?: RequiredConfidence;
+  /** §2.4 选项枚举：select 的 option 文本列表、radio/checkbox 组成员 */
+  options?: SelectOption[];
+  constraints?: Record<string, string | number | boolean | null>;
+}
+
+/** §1：FieldLocator 只留本地，不上传 */
+export interface FieldLocator {
+  strategy: 'css' | 'xpath' | 'ref';
+  selector: string;
+  framePath: string[];
+  shadowHosts?: string[];
+}
+
+/** §1：FieldDescriptor */
+export interface FieldDescriptor {
+  fieldId: string; // f_0001，一次解析内自增唯一
+  groupId?: string; // 重复组
+  label: string; // 最优可得标签
+  keyCandidates: string[]; // 标准字段 key 候选（P2.1 暂空，P2.2 由别名表+打分填充）
+  control: ControlInfo;
+  locator: FieldLocator;
+}
+
+export interface ParsedField extends FieldDescriptor {
+  /** 已有值（规范化展示值；null = 空）。用于"默认只填空字段"的已有值保护 */
+  current_value: string | null;
+  labelSource: LabelSource;
+  /** section 候选：fieldset legend / 重复块标题 */
+  section?: string;
+}
+
+export interface ParseStats {
+  fieldCount: number;
+  groupCount: number;
+  requiredCount: number;
+  prefilledCount: number;
+  typeCounts: Record<string, number>;
+}
+
+export interface ParseSummary {
+  url: string;
+  title: string;
+  parsedAt: number;
+  parserVersion: string;
+  /** §1：所有 field 的 locator 签名+label+type 排序后哈希 */
+  formRevision: string;
+  stats: ParseStats;
+  fields: ParsedField[];
+}

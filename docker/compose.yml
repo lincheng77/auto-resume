@@ -50,7 +50,9 @@ services:
     networks: [internal]
 
   web:
-    build: ../apps/admin
+    build:
+      context: ..
+      dockerfile: apps/admin/Dockerfile
     ports:
       - "127.0.0.1:${WEB_PORT:-8320}:80"   # 只绑回环，经 SSH 隧道访问
     depends_on:

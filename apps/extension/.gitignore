@@ -1,0 +1,6 @@
+# WXT 生成/构建产物
+.output/
+.wxt/
+
+# 依赖
+node_modules/
