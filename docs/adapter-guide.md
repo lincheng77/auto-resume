@@ -23,9 +23,20 @@ interface FieldDescriptor {
   fieldId: string;            // f_0001，一次解析内自增唯一
   groupId?: string;           // 重复组
   label: string;              // 最优可得标签
+  labelSource: 'label_for' | 'label_wrap' | 'aria' | 'table_th' | 'legend' | 'group_text' | 'name' | 'placeholder' | 'title';  // 标签来自哪条规则
+  section?: string;           // 分区候选（legend/分组标题推断）
   keyCandidates: string[];    // 标准字段 key 候选（本地别名表 + 规则打分）
-  control: ControlInfo;       // 类型/必填/选项/约束
+  control: ControlInfo;
+  currentValue: { state: 'empty' | 'non_empty' | 'partial' | 'unknown' };  // 已有值状态（只传枚举，不传原值）
   locator: FieldLocator;      // 只留本地，不上传
+}
+
+interface ControlInfo {
+  type: string;               // text|textarea|select|radio|checkbox-group|date|number|tel|email|...
+  required: boolean;
+  requiredConfidence?: 'high' | 'low';  // high=required/aria-required；low=红星/类名启发
+  options?: { value: string; label: string }[];  // select/radio/checkbox 枚举
+  constraints?: Record<string, unknown>;          // max_length 等
 }
 
 interface FieldLocator {
@@ -35,6 +46,8 @@ interface FieldLocator {
   shadowHosts?: string[];               // open shadow root 链
 }
 ```
+
+> 以上结构与 `apps/extension/src/parser/types.ts` 保持同步（P2.1 定稿）。content script 注入范围默认仅 `localhost/127.0.0.1`（测试夹具）；真实平台适配在 P4 按平台显式加 host 权限。
 
 `form_revision` 计算：所有 field 的 `locator 签名 + label + control.type` 排序后哈希；DOM 重绘导致指纹变化即失效。
 
