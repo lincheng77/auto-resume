@@ -109,8 +109,8 @@ def _check_origin(request: Request) -> None:
     try:
         from urllib.parse import urlparse
 
-        origin_host = urlparse(origin).netloc.split("@")[-1]
-        host = request.headers.get("host", "")
+        origin_host = (urlparse(origin).netloc.split("@")[-1] or "").split(":")[0]
+        host = (request.headers.get("host", "")).split(":")[0]
         if origin_host and host and origin_host != host:
             raise HTTPException(status_code=403, detail="跨站请求被拒绝")
     except ValueError:
