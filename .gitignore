@@ -1,0 +1,21 @@
+# 依赖与构建产物
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 秘密与本地数据
+.env
+docker/.env
+*.sql.gz
+backups/
+
+# 调研证据（含个人信息，绝不上传）
+.playwright-mcp/
+
+# IDE / 会话
+.zcode/
+.idea/
+.vscode/

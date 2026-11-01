@@ -1,0 +1,40 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { reactive } from 'vue'
+import { http } from './api'
+
+export const auth = reactive<{ user: { id: string; username: string } | null }>({ user: null })
+
+async function checkAuth(): Promise<boolean> {
+  if (auth.user) return true
+  try {
+    const { data } = await http.get('/auth/me')
+    auth.user = data
+    return true
+  } catch {
+    return false
+  }
+}
+
+export const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/login', component: () => import('./views/Login.vue') },
+    {
+      path: '/',
+      component: () => import('./views/Layout.vue'),
+      children: [
+        { path: '', redirect: '/profiles' },
+        { path: 'profiles', component: () => import('./views/Profiles.vue') },
+        { path: 'catalog', component: () => import('./views/Catalog.vue') },
+        { path: 'fills', component: () => import('./views/Placeholder.vue'), props: { title: '填充记录' } },
+        { path: 'extension', component: () => import('./views/Placeholder.vue'), props: { title: '插件与账号' } },
+      ],
+    },
+  ],
+})
+
+router.beforeEach(async (to) => {
+  if (to.path === '/login') return true
+  const ok = await checkAuth()
+  return ok ? true : { path: '/login' }
+})

@@ -1,0 +1,2369 @@
+{
+  "catalog_version": "1.0.0",
+  "updated_at": "2026-11-01",
+  "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。调研底稿见 docs/field-dictionary-draft.md（其 400+ 为资料展开后的字段实例量级，非唯一字段数）。",
+  "conventions": {
+    "field_defaults": {
+      "control": "由 type 推导：string/enum→text 或 select，text→textarea，number/integer→number，date/date_month→date，boolean→select(是/否)，region→cascader，multi_*→multiselect",
+      "required_for_completion": false,
+      "sensitive": false,
+      "derivation": null,
+      "null_semantics": "unknown",
+      "allows_present": false,
+      "aliases_note": "label 本身作为隐式别名；aliases 列出额外叫法"
+    },
+    "types": {
+      "string": "单行文本",
+      "text": "多行文本",
+      "integer": "整数",
+      "number": "数值（可带小数）",
+      "boolean": "是/否/未知（unknown≠false）",
+      "date": "日期，值模型携带 precision(day/month/year)",
+      "enum": "单选（values 内联）",
+      "dict_ref": "单选（引用 dictionaries 静态字典）",
+      "region": "省/市/区级联，存路径数组",
+      "multi_enum": "多选",
+      "url": "链接"
+    },
+    "value_semantics": "空值一律显式：unknown / not_applicable / explicit_no / 值。boolean 的 false 为明确否定，unknown 为未填。",
+    "derivation_processors": {
+      "derive_age_from_birthdate": "由出生日期计算年龄（动态，不落库或落库标记 derived）",
+      "derive_highest_education": "由教育记录计算最高已取得学历/学位（education_status=毕业 中取最高层次）",
+      "derive_current_education": "由教育记录计算当前在读学历（education_status=在读）",
+      "derive_from_highest_education_record": "毕业院校/专业取自最高学历记录的学校/专业",
+      "derive_range_from_start_end": "起止时间 = 开始时间 ~ 结束时间（结束为 present 时显示 至今）"
+    }
+  },
+  "dictionaries": [
+    "region_cn",
+    "discipline_cn",
+    "industry_cn",
+    "school_cn"
+  ],
+  "sections": [
+    {
+      "id": "basics",
+      "name": "个人信息",
+      "repeatable": false,
+      "fields": [
+        {
+          "key": "basics.full_name",
+          "label": "姓名",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "名字",
+            "真实姓名"
+          ]
+        },
+        {
+          "key": "basics.name_pinyin",
+          "label": "姓名拼音",
+          "type": "string",
+          "aliases": [
+            "拼音"
+          ]
+        },
+        {
+          "key": "basics.english_name",
+          "label": "英文姓名",
+          "type": "string",
+          "aliases": [
+            "英文名"
+          ]
+        },
+        {
+          "key": "basics.gender",
+          "label": "性别",
+          "type": "enum",
+          "values": [
+            "男",
+            "女"
+          ],
+          "required_for_completion": true
+        },
+        {
+          "key": "basics.phone",
+          "label": "手机号",
+          "type": "string",
+          "sensitive": true,
+          "required_for_completion": true,
+          "aliases": [
+            "电话",
+            "联系电话",
+            "手机号码",
+            "联系方式"
+          ]
+        },
+        {
+          "key": "basics.email",
+          "label": "邮箱",
+          "type": "string",
+          "sensitive": true,
+          "required_for_completion": true,
+          "aliases": [
+            "电子邮箱",
+            "E-mail",
+            "邮件"
+          ]
+        },
+        {
+          "key": "basics.birth_date",
+          "label": "出生日期",
+          "type": "date",
+          "derivation": null
+        },
+        {
+          "key": "basics.age",
+          "label": "年龄",
+          "type": "integer",
+          "unit": "岁",
+          "derivation": "derive_age_from_birthdate"
+        },
+        {
+          "key": "basics.nationality",
+          "label": "国籍",
+          "type": "string",
+          "default": "中国",
+          "aliases": [
+            "国籍/地区"
+          ]
+        },
+        {
+          "key": "basics.ethnicity",
+          "label": "民族",
+          "type": "string",
+          "aliases": [
+            "族别"
+          ]
+        },
+        {
+          "key": "basics.political_status",
+          "label": "政治面貌",
+          "type": "enum",
+          "values": [
+            "中共党员",
+            "中共预备党员",
+            "共青团员",
+            "民主党派",
+            "群众",
+            "无党派人士"
+          ]
+        },
+        {
+          "key": "basics.party_join_date",
+          "label": "入党时间",
+          "type": "date",
+          "null_semantics": "not_applicable(非党员时)"
+        },
+        {
+          "key": "basics.league_join_date",
+          "label": "入团时间",
+          "type": "date",
+          "null_semantics": "not_applicable"
+        },
+        {
+          "key": "basics.marital_status",
+          "label": "婚姻状况",
+          "type": "enum",
+          "values": [
+            "未婚",
+            "已婚",
+            "离异",
+            "丧偶"
+          ]
+        },
+        {
+          "key": "basics.fertility_status",
+          "label": "生育状况",
+          "type": "enum",
+          "values": [
+            "未生育",
+            "已生育"
+          ],
+          "sensitive": true,
+          "null_semantics": "not_applicable",
+          "description": "银行/国企网申常见；来源：智联校园实测"
+        },
+        {
+          "key": "basics.id_card_type",
+          "label": "证件类型",
+          "type": "enum",
+          "values": [
+            "身份证",
+            "护照",
+            "港澳台通行证",
+            "其他"
+          ],
+          "sensitive": true
+        },
+        {
+          "key": "basics.id_card_number",
+          "label": "身份证号",
+          "type": "string",
+          "sensitive": true,
+          "constraints": {
+            "max_length": 32
+          },
+          "aliases": [
+            "证件号码",
+            "身份证号码"
+          ]
+        },
+        {
+          "key": "basics.residence_region",
+          "label": "现居住地",
+          "type": "region",
+          "aliases": [
+            "现居住地址",
+            "居住地",
+            "目前所在地"
+          ]
+        },
+        {
+          "key": "basics.residence_detail",
+          "label": "现居住详细地址",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "basics.native_place",
+          "label": "籍贯",
+          "type": "region",
+          "aliases": [
+            "籍贯（省市）"
+          ]
+        },
+        {
+          "key": "basics.student_source_region",
+          "label": "生源地",
+          "type": "region",
+          "aliases": [
+            "入学前户口所在地"
+          ]
+        },
+        {
+          "key": "basics.hukou_type",
+          "label": "户口性质",
+          "type": "enum",
+          "values": [
+            "城镇",
+            "农村",
+            "家庭户口",
+            "集体户口"
+          ]
+        },
+        {
+          "key": "basics.hukou_region",
+          "label": "户口所在地",
+          "type": "region",
+          "aliases": [
+            "现户口所在地"
+          ]
+        },
+        {
+          "key": "basics.highest_education",
+          "label": "最高学历",
+          "type": "enum",
+          "values": [
+            "高中",
+            "中专",
+            "大专",
+            "本科",
+            "硕士研究生",
+            "博士研究生"
+          ],
+          "derivation": "derive_highest_education",
+          "aliases": [
+            "最高学历（已取得）"
+          ]
+        },
+        {
+          "key": "basics.current_education",
+          "label": "当前在读学历",
+          "type": "enum",
+          "values": [
+            "大专",
+            "本科",
+            "硕士研究生",
+            "博士研究生"
+          ],
+          "derivation": "derive_current_education"
+        },
+        {
+          "key": "basics.highest_degree",
+          "label": "最高学位",
+          "type": "enum",
+          "values": [
+            "无",
+            "学士",
+            "硕士",
+            "博士"
+          ],
+          "derivation": "derive_highest_education"
+        },
+        {
+          "key": "basics.graduate_school",
+          "label": "毕业院校",
+          "type": "string",
+          "derivation": "derive_from_highest_education_record",
+          "aliases": [
+            "院校"
+          ]
+        },
+        {
+          "key": "basics.graduate_major",
+          "label": "毕业专业",
+          "type": "string",
+          "derivation": "derive_from_highest_education_record",
+          "aliases": [
+            "专业"
+          ]
+        },
+        {
+          "key": "basics.study_mode",
+          "label": "学习形式",
+          "type": "enum",
+          "values": [
+            "全日制",
+            "非全日制"
+          ]
+        },
+        {
+          "key": "basics.graduation_date",
+          "label": "毕业时间",
+          "type": "date"
+        },
+        {
+          "key": "basics.is_fresh_graduate",
+          "label": "是否应届生",
+          "type": "boolean",
+          "aliases": [
+            "是否应届毕业生"
+          ]
+        },
+        {
+          "key": "basics.employment_status",
+          "label": "求职状态",
+          "type": "enum",
+          "values": [
+            "在校",
+            "在职",
+            "离职",
+            "待业"
+          ],
+          "aliases": [
+            "工作状态",
+            "当前状态"
+          ]
+        },
+        {
+          "key": "basics.work_years",
+          "label": "工作年限",
+          "type": "number",
+          "unit": "年",
+          "constraints": {
+            "min": 0
+          }
+        },
+        {
+          "key": "basics.last_company",
+          "label": "上一家公司",
+          "type": "string",
+          "aliases": [
+            "最近工作单位"
+          ]
+        },
+        {
+          "key": "basics.wechat",
+          "label": "微信号",
+          "type": "string",
+          "sensitive": true,
+          "aliases": [
+            "微信"
+          ]
+        },
+        {
+          "key": "basics.qq",
+          "label": "QQ号",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "basics.homepage",
+          "label": "个人主页",
+          "type": "url",
+          "aliases": [
+            "个人主页/作品链接",
+            "博客",
+            "GitHub",
+            "作品集"
+          ]
+        },
+        {
+          "key": "basics.english_level",
+          "label": "英语等级",
+          "type": "enum",
+          "values": [
+            "未考取",
+            "CET-4",
+            "CET-6",
+            "专业四级",
+            "专业八级",
+            "TOEFL",
+            "IELTS"
+          ]
+        },
+        {
+          "key": "basics.gaokao_year",
+          "label": "高考年份",
+          "type": "date",
+          "precision": "year"
+        },
+        {
+          "key": "basics.gaokao_score",
+          "label": "高考分数",
+          "type": "number"
+        },
+        {
+          "key": "basics.gaokao_subjects",
+          "label": "高考科目",
+          "type": "string",
+          "aliases": [
+            "选科组合"
+          ]
+        },
+        {
+          "key": "basics.professional_title_level",
+          "label": "专业技术职级",
+          "type": "enum",
+          "values": [
+            "初级",
+            "中级",
+            "副高级",
+            "正高级",
+            "无"
+          ],
+          "null_semantics": "not_applicable"
+        },
+        {
+          "key": "basics.emergency_contact_name",
+          "label": "紧急联系人姓名",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "basics.emergency_contact_relation",
+          "label": "紧急联系人关系",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "basics.emergency_contact_phone",
+          "label": "紧急联系人电话",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "basics.postal_code",
+          "label": "邮政编码",
+          "type": "string",
+          "constraints": {
+            "pattern": "^[0-9]{6}$"
+          }
+        },
+        {
+          "key": "basics.health_status",
+          "label": "健康状况",
+          "type": "enum",
+          "values": [
+            "健康",
+            "一般",
+            "有慢性疾病"
+          ],
+          "sensitive": true
+        },
+        {
+          "key": "basics.has_chronic_disease",
+          "label": "是否有长期病史",
+          "type": "boolean",
+          "sensitive": true
+        },
+        {
+          "key": "basics.has_criminal_record",
+          "label": "是否有犯罪记录",
+          "type": "boolean",
+          "sensitive": true
+        },
+        {
+          "key": "basics.military_service",
+          "label": "是否服兵役",
+          "type": "boolean",
+          "sensitive": true
+        },
+        {
+          "key": "basics.is_veteran",
+          "label": "是否退伍军人",
+          "type": "boolean",
+          "sensitive": true
+        },
+        {
+          "key": "basics.blood_type",
+          "label": "血型",
+          "type": "enum",
+          "values": [
+            "A",
+            "B",
+            "AB",
+            "O",
+            "未知"
+          ]
+        },
+        {
+          "key": "basics.is_recommended_admission",
+          "label": "是否保研",
+          "type": "boolean",
+          "null_semantics": "not_applicable"
+        },
+        {
+          "key": "basics.has_overseas_experience",
+          "label": "是否有留学经历",
+          "type": "boolean",
+          "aliases": [
+            "是否有海外经历"
+          ]
+        },
+        {
+          "key": "basics.is_economically_disadvantaged",
+          "label": "是否贫困生",
+          "type": "boolean",
+          "sensitive": true
+        },
+        {
+          "key": "basics.is_color_weak",
+          "label": "是否色弱",
+          "type": "boolean",
+          "sensitive": true
+        },
+        {
+          "key": "basics.has_overseas_identity",
+          "label": "是否具有境外身份",
+          "type": "boolean",
+          "description": "外国国籍/境外永居；与国籍、留学经历分别填写"
+        },
+        {
+          "key": "basics.archives_region",
+          "label": "档案所在地",
+          "type": "region",
+          "aliases": [
+            "档案保管地"
+          ]
+        },
+        {
+          "key": "basics.archives_unit",
+          "label": "档案保管单位",
+          "type": "string"
+        },
+        {
+          "key": "basics.height",
+          "label": "身高",
+          "type": "integer",
+          "unit": "cm"
+        },
+        {
+          "key": "basics.weight",
+          "label": "体重",
+          "type": "integer",
+          "unit": "kg"
+        },
+        {
+          "key": "basics.self_introduction",
+          "label": "自我介绍",
+          "type": "text",
+          "aliases": [
+            "自我评价",
+            "个人简介"
+          ]
+        },
+        {
+          "key": "basics.personal_strengths",
+          "label": "个人优势",
+          "type": "text",
+          "aliases": [
+            "个人特长"
+          ]
+        },
+        {
+          "key": "basics.hobbies",
+          "label": "兴趣爱好",
+          "type": "text"
+        },
+        {
+          "key": "basics.career_plan",
+          "label": "职业规划",
+          "type": "text",
+          "aliases": [
+            "职业生涯规划"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "intention",
+      "name": "求职意向",
+      "repeatable": false,
+      "fields": [
+        {
+          "key": "intention.target_positions",
+          "label": "意向岗位",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "目标岗位",
+            "求职方向",
+            "应聘岗位"
+          ]
+        },
+        {
+          "key": "intention.expected_industry",
+          "label": "期望行业",
+          "type": "dict_ref",
+          "dict": "industry_cn"
+        },
+        {
+          "key": "intention.current_industry",
+          "label": "当前行业",
+          "type": "dict_ref",
+          "dict": "industry_cn"
+        },
+        {
+          "key": "intention.expected_onboard_date",
+          "label": "预计入职时间",
+          "type": "date",
+          "aliases": [
+            "到岗时间"
+          ]
+        },
+        {
+          "key": "intention.expected_cities",
+          "label": "期望工作城市",
+          "type": "multi_enum",
+          "item_type": "region",
+          "constraints": {
+            "max_items": 5
+          },
+          "aliases": [
+            "意向城市",
+            "期望城市"
+          ]
+        },
+        {
+          "key": "intention.accept_any_city",
+          "label": "接受任意城市",
+          "type": "boolean"
+        },
+        {
+          "key": "intention.interview_cities",
+          "label": "可面试城市",
+          "type": "multi_enum",
+          "item_type": "region"
+        },
+        {
+          "key": "intention.expected_salary_monthly",
+          "label": "期望月薪",
+          "type": "integer",
+          "unit": "元/月(税前)",
+          "aliases": [
+            "期望薪资"
+          ]
+        },
+        {
+          "key": "intention.expected_salary_yearly",
+          "label": "期望年薪",
+          "type": "integer",
+          "unit": "元/年(税前)"
+        },
+        {
+          "key": "intention.current_salary_monthly",
+          "label": "当前月薪",
+          "type": "integer",
+          "unit": "元/月(税前)",
+          "sensitive": true,
+          "aliases": [
+            "当前薪资"
+          ]
+        },
+        {
+          "key": "intention.info_source",
+          "label": "招聘信息来源",
+          "type": "enum",
+          "values": [
+            "招聘网站",
+            "公众号",
+            "内推",
+            "校招宣讲会",
+            "猎头",
+            "其他"
+          ],
+          "scope": "application",
+          "aliases": [
+            "信息获取渠道"
+          ]
+        },
+        {
+          "key": "intention.has_relative_in_company",
+          "label": "是否有亲属在本公司任职",
+          "type": "boolean",
+          "scope": "application"
+        },
+        {
+          "key": "intention.accept_adjustment",
+          "label": "是否接受调剂",
+          "type": "boolean",
+          "scope": "application",
+          "aliases": [
+            "是否接受岗位/城市调剂"
+          ]
+        }
+      ],
+      "notes": "scope=application 的字段默认只随 fill_session 保存，不写入全局资料（用户可选保存）。"
+    },
+    {
+      "id": "education",
+      "name": "教育背景",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "education.school_name",
+          "label": "学校名称",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "学校",
+            "院校",
+            "毕业院校"
+          ]
+        },
+        {
+          "key": "education.education_level",
+          "label": "学历",
+          "type": "enum",
+          "values": [
+            "高中",
+            "中专",
+            "大专",
+            "本科",
+            "硕士研究生",
+            "博士研究生"
+          ],
+          "required_for_completion": true
+        },
+        {
+          "key": "education.is_upgrade_from_associate",
+          "label": "是否专升本",
+          "type": "boolean",
+          "null_semantics": "not_applicable"
+        },
+        {
+          "key": "education.department",
+          "label": "院系",
+          "type": "string",
+          "aliases": [
+            "学院"
+          ]
+        },
+        {
+          "key": "education.major",
+          "label": "专业",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "专业名称"
+          ]
+        },
+        {
+          "key": "education.discipline_category",
+          "label": "专业类别",
+          "type": "dict_ref",
+          "dict": "discipline_cn",
+          "description": "教育部学科目录三级"
+        },
+        {
+          "key": "education.school_region",
+          "label": "学校所在地",
+          "type": "region",
+          "aliases": [
+            "学校城市"
+          ]
+        },
+        {
+          "key": "education.school_type",
+          "label": "学校类型",
+          "type": "enum",
+          "values": [
+            "985高校",
+            "211高校",
+            "双一流",
+            "普通本科",
+            "独立学院",
+            "高职院校",
+            "海外院校",
+            "其他"
+          ]
+        },
+        {
+          "key": "education.education_status",
+          "label": "学历状态",
+          "type": "enum",
+          "values": [
+            "在读",
+            "毕业",
+            "肄业"
+          ],
+          "required_for_completion": true
+        },
+        {
+          "key": "education.schooling_years",
+          "label": "学制",
+          "type": "number",
+          "unit": "年",
+          "aliases": [
+            "学制（年）"
+          ]
+        },
+        {
+          "key": "education.start_date",
+          "label": "入学时间",
+          "type": "date",
+          "required_for_completion": true,
+          "aliases": [
+            "开始时间"
+          ]
+        },
+        {
+          "key": "education.end_date",
+          "label": "毕业时间",
+          "type": "date",
+          "allows_present": true,
+          "aliases": [
+            "结束时间"
+          ]
+        },
+        {
+          "key": "education.date_range",
+          "label": "起止时间",
+          "type": "string",
+          "derivation": "derive_range_from_start_end"
+        },
+        {
+          "key": "education.degree_cert_date",
+          "label": "学历授予日期",
+          "type": "date",
+          "aliases": [
+            "学位授予日期"
+          ]
+        },
+        {
+          "key": "education.degree",
+          "label": "学位",
+          "type": "enum",
+          "values": [
+            "无",
+            "学士",
+            "硕士",
+            "博士"
+          ]
+        },
+        {
+          "key": "education.degree_type",
+          "label": "学位类型",
+          "type": "enum",
+          "values": [
+            "学术学位",
+            "专业学位"
+          ]
+        },
+        {
+          "key": "education.degree_category",
+          "label": "学位类别",
+          "type": "string",
+          "description": "如 工学硕士/理学博士"
+        },
+        {
+          "key": "education.education_mode",
+          "label": "教育方式",
+          "type": "enum",
+          "values": [
+            "全日制",
+            "非全日制",
+            "函授",
+            "网络教育",
+            "自学考试"
+          ]
+        },
+        {
+          "key": "education.admission_category",
+          "label": "招生类别",
+          "type": "enum",
+          "values": [
+            "统招",
+            "单招",
+            "专升本",
+            "定向",
+            "非定向"
+          ],
+          "aliases": [
+            "培养方式"
+          ]
+        },
+        {
+          "key": "education.is_national_unified_admission",
+          "label": "是否统招",
+          "type": "boolean",
+          "aliases": [
+            "是否统一招生(统招)"
+          ]
+        },
+        {
+          "key": "education.gpa",
+          "label": "绩点",
+          "type": "number",
+          "constraints": {
+            "min": 0
+          },
+          "aliases": [
+            "GPA",
+            "成绩绩点",
+            "成绩"
+          ]
+        },
+        {
+          "key": "education.gpa_scale",
+          "label": "绩点满分制",
+          "type": "string",
+          "default": "4.0",
+          "aliases": [
+            "满绩点"
+          ]
+        },
+        {
+          "key": "education.score_average",
+          "label": "均分",
+          "type": "number",
+          "constraints": {
+            "min": 0,
+            "max": 100
+          },
+          "aliases": [
+            "平均分",
+            "均分(百分制)"
+          ]
+        },
+        {
+          "key": "education.failed_courses_count",
+          "label": "挂科数",
+          "type": "integer",
+          "constraints": {
+            "min": 0
+          }
+        },
+        {
+          "key": "education.class_rank",
+          "label": "班级排名",
+          "type": "string",
+          "description": "名次/总人数，如 5/49",
+          "aliases": [
+            "班级排名(名次/总数)"
+          ]
+        },
+        {
+          "key": "education.class_rank_percent",
+          "label": "班级排名百分比",
+          "type": "number",
+          "unit": "%",
+          "constraints": {
+            "min": 0,
+            "max": 100
+          }
+        },
+        {
+          "key": "education.major_rank",
+          "label": "专业排名",
+          "type": "string",
+          "description": "名次/总人数"
+        },
+        {
+          "key": "education.major_rank_percent",
+          "label": "专业排名百分比",
+          "type": "number",
+          "unit": "%",
+          "constraints": {
+            "min": 0,
+            "max": 100
+          }
+        },
+        {
+          "key": "education.major_students_count",
+          "label": "专业总人数",
+          "type": "integer"
+        },
+        {
+          "key": "education.education_cert_no",
+          "label": "学历证书编号",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "education.degree_cert_no",
+          "label": "学位证书编号",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "education.student_no",
+          "label": "学号",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "education.advisor_name",
+          "label": "导师姓名",
+          "type": "string",
+          "aliases": [
+            "导师"
+          ]
+        },
+        {
+          "key": "education.lab_name",
+          "label": "实验室名称",
+          "type": "string",
+          "aliases": [
+            "实验室"
+          ]
+        },
+        {
+          "key": "education.is_state_key_lab",
+          "label": "是否国家重点实验室",
+          "type": "boolean"
+        },
+        {
+          "key": "education.is_joint_training",
+          "label": "是否联合培养",
+          "type": "boolean"
+        },
+        {
+          "key": "education.counselor_name",
+          "label": "辅导员姓名",
+          "type": "string",
+          "aliases": [
+            "辅导员"
+          ]
+        },
+        {
+          "key": "education.counselor_phone",
+          "label": "辅导员电话",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "education.is_overseas_school",
+          "label": "是否海外院校",
+          "type": "boolean",
+          "aliases": [
+            "是否留学"
+          ]
+        },
+        {
+          "key": "education.education_description",
+          "label": "教育经历描述",
+          "type": "text",
+          "aliases": [
+            "教育描述",
+            "在校经历描述"
+          ]
+        },
+        {
+          "key": "education.major_description",
+          "label": "专业描述",
+          "type": "text"
+        },
+        {
+          "key": "education.courses",
+          "label": "主修课程",
+          "type": "text",
+          "aliases": [
+            "专业课程",
+            "课程"
+          ]
+        },
+        {
+          "key": "education.research_direction",
+          "label": "研究方向",
+          "type": "string"
+        },
+        {
+          "key": "education.thesis_title",
+          "label": "毕业论文",
+          "type": "string",
+          "aliases": [
+            "论文题目"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "work",
+      "name": "工作经历",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "work.company_name",
+          "label": "公司名称",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "公司",
+            "单位名称",
+            "工作单位"
+          ]
+        },
+        {
+          "key": "work.company_size",
+          "label": "公司规模",
+          "type": "enum",
+          "values": [
+            "1-49人",
+            "50-99人",
+            "100-499人",
+            "500-999人",
+            "1000-9999人",
+            "10000人以上"
+          ]
+        },
+        {
+          "key": "work.is_overseas",
+          "label": "是否海外经历",
+          "type": "boolean"
+        },
+        {
+          "key": "work.department",
+          "label": "部门",
+          "type": "string",
+          "aliases": [
+            "所属部门"
+          ]
+        },
+        {
+          "key": "work.position",
+          "label": "职位",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "职务",
+            "岗位"
+          ]
+        },
+        {
+          "key": "work.job_level",
+          "label": "职级",
+          "type": "string",
+          "null_semantics": "not_applicable"
+        },
+        {
+          "key": "work.start_date",
+          "label": "入职时间",
+          "type": "date",
+          "required_for_completion": true,
+          "aliases": [
+            "开始时间"
+          ]
+        },
+        {
+          "key": "work.end_date",
+          "label": "离职时间",
+          "type": "date",
+          "allows_present": true,
+          "aliases": [
+            "结束时间"
+          ]
+        },
+        {
+          "key": "work.date_range",
+          "label": "起止时间",
+          "type": "string",
+          "derivation": "derive_range_from_start_end"
+        },
+        {
+          "key": "work.work_region",
+          "label": "工作城市",
+          "type": "region",
+          "aliases": [
+            "工作地点"
+          ]
+        },
+        {
+          "key": "work.industry",
+          "label": "所属行业",
+          "type": "dict_ref",
+          "dict": "industry_cn"
+        },
+        {
+          "key": "work.employment_type",
+          "label": "用工性质",
+          "type": "enum",
+          "values": [
+            "全职",
+            "兼职",
+            "外包",
+            "劳务派遣",
+            "实习"
+          ]
+        },
+        {
+          "key": "work.annual_salary",
+          "label": "年薪",
+          "type": "number",
+          "unit": "元(税前)",
+          "sensitive": true,
+          "aliases": [
+            "职位年薪"
+          ]
+        },
+        {
+          "key": "work.referee_name",
+          "label": "证明人",
+          "type": "string",
+          "aliases": [
+            "证明人姓名"
+          ]
+        },
+        {
+          "key": "work.referee_phone",
+          "label": "证明人电话",
+          "type": "string",
+          "sensitive": true,
+          "aliases": [
+            "证明人联系方式"
+          ]
+        },
+        {
+          "key": "work.referee_position",
+          "label": "证明人职位",
+          "type": "string"
+        },
+        {
+          "key": "work.work_description",
+          "label": "工作内容",
+          "type": "text",
+          "aliases": [
+            "工作描述",
+            "职责描述"
+          ]
+        },
+        {
+          "key": "work.leave_reason",
+          "label": "离职原因",
+          "type": "text",
+          "null_semantics": "not_applicable",
+          "aliases": [
+            "离职原因(离职才填)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "internship",
+      "name": "实习经历",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "internship.company_name",
+          "label": "实习公司",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "实习单位"
+          ]
+        },
+        {
+          "key": "internship.company_size",
+          "label": "公司规模",
+          "type": "enum",
+          "values": [
+            "1-49人",
+            "50-99人",
+            "100-499人",
+            "500-999人",
+            "1000-9999人",
+            "10000人以上"
+          ]
+        },
+        {
+          "key": "internship.is_overseas",
+          "label": "是否海外经历",
+          "type": "boolean"
+        },
+        {
+          "key": "internship.department",
+          "label": "部门",
+          "type": "string"
+        },
+        {
+          "key": "internship.position",
+          "label": "实习职位",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "实习岗位"
+          ]
+        },
+        {
+          "key": "internship.start_date",
+          "label": "实习开始时间",
+          "type": "date",
+          "required_for_completion": true,
+          "aliases": [
+            "开始时间"
+          ]
+        },
+        {
+          "key": "internship.end_date",
+          "label": "实习结束时间",
+          "type": "date",
+          "allows_present": true,
+          "aliases": [
+            "结束时间"
+          ]
+        },
+        {
+          "key": "internship.date_range",
+          "label": "起止时间",
+          "type": "string",
+          "derivation": "derive_range_from_start_end"
+        },
+        {
+          "key": "internship.internship_region",
+          "label": "实习城市",
+          "type": "region",
+          "aliases": [
+            "实习地点",
+            "实习地址"
+          ]
+        },
+        {
+          "key": "internship.industry",
+          "label": "所属行业",
+          "type": "dict_ref",
+          "dict": "industry_cn"
+        },
+        {
+          "key": "internship.employment_type",
+          "label": "用工性质",
+          "type": "enum",
+          "values": [
+            "实习",
+            "兼职",
+            "外包"
+          ]
+        },
+        {
+          "key": "internship.daily_salary",
+          "label": "实习日薪",
+          "type": "number",
+          "unit": "元/天",
+          "sensitive": true,
+          "aliases": [
+            "日薪"
+          ]
+        },
+        {
+          "key": "internship.referee_name",
+          "label": "证明人",
+          "type": "string"
+        },
+        {
+          "key": "internship.referee_phone",
+          "label": "证明人电话",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "internship.referee_position",
+          "label": "证明人职位",
+          "type": "string"
+        },
+        {
+          "key": "internship.internship_description",
+          "label": "实习内容",
+          "type": "text",
+          "aliases": [
+            "实习描述",
+            "实习工作内容"
+          ]
+        },
+        {
+          "key": "internship.leave_reason",
+          "label": "离职原因",
+          "type": "text",
+          "null_semantics": "not_applicable"
+        }
+      ]
+    },
+    {
+      "id": "project",
+      "name": "项目经历",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "project.project_name",
+          "label": "项目名称",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "项目"
+          ]
+        },
+        {
+          "key": "project.team_size",
+          "label": "团队规模",
+          "type": "enum",
+          "values": [
+            "独立完成",
+            "1-5人",
+            "6-15人",
+            "16-50人",
+            "50人以上"
+          ]
+        },
+        {
+          "key": "project.is_overseas",
+          "label": "是否海外经历",
+          "type": "boolean"
+        },
+        {
+          "key": "project.project_role",
+          "label": "项目职务",
+          "type": "string",
+          "aliases": [
+            "担任角色",
+            "项目角色"
+          ]
+        },
+        {
+          "key": "project.practice_mode",
+          "label": "实践方式",
+          "type": "enum",
+          "values": [
+            "个人项目",
+            "团队项目",
+            "课程设计",
+            "竞赛项目",
+            "开源项目",
+            "企业项目"
+          ]
+        },
+        {
+          "key": "project.start_date",
+          "label": "项目开始时间",
+          "type": "date",
+          "aliases": [
+            "开始时间"
+          ]
+        },
+        {
+          "key": "project.end_date",
+          "label": "项目结束时间",
+          "type": "date",
+          "allows_present": true,
+          "aliases": [
+            "结束时间"
+          ]
+        },
+        {
+          "key": "project.date_range",
+          "label": "起止时间",
+          "type": "string",
+          "derivation": "derive_range_from_start_end"
+        },
+        {
+          "key": "project.project_region",
+          "label": "项目所在地",
+          "type": "region",
+          "aliases": [
+            "项目地址(地区)"
+          ]
+        },
+        {
+          "key": "project.project_url",
+          "label": "项目链接",
+          "type": "url",
+          "aliases": [
+            "项目地址(链接)",
+            "仓库地址"
+          ]
+        },
+        {
+          "key": "project.referee_name",
+          "label": "证明人",
+          "type": "string"
+        },
+        {
+          "key": "project.referee_phone",
+          "label": "证明人电话",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "project.referee_position",
+          "label": "证明人职位",
+          "type": "string"
+        },
+        {
+          "key": "project.project_description",
+          "label": "项目描述",
+          "type": "text",
+          "required_for_completion": true,
+          "aliases": [
+            "项目简介"
+          ]
+        },
+        {
+          "key": "project.responsibilities",
+          "label": "项目职责",
+          "type": "text",
+          "aliases": [
+            "我的职责",
+            "个人职责"
+          ]
+        },
+        {
+          "key": "project.achievements",
+          "label": "项目成果",
+          "type": "text",
+          "aliases": [
+            "业绩成果"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "campus",
+      "name": "校园经历",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "campus.organization_name",
+          "label": "组织名称",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "社团/组织",
+            "学生组织"
+          ]
+        },
+        {
+          "key": "campus.org_level",
+          "label": "组织级别",
+          "type": "enum",
+          "values": [
+            "班级",
+            "院系级",
+            "校级",
+            "市级",
+            "省级",
+            "国家级"
+          ]
+        },
+        {
+          "key": "campus.position",
+          "label": "担任职务",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "职位",
+            "职务"
+          ]
+        },
+        {
+          "key": "campus.start_date",
+          "label": "任职开始",
+          "type": "date",
+          "aliases": [
+            "开始时间"
+          ]
+        },
+        {
+          "key": "campus.end_date",
+          "label": "任职结束",
+          "type": "date",
+          "allows_present": true,
+          "aliases": [
+            "结束时间"
+          ]
+        },
+        {
+          "key": "campus.date_range",
+          "label": "起止时间",
+          "type": "string",
+          "derivation": "derive_range_from_start_end"
+        },
+        {
+          "key": "campus.content",
+          "label": "工作内容",
+          "type": "text",
+          "aliases": [
+            "主要工作"
+          ]
+        },
+        {
+          "key": "campus.duties",
+          "label": "本人职责",
+          "type": "text",
+          "aliases": [
+            "个人成果"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "social_practice",
+      "name": "社会实践",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "social_practice.organization_name",
+          "label": "实践单位",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "组织名称"
+          ]
+        },
+        {
+          "key": "social_practice.practice_role",
+          "label": "实践角色",
+          "type": "string",
+          "aliases": [
+            "职务"
+          ]
+        },
+        {
+          "key": "social_practice.start_date",
+          "label": "开始时间",
+          "type": "date"
+        },
+        {
+          "key": "social_practice.end_date",
+          "label": "结束时间",
+          "type": "date",
+          "allows_present": true
+        },
+        {
+          "key": "social_practice.date_range",
+          "label": "起止时间",
+          "type": "string",
+          "derivation": "derive_range_from_start_end"
+        },
+        {
+          "key": "social_practice.practice_region",
+          "label": "实践地点",
+          "type": "region"
+        },
+        {
+          "key": "social_practice.description",
+          "label": "实践内容",
+          "type": "text",
+          "aliases": [
+            "实践描述"
+          ]
+        },
+        {
+          "key": "social_practice.achievements",
+          "label": "实践成果",
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "id": "skills",
+      "name": "技能专长",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "skills.skill_name",
+          "label": "技能名称",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "技能"
+          ]
+        },
+        {
+          "key": "skills.proficiency",
+          "label": "熟练程度",
+          "type": "enum",
+          "values": [
+            "了解",
+            "熟悉",
+            "掌握",
+            "精通"
+          ],
+          "required_for_completion": true,
+          "aliases": [
+            "掌握程度"
+          ]
+        },
+        {
+          "key": "skills.category",
+          "label": "技能类别",
+          "type": "enum",
+          "values": [
+            "编程语言",
+            "框架/库",
+            "工具/平台",
+            "数据库",
+            "领域知识",
+            "设计",
+            "办公技能",
+            "其他"
+          ]
+        },
+        {
+          "key": "skills.duration_months",
+          "label": "使用时长",
+          "type": "integer",
+          "unit": "月",
+          "null_semantics": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "certificates",
+      "name": "证书",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "certificates.certificate_name",
+          "label": "证书名称",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "资格证书"
+          ]
+        },
+        {
+          "key": "certificates.issuer",
+          "label": "颁发机构",
+          "type": "string",
+          "aliases": [
+            "发证机构"
+          ]
+        },
+        {
+          "key": "certificates.certificate_no",
+          "label": "证书编号",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "certificates.level",
+          "label": "证书等级",
+          "type": "string",
+          "null_semantics": "not_applicable"
+        },
+        {
+          "key": "certificates.score",
+          "label": "成绩",
+          "type": "string",
+          "null_semantics": "not_applicable"
+        },
+        {
+          "key": "certificates.obtain_date",
+          "label": "获得时间",
+          "type": "date",
+          "required_for_completion": true,
+          "aliases": [
+            "取证时间"
+          ]
+        },
+        {
+          "key": "certificates.valid_until",
+          "label": "有效期至",
+          "type": "date",
+          "null_semantics": "explicit_no(长期有效)"
+        },
+        {
+          "key": "certificates.description",
+          "label": "证书说明",
+          "type": "text",
+          "null_semantics": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "language",
+      "name": "外语能力",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "language.language",
+          "label": "语种",
+          "type": "enum",
+          "values": [
+            "英语",
+            "日语",
+            "韩语",
+            "法语",
+            "德语",
+            "俄语",
+            "西班牙语",
+            "其他"
+          ],
+          "required_for_completion": true
+        },
+        {
+          "key": "language.exam_type",
+          "label": "考试类型",
+          "type": "enum",
+          "values": [
+            "CET-4",
+            "CET-6",
+            "专业四级",
+            "专业八级",
+            "TOEFL",
+            "IELTS",
+            "GRE",
+            "日语N1-N5",
+            "其他"
+          ]
+        },
+        {
+          "key": "language.total_score",
+          "label": "总分",
+          "type": "number"
+        },
+        {
+          "key": "language.score_detail",
+          "label": "单项分数",
+          "type": "text",
+          "null_semantics": "not_applicable",
+          "aliases": [
+            "听说读写分数"
+          ]
+        },
+        {
+          "key": "language.obtain_date",
+          "label": "获得时间",
+          "type": "date",
+          "aliases": [
+            "考试时间"
+          ]
+        },
+        {
+          "key": "language.certificate_no",
+          "label": "证书编号",
+          "type": "string",
+          "sensitive": true,
+          "null_semantics": "unknown"
+        },
+        {
+          "key": "language.remark",
+          "label": "备注",
+          "type": "text",
+          "null_semantics": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "family",
+      "name": "家庭情况",
+      "repeatable": true,
+      "section_sensitive": true,
+      "fields": [
+        {
+          "key": "family.member_name",
+          "label": "成员姓名",
+          "type": "string",
+          "sensitive": true,
+          "required_for_completion": true
+        },
+        {
+          "key": "family.relation",
+          "label": "与本人关系",
+          "type": "enum",
+          "values": [
+            "父亲",
+            "母亲",
+            "配偶",
+            "儿子",
+            "女儿",
+            "兄弟",
+            "姐妹",
+            "其他"
+          ],
+          "sensitive": true,
+          "required_for_completion": true
+        },
+        {
+          "key": "family.gender",
+          "label": "成员性别",
+          "type": "enum",
+          "values": [
+            "男",
+            "女"
+          ],
+          "sensitive": true
+        },
+        {
+          "key": "family.education",
+          "label": "成员学历",
+          "type": "enum",
+          "values": [
+            "初中及以下",
+            "高中/中专",
+            "大专",
+            "本科",
+            "硕士",
+            "博士"
+          ],
+          "sensitive": true
+        },
+        {
+          "key": "family.ethnicity",
+          "label": "成员民族",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "family.id_card_no",
+          "label": "成员身份证号",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "family.birth_date",
+          "label": "成员出生日期",
+          "type": "date",
+          "sensitive": true
+        },
+        {
+          "key": "family.age",
+          "label": "成员年龄",
+          "type": "integer",
+          "unit": "岁",
+          "derivation": "derive_age_from_birthdate",
+          "sensitive": true
+        },
+        {
+          "key": "family.phone",
+          "label": "成员联系电话",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "family.employer",
+          "label": "成员工作单位",
+          "type": "string",
+          "sensitive": true,
+          "aliases": [
+            "工作单位"
+          ]
+        },
+        {
+          "key": "family.position",
+          "label": "成员职务",
+          "type": "string",
+          "sensitive": true
+        },
+        {
+          "key": "family.political_status",
+          "label": "成员政治面貌",
+          "type": "enum",
+          "values": [
+            "中共党员",
+            "共青团员",
+            "群众",
+            "民主党派"
+          ],
+          "sensitive": true
+        },
+        {
+          "key": "family.residence_region",
+          "label": "成员联系地址",
+          "type": "region",
+          "sensitive": true
+        }
+      ]
+    },
+    {
+      "id": "awards",
+      "name": "获奖经历",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "awards.award_name",
+          "label": "奖项名称",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "奖项",
+            "荣誉名称",
+            "奖学金名称"
+          ]
+        },
+        {
+          "key": "awards.issuer",
+          "label": "颁发机构",
+          "type": "string",
+          "aliases": [
+            "颁发单位"
+          ]
+        },
+        {
+          "key": "awards.award_date",
+          "label": "获奖时间",
+          "type": "date",
+          "required_for_completion": true,
+          "aliases": [
+            "获得时间"
+          ]
+        },
+        {
+          "key": "awards.end_date",
+          "label": "获奖结束时间",
+          "type": "date",
+          "null_semantics": "not_applicable"
+        },
+        {
+          "key": "awards.date_range",
+          "label": "起止时间",
+          "type": "string",
+          "derivation": "derive_range_from_start_end"
+        },
+        {
+          "key": "awards.award_level",
+          "label": "奖项级别",
+          "type": "enum",
+          "values": [
+            "国际级",
+            "国家级",
+            "省级",
+            "市级",
+            "校级",
+            "院系级",
+            "企业级",
+            "其他"
+          ]
+        },
+        {
+          "key": "awards.award_type",
+          "label": "奖励类型",
+          "type": "enum",
+          "values": [
+            "个人",
+            "团体",
+            "奖学金"
+          ],
+          "aliases": [
+            "奖项类型"
+          ]
+        },
+        {
+          "key": "awards.award_grade",
+          "label": "奖励等级",
+          "type": "enum",
+          "values": [
+            "特等奖",
+            "一等奖",
+            "二等奖",
+            "三等奖",
+            "金奖",
+            "银奖",
+            "铜奖",
+            "优秀奖",
+            "提名奖",
+            "其他"
+          ]
+        },
+        {
+          "key": "awards.description",
+          "label": "获奖描述",
+          "type": "text",
+          "null_semantics": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "patents",
+      "name": "专利信息",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "patents.patent_name",
+          "label": "专利名称",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "专利标题"
+          ]
+        },
+        {
+          "key": "patents.patent_no",
+          "label": "专利号",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "申请号/授权号"
+          ]
+        },
+        {
+          "key": "patents.patent_type",
+          "label": "专利类型",
+          "type": "enum",
+          "values": [
+            "发明专利",
+            "实用新型",
+            "外观设计",
+            "软件著作权"
+          ]
+        },
+        {
+          "key": "patents.apply_date",
+          "label": "申请日期",
+          "type": "date",
+          "aliases": [
+            "申请时间"
+          ]
+        },
+        {
+          "key": "patents.patent_status",
+          "label": "专利状态",
+          "type": "enum",
+          "values": [
+            "申请中",
+            "已公开",
+            "已授权",
+            "已失效"
+          ]
+        },
+        {
+          "key": "patents.inventor_order",
+          "label": "发明人位次",
+          "type": "string",
+          "description": "如 第4发明人/第一发明人",
+          "aliases": [
+            "发明人"
+          ]
+        },
+        {
+          "key": "patents.description",
+          "label": "专利描述",
+          "type": "text",
+          "null_semantics": "unknown",
+          "aliases": [
+            "摘要"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "papers",
+      "name": "论文发表",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "papers.paper_title",
+          "label": "论文标题",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "论文题目",
+            "题目"
+          ]
+        },
+        {
+          "key": "papers.journal",
+          "label": "发表期刊/会议",
+          "type": "string",
+          "aliases": [
+            "期刊",
+            "会议",
+            "刊物"
+          ]
+        },
+        {
+          "key": "papers.authors",
+          "label": "作者列表",
+          "type": "string",
+          "aliases": [
+            "作者"
+          ]
+        },
+        {
+          "key": "papers.volume_issue",
+          "label": "卷期号",
+          "type": "string",
+          "null_semantics": "not_applicable",
+          "aliases": [
+            "期刊卷期"
+          ]
+        },
+        {
+          "key": "papers.impact_factor",
+          "label": "影响因子",
+          "type": "number",
+          "null_semantics": "not_applicable"
+        },
+        {
+          "key": "papers.publication_level",
+          "label": "刊物等级",
+          "type": "enum",
+          "values": [
+            "SCI一区",
+            "SCI二区",
+            "SCI三区",
+            "SCI四区",
+            "EI",
+            "SSCI",
+            "核心期刊",
+            "普通期刊",
+            "会议论文",
+            "其他"
+          ]
+        },
+        {
+          "key": "papers.author_order",
+          "label": "作者排序",
+          "type": "enum",
+          "values": [
+            "第一作者",
+            "共同第一作者",
+            "通讯作者",
+            "第二作者",
+            "其他"
+          ]
+        },
+        {
+          "key": "papers.publish_status",
+          "label": "发表状态",
+          "type": "enum",
+          "values": [
+            "已发表",
+            "已录用",
+            "在审",
+            "已投稿",
+            "撰写中"
+          ]
+        },
+        {
+          "key": "papers.publish_date",
+          "label": "发表时间",
+          "type": "date"
+        },
+        {
+          "key": "papers.doi",
+          "label": "DOI号",
+          "type": "string",
+          "null_semantics": "unknown"
+        },
+        {
+          "key": "papers.paper_url",
+          "label": "论文链接",
+          "type": "url",
+          "null_semantics": "unknown"
+        },
+        {
+          "key": "papers.abstract",
+          "label": "论文摘要",
+          "type": "text",
+          "null_semantics": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "training",
+      "name": "培训经历",
+      "repeatable": true,
+      "fields": [
+        {
+          "key": "training.institution",
+          "label": "培训机构",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "培训单位"
+          ]
+        },
+        {
+          "key": "training.course_name",
+          "label": "课程名称",
+          "type": "string",
+          "required_for_completion": true,
+          "aliases": [
+            "培训内容"
+          ]
+        },
+        {
+          "key": "training.start_date",
+          "label": "开始时间",
+          "type": "date"
+        },
+        {
+          "key": "training.end_date",
+          "label": "结束时间",
+          "type": "date",
+          "allows_present": true
+        },
+        {
+          "key": "training.date_range",
+          "label": "起止时间",
+          "type": "string",
+          "derivation": "derive_range_from_start_end"
+        },
+        {
+          "key": "training.location",
+          "label": "培训地点",
+          "type": "region",
+          "null_semantics": "unknown"
+        },
+        {
+          "key": "training.certificate_earned",
+          "label": "所获证书",
+          "type": "string",
+          "null_semantics": "explicit_no(无证书)"
+        },
+        {
+          "key": "training.description",
+          "label": "培训描述",
+          "type": "text",
+          "null_semantics": "unknown"
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "sections": 16,
+    "repeatable_sections": 14,
+    "unique_fields_total": 257,
+    "by_section": {
+      "basics": 65,
+      "intention": 13,
+      "education": 44,
+      "work": 18,
+      "internship": 17,
+      "project": 16,
+      "campus": 8,
+      "social_practice": 8,
+      "skills": 4,
+      "certificates": 8,
+      "language": 7,
+      "family": 13,
+      "awards": 9,
+      "patents": 7,
+      "papers": 12,
+      "training": 8
+    },
+    "note": "by_section 与 unique_fields_total 由脚本统计（2026-11-01 校验：JSON 合法、无重复 key、前缀与分区一致）。后续修改目录必须重跑统计脚本更新本块，禁止手改。"
+  },
+  "_source": "synced from docs/field-catalog-v1.json — 修改请编辑源文件后重新同步"
+}
