@@ -6,6 +6,11 @@ P2.2 实现（任务书范围）：
 - basics.highest_education / graduate_school / graduate_major
   ← 教育记录中 最高学历层次 且 状态=毕业（derive_highest_education /
     derive_from_highest_education_record）
+
+存储约定（P2.3 修正，同 commit 0a1bf20 对 pipeline._raw_value 的修正口径）：
+basics_json/intention_json/content_json 的键一律为**完整字段 key**（如 "basics.birth_date"、
+"education.education_status"），与管理端 SchemaForm 及字段目录一致。本模块此前按去前缀
+key 读取，真实编辑器数据永远匹配不上（dev-workflow.md 事故 #2 同类）。
 """
 from datetime import date
 
@@ -32,12 +37,16 @@ def _basics(profile) -> dict:
 
 
 def _graduated_education_records(records: list[ResumeRecord]) -> list[ResumeRecord]:
-    return [r for r in records if r.section == "education" and (r.content_json or {}).get("education_status") == "毕业"]
+    return [
+        r
+        for r in records
+        if r.section == "education" and (r.content_json or {}).get("education.education_status") == "毕业"
+    ]
 
 
 def _highest_graduated_record(records: list[ResumeRecord]) -> ResumeRecord | None:
     def level_key(r: ResumeRecord) -> int:
-        return _LEVEL_ORDER.get((r.content_json or {}).get("education_level") or "", 0)
+        return _LEVEL_ORDER.get((r.content_json or {}).get("education.education_level") or "", 0)
 
     graduated = sorted(_graduated_education_records(records), key=level_key, reverse=True)
     return graduated[0] if graduated else None
@@ -46,7 +55,7 @@ def _highest_graduated_record(records: list[ResumeRecord]) -> ResumeRecord | Non
 def derive(field_key: str, profile, records: list[ResumeRecord]):
     """按 field_key 派生值；无依据返回 None（调用方按 missing 处理，不编造）。"""
     if field_key == "basics.age":
-        birth = _parse_date(_basics(profile).get("birth_date"))
+        birth = _parse_date(_basics(profile).get("basics.birth_date"))
         if birth is None:
             return None
         today = date.today()
@@ -55,9 +64,10 @@ def derive(field_key: str, profile, records: list[ResumeRecord]):
     if field_key.endswith(".date_range"):
         if not records:
             return None
+        section = field_key.split(".", 1)[0]  # 记录键=完整 key（work.start_date / project.start_date / …）
         content = records[0].content_json or {}
-        start = _parse_date(content.get("start_date"))
-        end_text = str(content.get("end_date") or "").strip()
+        start = _parse_date(content.get(f"{section}.start_date"))
+        end_text = str(content.get(f"{section}.end_date") or "").strip()
         if start is None:
             return None
         if end_text in ("", "present", "至今", "now"):
@@ -73,10 +83,10 @@ def derive(field_key: str, profile, records: list[ResumeRecord]):
             return None
         content = record.content_json or {}
         if field_key == "basics.highest_education":
-            return content.get("education_level") or None
+            return content.get("education.education_level") or None
         if field_key == "basics.graduate_school":
-            return content.get("school_name") or None
-        return content.get("major") or None
+            return content.get("education.school_name") or None
+        return content.get("education.major") or None
 
     return None
 
