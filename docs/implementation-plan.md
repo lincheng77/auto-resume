@@ -60,6 +60,20 @@ P0 验收：字段 key 唯一；字段与重复模板可程序统计；枚举/�
 
 目标平台 `xiaoyuan.zhaopin.com/scrd/resume2`，调研结论见 `docs/adapter-zhaopin-campus.md`：分区切换+两态卡片（只读⇄编辑）结构、全自定义控件（下拉/日期/级联均为 textbox 弹面板，无原生控件）、只读卡 `--` 可作缺失/验证信号、混合经历分区需按类型分流。实现 `detect / parse / resolveTarget / fill / verify`，建立支持矩阵与登录态脱敏夹具。「保 存」由 saveForm() 在填充全部成功后自动点击（用户决策 2026-11-02）；「立即投递」「预览」永不点击。
 
+### P4.5：流水线 2.1 解析闭环（规范见 docs/pipeline-spec.md，2026-11-02 用户定义）
+
+| 任务 | 内容 | 状态 |
+| --- | --- | --- |
+| T1 | 可视化标记：成功解析控件加框/底色/角标，面板开关+自动清除 | 待开发 |
+| T2 | 下拉选项枚举：解析时打开 el-select 弹层→全量选项→关闭（只读探查） | 待开发 |
+| T3 | 地址框能力：s-cascader 打开→首层省清单→关闭，逐级交互配方 | 待开发 |
+| T4 | 日期能力收口：确认全部日期字段键入式配方 | 核查即收 |
+| T5 | YAML 导出：面板「导出解析结果」→ .yaml 下载 | 待开发 |
+| T6 | 思考侧放行（API+部署）：SUPPORTED_CONTROL_TYPES 放行 panel 系类型 | 下一批 |
+| T7 | 逐大项串联：大项完成提示切换（不自动点导航） | 下一批 |
+
+验收 = pipeline-spec.md §4.5（个人信息+学习经历两大项：全标记、下拉 options 非空、地址有省清单、YAML 可导出、枚举不改值）。
+
 ## P5：部署交付
 
 建立 `docker/compose.yml`、`Dockerfile.api`、`Dockerfile.web`、`nginx.conf`、`.env.example`。只部署 `web/api/mysql`；不使用固定 `container_name`，数据库只在内部网络，迁移先于 API，镜像/依赖锁版本，健康检查、非 root API、日志轮转。a6000 端口/HTTPS 先实查，不照搬参考 RAGFlow 的公开数据库端口、特权容器或明文凭据。完成备份并在临时库恢复验证。插件独立打包。
