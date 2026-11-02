@@ -310,8 +310,11 @@ async function forwardToActiveTab(msg: { type: string; payload?: unknown }): Pro
   return forwardToTabId(tab.id, msg);
 }
 
-/** 优先按消息来源标签页路由（面板所在 tab），失败回退 active tab。 */
-async function forwardToTab(msg: { type: string; payload?: unknown }, sender: unknown): Promise<ContentResponse> {
+/**
+ * 优先按消息来源标签页路由（面板所在 tab），失败回退 active tab。
+ * export 仅为 scripts/background-routing-unit.mjs（事故#8 回归测试，browser 桩注入）可导入。
+ */
+export async function forwardToTab(msg: { type: string; payload?: unknown }, sender: unknown): Promise<ContentResponse> {
   const tabId = (sender as { tab?: { id?: number } } | undefined)?.tab?.id;
   if (typeof tabId === 'number') {
     return forwardToTabId(tabId, msg);
@@ -319,7 +322,8 @@ async function forwardToTab(msg: { type: string; payload?: unknown }, sender: un
   return forwardToActiveTab(msg);
 }
 
-async function forwardToTabId(tabId: number, msg: { type: string; payload?: unknown }): Promise<ContentResponse> {
+/** 发消息到指定标签页；无响应/无 ok 字段 → EMPTY_RESPONSE，抛错 → NO_CONTENT_SCRIPT。 */
+export async function forwardToTabId(tabId: number, msg: { type: string; payload?: unknown }): Promise<ContentResponse> {
   try {
     const res = await browser.tabs.sendMessage(tabId, msg);
     if (res && typeof res === 'object' && 'ok' in res) {

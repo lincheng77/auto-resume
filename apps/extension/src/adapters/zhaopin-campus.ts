@@ -242,6 +242,18 @@ function findClickableByText(doc: Document, text: string): HTMLElement | null {
       .replace(/\s+/g, '');
     if (normalized === text) return el;
   }
+  // P4.2 真站兜底：智联「编辑」入口 = DIV.icon-box > SPAN.icon-text（无按钮语义的 span），
+  // 点击目标取外层 .icon-box 以获得完整热区；仅限 icon-box/icon-text 结构，避免误伤任意 span。
+  const iconNodes = doc.querySelectorAll<HTMLElement>('.icon-box, .icon-text');
+  for (const el of Array.from(iconNodes)) {
+    if (!isVisible(el)) continue;
+    const normalized = (el.textContent ?? '').normalize('NFKC').replace(/\s+/g, '');
+    if (normalized !== text) continue;
+    if (el.classList.contains('icon-text') && el.parentElement?.classList.contains('icon-box')) {
+      return el.parentElement;
+    }
+    return el;
+  }
   return null;
 }
 
