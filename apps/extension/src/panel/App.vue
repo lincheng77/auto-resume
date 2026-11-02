@@ -656,7 +656,8 @@ function exportYaml(): void {
     const d = new Date();
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
     a.href = url;
-    a.download = `parse-${new URL(summary.value.url).hostname}-${stamp}.yaml`;
+    // 域名点换横线 + 中文前缀：多点文件名在 Windows 隐藏扩展名时看着像"没有后缀"（用户反馈 2026-11-03）
+    a.download = `解析-${new URL(summary.value.url).hostname.replace(/\./g, '-')}-${stamp}.yaml`;
     a.click();
     URL.revokeObjectURL(url);
   } catch (e) {
