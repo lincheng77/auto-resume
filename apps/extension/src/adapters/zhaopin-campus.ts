@@ -54,6 +54,26 @@ export const SECTION_MAP: Record<string, SectionMapping | null> = {
   应聘者申明: null, // application 级声明，不由插件代勾（不支持）
 };
 
+/** P4.4：section id → 中文名（以 docs/field-catalog-v1.json sections[].id/name 为准，16 个全量），面板提示文案用 */
+export const SECTION_NAMES: Record<string, string> = {
+  basics: '个人信息',
+  intention: '求职意向',
+  education: '教育背景',
+  work: '工作经历',
+  internship: '实习经历',
+  project: '项目经历',
+  campus: '校园经历',
+  social_practice: '社会实践',
+  skills: '技能专长',
+  certificates: '证书',
+  language: '外语能力',
+  family: '家庭情况',
+  awards: '获奖经历',
+  patents: '专利信息',
+  papers: '论文发表',
+  training: '培训经历',
+};
+
 /** 分区名归一化：NFKC → 去空白/顿号/逗号/间隔号（「学生团体社会实践或工作经历」≈「学生团体、社会实践或工作经历」）→ 小写 */
 export function normalizeSectionName(name: string): string {
   return (name ?? '').normalize('NFKC').replace(/[\s、，,·]/g, '').toLowerCase();

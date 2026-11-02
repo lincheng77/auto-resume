@@ -2,12 +2,14 @@
   <div class="login-wrap">
     <a-card title="auto-resume 资料中心" style="width: 360px">
       <a-form layout="vertical" @finish="submit">
-        <a-form-item label="用户名" name="username">
-          <a-input v-model:value="username" autocomplete="username" />
-        </a-form-item>
-        <a-form-item label="密码" name="password">
-          <a-input-password v-model:value="password" autocomplete="current-password" @keyup.enter="submit" />
-        </a-form-item>
+        <div class="login-field">
+          <label class="login-label" for="ar-login-username">用户名</label>
+          <a-input id="ar-login-username" v-model:value="username" autocomplete="username" />
+        </div>
+        <div class="login-field">
+          <label class="login-label" for="ar-login-password">密码</label>
+          <a-input-password id="ar-login-password" v-model:value="password" autocomplete="current-password" @keyup.enter="submit" />
+        </div>
         <a-button type="primary" block :loading="loading" @click="submit">登录</a-button>
       </a-form>
     </a-card>
@@ -47,4 +49,6 @@ async function submit() {
   align-items: center;
   justify-content: center;
 }
+.login-field { margin-bottom: 16px; }
+.login-label { display: block; margin-bottom: 6px; color: rgba(0, 0, 0, 0.88); }
 </style>

@@ -9,6 +9,7 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { getAdapter } from '../src/adapters';
+import { findAddEntryButton } from '../src/adapters/zhaopin-campus';
 import { fillDateInput, fillRegionCascade, openPanelSelect } from '../src/drivers/panel';
 import type { ParseSummary } from '../src/parser/types';
 import { MSG_PREFIX, type ContentRequest, type ContentResponse, type FillValue, type ReportItem } from '../src/messaging';
@@ -42,6 +43,10 @@ export default defineContentScript({
         } catch {
           // 缺失信号读取失败不阻塞解析主流程
         }
+      }
+      if (adapter.id === 'zhaopin-campus') {
+        // P4.4：添加入口存在性（只定位不点击，红线）——面板据此提示用户手动补条目
+        summary.hasAddEntryButton = findAddEntryButton(document) !== null;
       }
       cached = summary;
       logSummary(summary, adapter.id);

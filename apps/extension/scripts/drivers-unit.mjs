@@ -38,6 +38,7 @@ const build = async (entry, outfile) => {
 
 const panel = await build('src/drivers/panel.ts', 'panel.unit.mjs');
 const zhaopin = await build('src/adapters/zhaopin-campus.ts', 'zhaopin-campus.unit.mjs');
+const shortage = await build('src/panel/shortage.ts', 'shortage.unit.mjs');
 
 // ---------------------------------------------------------------------------
 // 极简断言
@@ -266,6 +267,43 @@ check('EDU_ROW_ALIASES 不含应届生超长标签（application 级不映射）
 // ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
+
+
+// ---------------------------------------------------------------------------
+// 6) P4.4：SECTION_NAMES 快照 + detectShortage 缺口检测（shortage.ts 纯函数）
+// ---------------------------------------------------------------------------
+eq(
+  'SECTION_NAMES 全量快照（与字段目录 16 分区一致，顺序固定）',
+  Object.entries(zhaopin.SECTION_NAMES),
+  Object.entries({
+    basics: '个人信息', intention: '求职意向', education: '教育背景', work: '工作经历',
+    internship: '实习经历', project: '项目经历', campus: '校园经历', social_practice: '社会实践',
+    skills: '技能专长', certificates: '证书', language: '外语能力', family: '家庭情况',
+    awards: '获奖经历', patents: '专利信息', papers: '论文发表', training: '培训经历',
+  }),
+);
+
+{
+  const recs = [
+    { id: 'r1', section: 'education' },
+    { id: 'r2', section: 'education' },
+    { id: 'w1', section: 'work' },
+  ];
+  const R = (fid, gid, rid, key) => ({ field_id: fid, groupId: gid, source: { record_id: rid, field_key: key } });
+  eq('缺口：教育1组+work全缺', shortage.detectShortage(recs, [R('f1', 'g1', 'r1', 'education.school_name')]),
+    [{ section: 'education', have: 1, need: 2 }, { section: 'work', have: 0, need: 1 }]);
+  eq('无缺口：work 1=1', shortage.detectShortage(recs, [R('f1', 'g1', 'r1', 'education.school_name'), R('f2', 'g2', 'r1', 'education.start_date'), R('f3', 'g3', 'w1', 'work.company_name')]),
+    []);
+  eq('同组多字段只计一组', shortage.detectShortage(recs, [R('f1', 'g1', 'r1', 'education.school_name'), R('f2', 'g1', 'r1', 'education.major')]),
+    [{ section: 'education', have: 1, need: 2 }, { section: 'work', have: 0, need: 1 }]);
+  eq('独立字段不计页面条目', shortage.detectShortage([{ id: 'r1', section: 'education' }], [{ field_id: 'f0', source: { field_key: 'basics.phone' } }]),
+    [{ section: 'education', have: 0, need: 1 }]);
+  eq('records 空 → 无缺口', shortage.detectShortage([], [R('f1', 'g1', 'r1', 'education.school_name')]), []);
+  eq('results 空 → 全缺口且排序稳定', shortage.detectShortage(recs, []),
+    [{ section: 'education', have: 0, need: 2 }, { section: 'work', have: 0, need: 1 }]);
+  eq('无 record_id 的结果不计', shortage.detectShortage(recs, [{ field_id: 'f1', groupId: 'g1', source: { field_key: 'education.school_name' } }]),
+    [{ section: 'education', have: 0, need: 2 }, { section: 'work', have: 0, need: 1 }]);
+}
 
 if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);

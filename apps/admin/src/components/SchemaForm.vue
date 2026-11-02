@@ -1,21 +1,22 @@
 <template>
-  <a-form layout="vertical" class="schema-form">
+  <div class="schema-form">
     <a-row :gutter="16">
       <a-col v-for="f in fields" :key="f.key" :span="spanFor(f)">
-        <a-form-item>
-          <template #label>
-            <span>{{ f.label }}</span>
-            <a-tag v-if="f.derivation" color="purple" style="margin-left: 6px">自动</a-tag>
-            <a-tag v-else-if="f.sensitive" color="orange" style="margin-left: 6px">敏感</a-tag>
+        <div class="sf-field">
+          <label class="sf-label" :for="inputId(f)">
             <span v-if="f.required_for_completion" class="required-star">*</span>
-          </template>
+            <span>{{ f.label }}</span>
+            <a-tag v-if="f.derivation" color="purple" class="sf-tag">自动</a-tag>
+            <a-tag v-else-if="f.sensitive" color="orange" class="sf-tag">敏感</a-tag>
+          </label>
 
           <!-- 派生字段：只读展示 -->
-          <a-input v-if="f.derivation" :value="display(model[f.key])" disabled :placeholder="'由 ' + deriveSource(f) + ' 自动计算'" />
+          <a-input v-if="f.derivation" :id="inputId(f)" :value="display(model[f.key])" disabled :placeholder="'由 ' + deriveSource(f) + ' 自动计算'" />
 
           <!-- 布尔 -->
           <a-select
             v-else-if="f.type === 'boolean'"
+            :id="inputId(f)"
             :value="model[f.key] ?? undefined"
             :options="boolOptions"
             allow-clear
@@ -26,6 +27,7 @@
           <!-- 枚举/字典 -->
           <a-select
             v-else-if="f.type === 'enum' && f.values"
+            :id="inputId(f)"
             :value="model[f.key] ?? undefined"
             :options="toOptions(f.values)"
             allow-clear
@@ -35,6 +37,7 @@
           />
           <a-select
             v-else-if="f.type === 'dict_ref'"
+            :id="inputId(f)"
             :value="model[f.key] ?? undefined"
             mode="tags"
             :max-count="1"
@@ -46,6 +49,7 @@
           <!-- 多选 -->
           <a-select
             v-else-if="f.type === 'multi_enum'"
+            :id="inputId(f)"
             :value="model[f.key] ?? []"
             mode="tags"
             placeholder="输入后回车可多项"
@@ -55,6 +59,7 @@
           <!-- 日期 -->
           <a-date-picker
             v-else-if="f.type === 'date' && !f.precision"
+            :id="inputId(f)"
             :value="model[f.key] ?? null"
             value-format="YYYY-MM-DD"
             style="width: 100%"
@@ -63,6 +68,7 @@
           />
           <a-date-picker
             v-else-if="f.type === 'date' && f.precision === 'year'"
+            :id="inputId(f)"
             :value="model[f.key] ?? null"
             value-format="YYYY"
             picker="year"
@@ -74,6 +80,7 @@
           <!-- 数字 -->
           <a-input-number
             v-else-if="f.type === 'integer' || f.type === 'number'"
+            :id="inputId(f)"
             :value="model[f.key] ?? null"
             style="width: 100%"
             :placeholder="unitHint(f)"
@@ -83,6 +90,7 @@
           <!-- 多行 -->
           <a-textarea
             v-else-if="f.type === 'text'"
+            :id="inputId(f)"
             :value="model[f.key] ?? ''"
             :rows="3"
             :placeholder="f.description || ''"
@@ -92,14 +100,15 @@
           <!-- 单行（含 region/url 降级为文本） -->
           <a-input
             v-else
+            :id="inputId(f)"
             :value="model[f.key] ?? ''"
             :placeholder="regionHint(f)"
             @update:value="(v: string) => set(f.key, v || null)"
           />
-        </a-form-item>
+        </div>
       </a-col>
     </a-row>
-  </a-form>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -123,6 +132,11 @@ const boolOptions = [
   { label: '是', value: true },
   { label: '否', value: false },
 ]
+
+// FIX-C：key 唯一 → 控件 id 唯一，label 显式 for 关联（无障碍 + 自家解析器 label[for] 规则）
+function inputId(f: FieldDef): string {
+  return 'ar-' + f.key.replace(/[^a-zA-Z0-9_-]/g, '-')
+}
 
 function toOptions(values: string[]) {
   return values.map((v) => ({ label: v, value: v }))
@@ -162,5 +176,13 @@ function deriveSource(f: FieldDef): string {
 </script>
 
 <style scoped>
-.required-star { color: #ff4d4f; margin-left: 2px; }
+.required-star { color: #ff4d4f; margin-right: 2px; }
+.sf-field { display: flex; flex-direction: column; margin-bottom: 8px; }
+.sf-label {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 24px; line-height: 24px;
+  color: rgba(0, 0, 0, 0.88); font-size: 14px;
+  margin-bottom: 4px; cursor: default;
+}
+.sf-tag { margin-left: 4px; line-height: 16px; }
 </style>
