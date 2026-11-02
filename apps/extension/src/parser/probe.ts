@@ -204,6 +204,7 @@ async function openAndRead(
   let popper: HTMLElement | null = null;
   try {
     await closeAllPoppers(); // 防串面板/防残留（笔记 §3）
+    await closeRegionDialogs(doc); // 真站 s-dialog 模态清场（2026-11-02 实测，见函数注释）
     const preExisting = new Set(visibleEls(doc, popperSelector)); // 打开前快照：只认本次新弹出的
     dispatchPointer(input); // 触发器 input 点击（探针红线允许的调用点）
     popper = await pollUntil(() => {
@@ -221,7 +222,34 @@ async function openAndRead(
     return read(popper);
   } finally {
     await closeAllPoppers(); // 弹层用完必须关闭（红线：无残留）
+    await closeRegionDialogs(doc);
   }
+}
+
+/**
+ * 真站变体关闭（2026-11-02 实测）：智联真站的地址选择不是 popper 而是 **s-dialog 模态**
+ * （.s-dialog__overlay > .s-dialog[aria-label="请选择行政区"] > .s-dialog__body > .s-cascader），
+ * closeAllPoppers 的 Escape + body 点击对模态无效——必须点其右上角 ×（.s-dialog__icon.s-icon-guanbi，
+ * 合成 pointer+click 有效）。关闭有退出动画，同步检查会误判未关——轮询等待真正不可见。
+ * 夹具无 s-dialog 结构，本函数自然空转（对夹具无影响）。
+ */
+const REGION_DIALOG_SELECTOR = '.s-dialog';
+const REGION_DIALOG_CLOSE_SELECTOR = '.s-dialog__icon.s-icon-guanbi';
+
+async function closeRegionDialogs(doc: Document): Promise<void> {
+  for (let round = 0; round < 5; round++) {
+    const dialogs = visibleEls(doc, REGION_DIALOG_SELECTOR).filter((d) => d.querySelector('.s-cascader'));
+    if (!dialogs.length) return;
+    for (const d of dialogs) {
+      const x = d.querySelector<HTMLElement>(REGION_DIALOG_CLOSE_SELECTOR);
+      if (!x) continue;
+      dispatchPointer(x);
+      x.click();
+    }
+    await sleep(200); // 等退出动画
+  }
+  // 5 轮仍有关闭失败的模态：交由上层失败路径报告（不抛错——探查数据已拿到，只是清场问题）
+  console.warn?.('[auto-resume] 探针清场：仍有 s-dialog 模态未关闭（5 轮尝试后）');
 }
 
 /** 单字段探查入口：按控件类型分派，提取结果为空视为结构不符（empty_options） */
@@ -293,4 +321,6 @@ export async function probeFieldCapabilities(
     onProgress?.(completed, total);
     if (attempted < targets.length) await sleep(PROBE_GAP_MS);
   }
+  // 终场清场（belt & braces）：单字段 finally 已各自关闭，此处兜底确保页面零残留
+  await closeRegionDialogs(doc);
 }
