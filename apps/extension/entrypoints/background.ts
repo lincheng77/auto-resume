@@ -46,7 +46,7 @@ export default defineBackground(() => {
     if (!isPluginMessage(msg)) return; // 非本插件消息：不接管
     if (sender.id && sender.id !== browser.runtime.id) return; // 命令白名单：仅本扩展内部
 
-    route(msg as BackgroundRequest)
+    route(msg as BackgroundRequest, sender)
       .then((res) => sendResponse(res))
       .catch((e: unknown) => {
         sendResponse({
@@ -67,7 +67,7 @@ function isPluginMessage(msg: unknown): msg is { type: string } {
   );
 }
 
-async function route(msg: BackgroundRequest): Promise<BackgroundResponse> {
+async function route(msg: BackgroundRequest, sender?: unknown): Promise<BackgroundResponse> {
   switch (msg.type) {
     case 'AR_CONNECT': {
       const state = await connect();
@@ -90,7 +90,8 @@ async function route(msg: BackgroundRequest): Promise<BackgroundResponse> {
       return await handleFill(msg.payload as FillCommand);
     case 'AR_PARSE_GET':
     case 'AR_PARSE_RUN':
-      return await forwardToActiveTab(msg);
+      // 优先回源标签页（sender.tab）：active+currentWindow 在多窗口/授权弹窗残留时定位错（E2E 实测事故）
+      return await forwardToTab(msg, sender);
     default:
       return { ok: false, error: `未知消息类型：${(msg as { type: string }).type}` };
   }
@@ -306,8 +307,21 @@ async function forwardToActiveTab(msg: { type: string; payload?: unknown }): Pro
   if (!tab || typeof tab.id !== 'number') {
     return { ok: false, error: 'NO_ACTIVE_TAB' };
   }
+  return forwardToTabId(tab.id, msg);
+}
+
+/** 优先按消息来源标签页路由（面板所在 tab），失败回退 active tab。 */
+async function forwardToTab(msg: { type: string; payload?: unknown }, sender: unknown): Promise<ContentResponse> {
+  const tabId = (sender as { tab?: { id?: number } } | undefined)?.tab?.id;
+  if (typeof tabId === 'number') {
+    return forwardToTabId(tabId, msg);
+  }
+  return forwardToActiveTab(msg);
+}
+
+async function forwardToTabId(tabId: number, msg: { type: string; payload?: unknown }): Promise<ContentResponse> {
   try {
-    const res = await browser.tabs.sendMessage(tab.id, msg);
+    const res = await browser.tabs.sendMessage(tabId, msg);
     if (res && typeof res === 'object' && 'ok' in res) {
       return res as ContentResponse;
     }
