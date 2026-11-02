@@ -700,10 +700,16 @@ const SCASCADER_LEVEL_SELECTORS = [
  * 级联容器内找与段名等价的可见选项：.s-cascader__option 优先（文本取
  * .s-cascader__option-content），第三级按钮列表 .s-cascader__select-button-wrapper 兜底（笔记 §2.3）。
  * 匹配用 regionSegmentEquivalent（「高新区」↔「郑州高新技术产业开发区」段等价）。
+ * 第三级命中 wrapper 时点击目标改为内部 li.s-checkbutton__item——真站监听绑在 li 上，
+ * 打在 wrapper 上不触发（2026-11-03 智联 s-dialog 模态实测：籍贯三级选完输入框不更新的根因）。
  */
 function findSCascaderOption(container: HTMLElement, segment: string): HTMLElement | null {
   const textOf = (el: Element): string =>
     (el.querySelector('.s-cascader__option-content')?.textContent ?? el.textContent ?? '').trim();
+  const clickTarget = (el: HTMLElement): HTMLElement =>
+    (el.querySelector<HTMLElement>('li.s-checkbutton__item') && el.classList.contains('s-cascader__select-button-wrapper')
+      ? (el.querySelector('li.s-checkbutton__item') as HTMLElement)
+      : el);
   const scopes: HTMLElement[][] = [
     Array.from(container.querySelectorAll<HTMLElement>('.s-cascader__option')),
     Array.from(container.querySelectorAll<HTMLElement>('.s-cascader__select-button-wrapper')),
@@ -711,7 +717,7 @@ function findSCascaderOption(container: HTMLElement, segment: string): HTMLEleme
   for (const scope of scopes) {
     for (const el of scope) {
       if (el.hasAttribute('disabled') || !isDomVisible(el)) continue;
-      if (regionSegmentEquivalent(segment, textOf(el))) return el;
+      if (regionSegmentEquivalent(segment, textOf(el))) return clickTarget(el);
     }
   }
   return null;
