@@ -6,6 +6,8 @@
 //   - panel.ts   日期数值等价（dateEquivalent，FIX-A：executor 回读与 fillZhaopinDate 共用）
 //   - probe.ts   能力探针纯提取函数（extractSelectOptions / extractCascadeFirstLevel，P4.5：
 //                jsdom 弹层片段 → 选项清单，断言 disabled 项/空白文本过滤与页面顺序）
+//   - marks.ts   可视化标记（P4.5 T1，「有配方」判定集 / 类型短名映射 / 无 .el-form-item 回退；
+//                jsdom 片段测 apply/clear 往返零残留与 setMarks 开关入口）
 //   - zhaopin-campus.ts  分区映射（SECTION_MAP / lookupSection / normalizeSectionName）
 //   - zhaopin-campus.ts  学习经历行标签映射（EDU_ROW_ALIASES 快照，P4.3 仅常量+注释）
 // DOM 交互部分（openPanelSelect / fillAutocomplete / fillDateInput / fillRegionCascade / enterEdit /
@@ -43,6 +45,7 @@ const build = async (entry, outfile) => {
 const panel = await build('src/drivers/panel.ts', 'panel.unit.mjs');
 const zhaopin = await build('src/adapters/zhaopin-campus.ts', 'zhaopin-campus.unit.mjs');
 const probe = await build('src/parser/probe.ts', 'probe.unit.mjs');
+const marks = await build('src/parser/marks.ts', 'marks.unit.mjs');
 
 // jsdom 环境（仅用于 probe 纯提取函数的弹层片段构造；无布局，提取函数按结构过滤、不做可见性判定）
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -296,6 +299,118 @@ eq('extractCascadeFirstLevel 空面板 → []', probe.extractCascadeFirstLevel(f
 eq('extractCascadeFirstLevel null 容错 → []', probe.extractCascadeFirstLevel(null), []);
 
 // ---------------------------------------------------------------------------
+// 4c) 可视化标记（P4.5 T1 marks.ts：pipeline-spec §4.3。
+//     「有配方」判定集 / 类型短名映射为纯函数；apply/clear/setMarks 用 jsdom 片段测
+//     DOM 往返零残留——jsdom 无布局，样式断言只看注入的 <style> 文本内容）
+// ---------------------------------------------------------------------------
+
+// 「有配方」判定集 = 驱动支持集（与 fill/executor.ts 分派一致）
+const RECIPE_YES = ['text', 'textarea', 'select', 'radio', 'checkbox-group', 'date', 'number', 'tel', 'email', 'date_panel', 'panel_select', 'region_cascade', 'search_select'];
+const RECIPE_NO = ['select-multiple', 'url', 'time', 'month', 'datetime-local', 'checkbox', 'file', 'unknown_custom', ''];
+for (const t of RECIPE_YES) check(`hasRecipe 支持集内 ${t} → true`, marks.hasRecipe(t) === true);
+for (const t of RECIPE_NO) check(`hasRecipe 支持集外 ${JSON.stringify(t)} → false`, marks.hasRecipe(t) === false);
+eq('hasRecipe 覆盖 13 个支持类型', RECIPE_YES.length, 13);
+
+// 类型短名映射（角标显示）
+eq('typeShortName region_cascade → region', marks.typeShortName('region_cascade'), 'region');
+eq('typeShortName panel_select → select', marks.typeShortName('panel_select'), 'select');
+eq('typeShortName date_panel → date', marks.typeShortName('date_panel'), 'date');
+eq('typeShortName search_select → search', marks.typeShortName('search_select'), 'search');
+eq('typeShortName checkbox-group → check', marks.typeShortName('checkbox-group'), 'check');
+eq('typeShortName 其余用原名（text/tel/email）', [marks.typeShortName('text'), marks.typeShortName('tel'), marks.typeShortName('email')], ['text', 'tel', 'email']);
+eq('typeShortName 未知类型原样透传', marks.typeShortName('mystery'), 'mystery');
+
+// DOM 片段：a/b 在 .el-form-item 行内（标行）、c 无行容器（回退标 input 本身）、
+// d 为 file（无配方不标记）、missing 为 locator 未命中（不标记）
+const marksRoot = domDocument.createElement('div');
+marksRoot.id = 'marks-test-root';
+marksRoot.innerHTML = `
+<div class="el-form">
+  <div class="el-form-item" id="row-a">
+    <label class="el-form-item__label" for="mk-a">姓名</label>
+    <div class="el-form-item__content"><input id="mk-a" type="text" /></div>
+  </div>
+  <div class="el-form-item" id="row-b">
+    <label for="mk-b">籍贯</label>
+    <div class="el-form-item__content"><input id="mk-b" type="text" readonly /></div>
+  </div>
+  <div id="row-c"><input id="mk-c" type="text" /></div>
+  <div class="el-form-item" id="row-d">
+    <div class="el-form-item__content"><input id="mk-d" type="file" /></div>
+  </div>
+</div>`;
+domDocument.body.appendChild(marksRoot);
+
+function markField(fieldId, type, selector) {
+  return {
+    fieldId,
+    label: fieldId,
+    keyCandidates: [],
+    control: { type, required: false },
+    locator: { strategy: 'css', selector, framePath: [] },
+    current_value: null,
+    labelSource: 'id',
+  };
+}
+const MARK_FIELDS = [
+  markField('f_0001', 'text', '#mk-a'),
+  markField('f_0002', 'region_cascade', '#mk-b'),
+  markField('f_0003', 'search_select', '#mk-c'),
+  markField('f_0004', 'file', '#mk-d'), // 无配方：不标记
+  markField('f_0005', 'text', '#mk-missing'), // locator 未命中：不标记
+];
+
+/** 标记痕迹全集（类 + data-* + 注入 style）——零残留断言用 */
+function markResidue() {
+  return {
+    classes: domDocument.querySelectorAll('.ar-mark-ok').length,
+    attrs: domDocument.querySelectorAll('[data-ar-field], [data-ar-type]').length,
+    style: domDocument.getElementById('ar-marks-style') ? 1 : 0,
+  };
+}
+
+const byId = (id) => domDocument.getElementById(id);
+
+eq('applyFieldMarks 返回标记数（3 = 2 行 + 1 回退 input；file/未命中不计）', marks.applyFieldMarks(MARK_FIELDS, domDocument), 3);
+check('行内 input 标在 closest .el-form-item（#row-a 带标记类）', byId('row-a').classList.contains('ar-mark-ok'));
+check('行内 input 本身不带标记类', !byId('mk-a').classList.contains('ar-mark-ok'));
+eq('data-ar-field = fieldId', byId('row-a').getAttribute('data-ar-field'), 'f_0001');
+eq('data-ar-type = 类型短名（text）', byId('row-a').getAttribute('data-ar-type'), 'text');
+eq('data-ar-type = 类型短名（region_cascade → region）', byId('row-b').getAttribute('data-ar-type'), 'region');
+check('无 .el-form-item 回退标 input 本身（#mk-c 带标记类）', byId('mk-c').classList.contains('ar-mark-ok'));
+eq('回退标记 data-ar-type（search_select → search）', byId('mk-c').getAttribute('data-ar-type'), 'search');
+check('file（无配方）不标记', !byId('row-d').classList.contains('ar-mark-ok') && !byId('mk-d').classList.contains('ar-mark-ok'));
+check('样式注入 head 且含 counter 角标配方', (() => {
+  const s = domDocument.getElementById('ar-marks-style');
+  return !!s && /counter-reset:\s*ar-mark/.test(s.textContent) && /counter-increment/.test(s.textContent) && /attr\(data-ar-type\)/.test(s.textContent);
+})());
+check('marksVisible = true（有标记）', marks.marksVisible(domDocument) === true);
+check('标记不改表单值（红线：input value 仍为空）', byId('mk-a').value === '' && byId('mk-b').value === '');
+
+// 重新解析 = 先清旧再加新（旧字段集残留清零）
+eq('重新 apply（字段集变小）返回新标记数', marks.applyFieldMarks([MARK_FIELDS[0]], domDocument), 1);
+check('上一轮的 #row-b / #mk-c 无残留', !byId('row-b').classList.contains('ar-mark-ok') && !byId('mk-c').classList.contains('ar-mark-ok'));
+
+// clear 往返零残留
+marks.clearFieldMarks(domDocument);
+eq('clear 后无任何标记痕迹（类/data-*/style 全移除）', markResidue(), { classes: 0, attrs: 0, style: 0 });
+check('clear 不动页面原结构（#row-a 仍是 el-form-item）', byId('row-a').classList.contains('el-form-item'));
+check('clear 后 marksVisible = false', marks.marksVisible(domDocument) === false);
+marks.clearFieldMarks(domDocument); // 幂等
+eq('clear 幂等（重复调用无异常无副作用）', markResidue(), { classes: 0, attrs: 0, style: 0 });
+
+// setMarks 开关统一入口
+eq('setMarks(false, fields) → false 且清空', marks.setMarks(false, MARK_FIELDS, domDocument), false);
+eq('setMarks(true, null) → no-op false（无样式注入）', marks.setMarks(true, null, domDocument), false);
+eq('setMarks(true, []) → no-op false', marks.setMarks(true, [], domDocument), false);
+eq('no-op 后页面仍零残留', markResidue(), { classes: 0, attrs: 0, style: 0 });
+eq('setMarks(true, fields) → true（标记已加）', marks.setMarks(true, MARK_FIELDS, domDocument), true);
+check('setMarks(true) 后标记存在', marks.marksVisible(domDocument) === true);
+eq('setMarks(false) → false（收尾清理）', marks.setMarks(false, null, domDocument), false);
+eq('收尾后页面零残留', markResidue(), { classes: 0, attrs: 0, style: 0 });
+domDocument.body.removeChild(marksRoot);
+
+// ---------------------------------------------------------------------------
 // 5) SECTION_MAP 分区映射（zhaopin-campus 适配器）
 // ---------------------------------------------------------------------------
 
@@ -380,6 +495,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / probe 选项提取 / SECTION_MAP / EDU_ROW_ALIASES）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / probe 选项提取 / marks 可视化标记 / SECTION_MAP / EDU_ROW_ALIASES）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
-console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations）。');
+console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

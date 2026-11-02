@@ -330,6 +330,44 @@
       "formRevision 不因探查改变（options/probe 不参与 revision 哈希）"
     ]
   },
+  "marksExpectations": {
+    "state": "编辑态（个人信息分区）——用户点「解析/重新解析」（parseNow({interactive:true})）后，applyFieldMarks(summary.fields, document) 给「有配方」字段加的页面标记（P4.5 T1，pipeline-spec §4.3）",
+    "notes": [
+      "「有配方」判定 = control.type ∈ 驱动支持集（与 fill/executor.ts 分派一致）：text/textarea/select/radio/checkbox-group/date/number/tel/email/date_panel/panel_select/region_cascade/search_select；无配方不标记（§4.1：诚实报告，unsupported 原因只在面板清单可见）",
+      "标记目标 = locator 命中 input 的 closest('.el-form-item')；无 .el-form-item 时直接标 input 本身（只有 outline，无角标定位需求）",
+      "标记形态：类 ar-mark-ok + data-ar-field=fieldId + data-ar-type=类型短名（region_cascade→region、panel_select→select、date_panel→date、search_select→search、checkbox-group→check，其余原名）；样式注入 head 一个 <style id=ar-marks-style>（半透明蓝底 + 2px 实线 outline + 右上角角标：CSS counter 序号 + 类型短名，z-index 5、pointer-events:none 不遮挡交互）",
+      "红线：标记只加类/注入 style/设 data-* 属性——不触发任何事件、不改任何 input.value、不动 shadow 面板内部",
+      "生命周期：填充执行前（AR_FILL）自动清除；面板收起自动清除；重新解析先清旧标记再加新标记；清除后页面零残留（ar-mark-ok 类、data-ar-field/data-ar-type 属性、style 节点全部移除）",
+      "auto-parse（load 自启）与 AR_FILL 前的 staleness 复查（interactive:false）不加标记——标记只跟交互式解析走",
+      "本夹具编辑态全部控件均有配方（个人信息 9 字段 / 学习经历 7 字段类型都在支持集内），「不标记」路径由 scripts/drivers-unit.mjs marks 单测覆盖（file/未知类型、locator 未命中、无 .el-form-item 回退）"
+    ],
+    "expectedMarked": [
+      { "fieldId": "f_0001", "label": "姓名", "type": "text", "typeShort": "text", "locator": "#field-name", "markedElement": "closest .el-form-item（姓名行）" },
+      { "fieldId": "f_0002", "label": "性别", "type": "panel_select", "typeShort": "select", "locator": "#field-gender", "markedElement": "closest .el-form-item（性别行）" },
+      { "fieldId": "f_0003", "label": "民族", "type": "panel_select", "typeShort": "select", "locator": "#field-ethnicity", "markedElement": "closest .el-form-item（民族行）" },
+      { "fieldId": "f_0004", "label": "政治面貌", "type": "panel_select", "typeShort": "select", "locator": "#field-political", "markedElement": "closest .el-form-item（政治面貌行）" },
+      { "fieldId": "f_0005", "label": "籍贯", "type": "region_cascade", "typeShort": "region", "locator": "#field-native-place", "markedElement": "closest .el-form-item（籍贯行）" },
+      { "fieldId": "f_0006", "label": "出生日期", "type": "date_panel", "typeShort": "date", "locator": "#field-birthdate", "markedElement": "closest .el-form-item（出生日期行）" },
+      { "fieldId": "f_0007", "label": "证件号码", "type": "text", "typeShort": "text", "locator": "#field-idcard", "markedElement": "closest .el-form-item（证件号码行）" },
+      { "fieldId": "f_0008", "label": "手机号码", "type": "tel", "typeShort": "tel", "locator": "#field-phone", "markedElement": "closest .el-form-item（手机号码行）" },
+      { "fieldId": "f_0009", "label": "电子邮箱", "type": "email", "typeShort": "email", "locator": "#field-email", "markedElement": "closest .el-form-item（电子邮箱行）" }
+    ],
+    "expectedMarkedCount": 9,
+    "eduSectionExpectedMarkedCount": 7,
+    "eduSectionNote": "学习经历分区同理：f_0001..f_0007（search_select→search、date_panel×2→date、panel_select×2→select、text×2→text）全部标记，标记目标同样为各自 closest .el-form-item",
+    "notMarked": [
+      { "target": "「保 存」「取 消」「添加」按钮", "reason": "按钮非解析字段（解析器不产出 fieldId），且插件永不点击保存/取消/添加（红线），无标记概念" },
+      { "target": "只读卡片行（姓名/性别/…值为 -- 或已填）", "reason": "只读卡片态解析出 0 字段（无 locator 无配方）；标记只出现在编辑态交互式解析之后" },
+      { "target": "非配方类型控件（select-multiple/url/time/month/datetime-local/checkbox/file 等）", "reason": "本夹具编辑态无此类控件；该路径由 drivers-unit.mjs marks 单测覆盖（file 与未知类型不标记）" }
+    ],
+    "invariants": [
+      "交互式解析后 ar-mark-ok 元素数 = expectedMarkedCount，每个带 data-ar-field/data-ar-type，且 head 有 <style id=ar-marks-style>",
+      "标记前后所有 input.value 相等（只改视觉不改数据，红线）",
+      "清除（面板「标记关」/ AR_FILL 执行前 / 面板收起）后页面零残留：无 .ar-mark-ok、无 [data-ar-field]、无 [data-ar-type]、无 <style id=ar-marks-style>",
+      "重新解析后标记刷新为新一轮字段集（旧标记不残留）",
+      "面板「标记开/关」开关：关 = 清除全部标记；开 = 按当前 summary 重新标记；重新解析成功后开关态重置为「标记开」（解析即标记）"
+    ]
+  },
   "driverExpectations": {
     "notes": [
       "由主会话在浏览器（加载扩展后）验证：可通过面板「重新解析」走 enterEdit→parse，再经 window.__AR_DEBUG__ 钩子调用驱动（openPanelSelect/fillDateInput/fillRegionCascade 为 P4.2 新实现的兼容别名 = openElSelect/fillZhaopinDate/fillSCascader）",

@@ -14,6 +14,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { requestBackground, requestParse } from '../messaging';
 import { valueToInputString } from '../fill/executor';
+import { clearFieldMarks, setMarks } from '../parser/marks';
 import type {
   ExtAuthState,
   FillResolveResponse,
@@ -63,6 +64,9 @@ const bindingsDirty = ref(false);
 const pendingRematch = ref<string[]>([]);
 /** AR_RESOLVE 回传的资料记录摘要（绑定下拉选项） */
 const records = ref<RecordSummary[]>([]);
+/** P4.5 页面可视化标记显示态（pipeline-spec §4.3 生命周期：面板提供「显示/隐藏标记」开关；
+ *  面板与 content 同一 JS 上下文（mountPanel 同 bundle），直接调 marks.ts 不走消息链路） */
+const marksOn = ref(true);
 
 const needAuth = computed(() => !authState.value?.connected);
 
@@ -141,6 +145,8 @@ async function load(run: boolean): Promise<void> {
     error.value = res.error;
   } else if ('summary' in res) {
     summary.value = res.summary;
+    // P4.5：重新解析成功 = 解析即标记（content 在交互式解析后已 applyFieldMarks），显示态重置为开
+    if (run) marksOn.value = true;
   }
   loading.value = false;
 }
@@ -148,6 +154,20 @@ async function load(run: boolean): Promise<void> {
 function toggle(): void {
   open.value = !open.value;
   if (open.value && !summary.value && !error.value && !needAuth.value) void load(false);
+}
+
+/** P4.5 标记开关：setMarks 返回开关后的实际显示态（visible=true 且无可标记字段时 no-op
+ *  返回 false，按钮态以页面真实状态为准） */
+function toggleMarks(): void {
+  marksOn.value = setMarks(!marksOn.value, summary.value?.fields ?? null, document);
+}
+
+/** 面板收起：清除页面可视化标记（pipeline-spec §4.3 生命周期：面板关闭时自动清除），
+ *  显示态复位为开（下次「重新解析」默认解析即标记；重新解析会先清旧标记再加新标记，不残留） */
+function collapse(): void {
+  open.value = false;
+  clearFieldMarks(document);
+  marksOn.value = true;
 }
 
 async function backToParse(): Promise<void> {
@@ -643,7 +663,16 @@ onMounted(() => {
           <button v-if="view === 'parse' && summary" class="ar-btn" type="button" title="下载解析结果 YAML（供人工审阅/版本比对）" @click="exportYaml">
             导出YAML
           </button>
-          <button class="ar-btn ar-btn-ghost" type="button" @click="open = false">收起</button>
+          <button
+            v-if="view === 'parse' && summary"
+            class="ar-btn"
+            type="button"
+            :title="marksOn ? '隐藏页面字段标记' : '在页面高亮已解析（可填）字段'"
+            @click="toggleMarks"
+          >
+            {{ marksOn ? '标记开' : '标记关' }}
+          </button>
+          <button class="ar-btn ar-btn-ghost" type="button" @click="collapse">收起</button>
         </div>
       </header>
 

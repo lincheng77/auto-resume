@@ -10,6 +10,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { getAdapter } from '../src/adapters';
 import { fillDateInput, fillRegionCascade, openPanelSelect } from '../src/drivers/panel';
+import { applyFieldMarks, clearFieldMarks } from '../src/parser/marks';
 import { probeFieldCapabilities } from '../src/parser/probe';
 import type { ParseSummary } from '../src/parser/types';
 import { MSG_PREFIX, type ContentRequest, type ContentResponse, type FillValue, type ReportItem } from '../src/messaging';
@@ -56,6 +57,14 @@ export default defineContentScript({
           // 探针整体异常不阻塞解析主流程（单字段失败已在探针内部降级标记）
           console.warn('[auto-resume] 能力探针异常（不阻塞解析）：', e);
         }
+        // P4.5 可视化标记（pipeline-spec §4.3）：探针之后执行（探针开关弹层不影响已加的标记类），
+        // 只给「有配方」字段加类/注入 style/设 data-*（红线：不触发事件、不改表单值）；失败不阻塞解析。
+        try {
+          const marked = applyFieldMarks(summary.fields, document);
+          console.info(`[auto-resume] 可视化标记：${marked}/${summary.fields.length} 个字段（ar-mark-ok）`);
+        } catch (e) {
+          console.warn('[auto-resume] 可视化标记失败（不阻塞解析）：', e);
+        }
       }
       cached = summary;
       logSummary(summary, adapter.id);
@@ -82,6 +91,8 @@ export default defineContentScript({
         status: 'resolved' as const,
         value,
       }));
+      // P4.5 可视化标记生命周期（pipeline-spec §4.3）：填充执行前自动清除页面标记
+      clearFieldMarks(document);
       const items: ReportItem[] = await executeFill(summary.fields, results, {
         skipNonEmpty: true,
         selected,
