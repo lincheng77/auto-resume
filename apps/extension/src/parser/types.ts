@@ -43,6 +43,7 @@ export type LabelSource =
   | 'aria-labelledby'
   | 'aria-label'
   | 'table-th'
+  | 'form-item-label'
   | 'fieldset-legend'
   | 'group-ancestor'
   | 'name'

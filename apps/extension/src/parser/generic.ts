@@ -174,7 +174,9 @@ export function detectCustomControlType(input: HTMLInputElement): ControlType | 
   if (closestMatches(input, '.el-autocomplete')) return 'search_select'; // P4.3 autocomplete（学校名称等）
   if (closestMatches(input, '.s-cascader')) return 'region_cascade';
   const row = input.closest('.el-form-item');
-  if (row && row.querySelector('.s-cascader')) return 'region_cascade'; // 行含 s-cascader（触发器未被包裹的站点变体）
+  // 行含级联组件（触发器未被包裹 / 真站智联变体：readonly input + 空 .s-region 挂载点，
+  // s-cascader 弹层 teleport 到 body——2026-11-02 真站籍贯/现居住城市实测）
+  if (row && (row.querySelector('.s-cascader') || row.querySelector('.s-region'))) return 'region_cascade';
   // 2) data-role 约定（P4.1 夹具兼容）
   const role = (input.getAttribute('data-role') ?? '').trim().toLowerCase();
   if (role) {
@@ -354,6 +356,14 @@ function resolveLabel(doc: Document, el: HTMLElement): LabelResult {
   // 2a. 表格行首 th
   const th = tableThLabel(el);
   if (th) return th;
+  // 2b. Element Plus 表单项标签（真站校准 2026-11-02：智联 label[for] 带 id 但 input 无 id，
+  //     label-for 断链退化到 placeholder「请按照要求填写」；行内只有一个控件时才启用，避免单标签多控件误归）
+  const formItem = el.closest('.el-form-item');
+  if (formItem && formItem.querySelectorAll('input, textarea, select').length === 1) {
+    const itemLabel = formItem.querySelector('.el-form-item__label');
+    const text = itemLabel ? cleanLabel(itemLabel.textContent ?? '') : '';
+    if (text) return { text, source: 'form-item-label', el: itemLabel };
+  }
   // 3. name / id / placeholder / title 回退
   const name = (el as HTMLInputElement).name || '';
   if (name) return { text: humanize(name), source: 'name', el: null };
