@@ -426,8 +426,10 @@ export function parse(ctx?: Document): ParseSummary {
  * 前置：调用方（面板）已确认本次填充 failed=0 且 stale=0；保存成功的真站信号 = 编辑表单退出回只读卡片。
  */
 export async function saveForm(): Promise<void> {
-  if (!isEditing(document)) {
-    throw new Error('[zhaopin] 当前不在编辑态，无需保存');
+  // E2E 实测：isEditing()=「无编辑按钮且有表单」在编辑态下仍可能因页面残留"编辑"字样误判，
+  // 此处只以「可见编辑表单存在」为前置（保存按钮找不到时报错转人工）。
+  if (!hasEditForm(document)) {
+    throw new Error('[zhaopin] 当前不在编辑态（无可见 .el-form），无需保存');
   }
   const btn = findClickableByText(document, '保存');
   if (!btn) {
