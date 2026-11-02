@@ -360,7 +360,7 @@ const adhocPlan = computed<Array<{ fieldId: string; value: string }>>(() => {
   return out;
 });
 
-const fillCount = computed(() => selectedCount.value + adhocPlan.value.length);
+const fillCount = computed(() => selectedCount.value + adhocPlan.value.length + profileSaves.value.length);
 
 /** 勾选即覆盖（已有值字段被勾选 = 用户确认覆盖） */
 const overrides = computed<string[]>(() =>
