@@ -31,15 +31,21 @@ UNSUPPORTED_REASON = "控件类型 {t} 暂不支持自动填写"
 _PAREN_RE = re.compile(r"[（(][^（）()]*[）)]")
 # 极小同义折叠：页面常把「入学/毕业时间」写成「日期」；目录与页面口径统一后再比对
 _SYNONYM_FOLDS = (("日期", "时间"),)
+# P4.2 真站校准：智联等站点 label 退化为 placeholder 提示语（「请填写您的身高」「请选择民族」），
+# 剥离提示语前缀后再与目录字段名比对（只剥前缀，不做尾部猜测，避免误归）。
+_PROMPT_PREFIX_RE = re.compile(
+    r"^(请|请您|请您|麻烦您|烦请)?(准确|如实|有效|真实|规范)?(填写|选择|输入|录入|提供)(您|你的)?"
+)
 
 
 def normalize_text(text: str) -> str:
-    """归一化：NFKC（全半角）→ 小写 → 去空白 → 去括注（如 籍贯（省市））→ 同义折叠。"""
+    """归一化：NFKC（全半角）→ 小写 → 去空白 → 去括注（如 籍贯（省市））→ 提示语前缀剥离 → 同义折叠。"""
     if not text:
         return ""
     s = unicodedata.normalize("NFKC", text).lower()
     s = _PAREN_RE.sub("", s)
     s = re.sub(r"\s+", "", s)
+    s = _PROMPT_PREFIX_RE.sub("", s)
     for a, b in _SYNONYM_FOLDS:
         s = s.replace(a, b)
     return s
