@@ -17,6 +17,10 @@ P2.3 起支持组↔记录绑定（adapter-guide.md §4.3）：
 req.groups[].section_candidates 唯一 > 组内票选区段 > None；match_field 内部完成
 「歧义候选按区段过滤」并返回内部标记 section_scope（本模块映射为协议枚举 alias 并写
 消解原因），scope=None 的字段行为与原来完全一致。
+T8（2026-11-03）：match_field 的页面选项命中返回内部标记 page_option（panel 系控件
+options 文本并入匹配层所致），本模块映射为协议枚举 alias 并在 reason 注明「页面选项」
+来源；映射预演（资料值 vs 页面选项归一化精确相等）由 converting 对 enum/dict_ref 的
+既有选项匹配承担，不等即 missing，不做模糊猜测。
 """
 import json
 from datetime import date, timedelta
@@ -303,6 +307,11 @@ def _build_result(
     context_reason = ""
     if method == "section_scope":
         context_reason = f"组内上下文消解：按组上下文区段 {scope} 唯一命中"
+        method = "alias"
+    # T8：页面选项命中（panel 系控件 options 文本作为额外别名候选）同为内部标记
+    # → 映射回协议枚举 alias，reason 注明「页面选项」来源（docs/pipeline-spec.md §5）
+    if method == "page_option":
+        context_reason = "页面选项命中：控件枚举选项文本与目录字段匹配（归一化后精确相等）"
         method = "alias"
 
     if method == "ambiguous":

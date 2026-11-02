@@ -17,16 +17,39 @@ social_practice/training 与 aliases 层 education/work/...，仅过滤首层会
 消解对真实页面标签失效），唯一则返回内部标记 match_method="section_scope"、
 confidence="medium"——"section_scope" 不是协议枚举，调用方（pipeline）须映射为
 "alias" 后再入响应；过滤后仍多/空则维持原判定（ambiguous）。None 时行为完全不变。
+
+页面选项并入别名层（T8，2026-11-03，docs/pipeline-spec.md §5 映射预演）：panel 系控件
+（_PAGE_OPTION_CONTROL_TYPES，探针枚举 options 的来源，probe.ts）且 control.options
+非空时，每个 option 的 label 文本作为该页面字段的**额外别名候选**并入文本匹配层，
+作为 label 三层之后的兜底批（同走 label 精确/aliases 精确/归一化三层，key_candidates
+层不受影响）——字段名证据恒优先于选项值证据，选项文本只在页面 label 各层均未命中时
+参与，避免选项噪声把本可唯一命中的 label 拖成歧义。归一化后精确相等才算命中，不做
+任何模糊猜测；命中记内部标记 match_method="page_option"（同样不是协议枚举，pipeline
+映射为 "alias" 并在 reason 注明「页面选项」来源），置信度沿用所在层（精确=high/
+归一化=medium）。去重口径：同文本多来源只算一层（选项文本与页面 label 相同则不入列），
+层内按 key 去重（防多查询命中同 key 被计成假歧义）；options 为空或控件非 panel 系时
+无兜底批，行为与 T8 之前完全一致。
 """
 import re
 import unicodedata
 
-# 控件支持矩阵（与插件 native 驱动能力一致，docs/adapter-guide.md §3.1 + P2 范围）
+# 控件支持矩阵（与插件 native 驱动能力一致，docs/adapter-guide.md §3.1 + P2 范围；
+# T6 2026-11-03 放行 panel 系四类——识别/驱动/探针已在 P4.5 闭环，值转换经 converting
+# 按目录类型分发与控件类型解耦，docs/pipeline-spec.md §5）
 SUPPORTED_CONTROL_TYPES = {
     "text", "textarea", "select", "radio", "checkbox-group",
     "date", "number", "tel", "email",
+    "panel_select", "region_cascade", "date_panel", "search_select",
 }
 UNSUPPORTED_REASON = "控件类型 {t} 暂不支持自动填写"
+
+# T8：选项文本并入别名层的控件范围 = panel 系（探针枚举 options 的写入对象，probe.ts：
+# panel_select/region_cascade 现行枚举，search_select/date_panel 预留）。原生
+# select/radio/checkbox 的 options 为 parser 直读、协议初期即有且从未参与匹配——并入会
+# 给已验收的原生字段引入新歧义面，故不并入（原生字段行为不变）。
+_PAGE_OPTION_CONTROL_TYPES = frozenset(
+    {"panel_select", "region_cascade", "date_panel", "search_select"}
+)
 
 _PAREN_RE = re.compile(r"[（(][^（）()]*[）)]")
 # 极小同义折叠：页面常把「入学/毕业时间」写成「日期」；目录与页面口径统一后再比对
@@ -101,14 +124,130 @@ def _field_aliases(field: dict, key: str, extra_aliases: dict[str, list[str]] | 
     return out
 
 
+def _control_type_of(field) -> str:
+    """页面字段控件类型（field 可能无 control 属性——离线单测的极简替身，按缺省处理）。"""
+    return (getattr(getattr(field, "control", None), "type", "") or "").strip().lower()
+
+
+def _option_texts(field) -> list[str]:
+    """control.options 的 label 文本（探针写入 label=value=文本），去空白去重保序。"""
+    options = getattr(getattr(field, "control", None), "options", None) or []
+    out: list[str] = []
+    seen: set[str] = set()
+    for opt in options:
+        text = (getattr(opt, "label", "") or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return out
+
+
+def _option_queries(field) -> list[str]:
+    """T8 兜底批的查询串：panel 系控件的页面选项 label（control.options 非空时）。
+
+    同文本多来源只算一层：与页面 label 相同的文本不入列（label 批已覆盖）。控件非
+    panel 系（_PAGE_OPTION_CONTROL_TYPES）时返回空——原生 select/radio/checkbox 的
+    options 为 parser 直读、从未参与匹配，保持不变。
+    """
+    if _control_type_of(field) not in _PAGE_OPTION_CONTROL_TYPES:
+        return []
+    label = (field.label or "").strip()
+    out: list[str] = []
+    for text in _option_texts(field):
+        if text != label and text not in out:
+            out.append(text)
+    return out
+
+
+def _via_page_option(field, hits: list[tuple[str, str]]) -> bool:
+    """首中层的命中是否经页面选项文本（而非页面 label）产生。
+
+    _tiers 的命中文本 = 产生命中的查询串，命中串属于选项文本集合（且异于页面 label）
+    即页面选项来源。label 查询的命中串恒为 label 自身，不会被误判。
+    """
+    label = (field.label or "").strip()
+    option_set = {t for t in _option_texts(field) if t != label}
+    return any(text in option_set for _key, text in hits)
+
+
+def _text_tiers(
+    queries: list[str], catalog: dict, extra_aliases: dict[str, list[str]] | None
+) -> list[tuple[str, list[tuple[str, str]]]]:
+    """一批查询串的三层文本命中：label 精确 → aliases 精确 → 归一化。
+
+    层内按 key 去重（同 key 被多个查询串命中只记一层，防假歧义——T8 去重口径）；
+    命中文本 = 产生命中的查询串。单查询（页面 label）时与 T8 之前的行为一致。
+    """
+    tiers: list[tuple[str, list[tuple[str, str]]]] = []
+
+    # label 精确
+    exact_label: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for q in queries:
+        for f in _iter_catalog_fields(catalog):
+            key = f.get("key")
+            if not key or key in seen:
+                continue
+            if _label_of(f) == q:
+                seen.add(key)
+                exact_label.append((key, q))
+    if exact_label:
+        tiers.append(("label", exact_label))
+
+    # aliases 精确（目录 aliases + DB 别名 extra_aliases）
+    exact_alias: list[tuple[str, str]] = []
+    seen = set()
+    for q in queries:
+        for f in _iter_catalog_fields(catalog):
+            key = f.get("key")
+            if not key or key in seen:
+                continue
+            if any(a == q for a in _field_aliases(f, key or "", extra_aliases)):
+                seen.add(key)
+                exact_alias.append((key, q))
+    if exact_alias:
+        tiers.append(("alias", exact_alias))
+
+    # 归一化文本比对（查询串 + 目录/DB aliases 一并归一化；同 key 只记一次）
+    norm_queries: list[tuple[str, str]] = []
+    seen_query: set[str] = set()
+    for q in queries:
+        nq = normalize_text(q)
+        if nq and nq not in seen_query:
+            seen_query.add(nq)
+            norm_queries.append((q, nq))
+    if norm_queries:
+        norm_hits: list[tuple[str, str]] = []
+        seen = set()
+        for f in _iter_catalog_fields(catalog):
+            key = f.get("key")
+            if not key or key in seen:
+                continue
+            texts = [_label_of(f), *_field_aliases(f, key, extra_aliases)]
+            for q, nq in norm_queries:
+                if any(normalize_text(t) == nq for t in texts if t):
+                    norm_hits.append((key, q))
+                    seen.add(key)
+                    break
+        if norm_hits:
+            tiers.append(("norm", norm_hits))
+
+    return tiers
+
+
 def _tiers(
     field, catalog: dict, extra_aliases: dict[str, list[str]] | None = None
 ) -> list[tuple[str, list[tuple[str, str]]]]:
-    """按匹配序返回各层 [(层级名, [(key, 命中文本)])]；同层多个候选即歧义。"""
-    label = (field.label or "").strip()
+    """按匹配序返回各层 [(层级名, [(key, 命中文本)])]；同层多个候选即歧义。
+
+    文本层查询串分两批、按证据强度排序（T8）：页面 label 三层在前，panel 系控件的
+    页面选项 label 三层在后兜底——字段名证据恒优先于选项值证据，选项文本只在 label
+    各层均未命中时参与。命中文本 = 产生该命中的查询串，供 match_field 判定命中是否
+    来自页面选项；label 批（单查询）与 T8 之前的取值一致。
+    """
     tiers: list[tuple[str, list[tuple[str, str]]]] = []
 
-    # 1. key_candidates 精确（可信度递减，取第一个命中）
+    # 1. key_candidates 精确（可信度递减，取第一个命中）——不受页面选项影响
     known = {f.get("key"): f for f in _iter_catalog_fields(catalog)}
     key_hits: list[tuple[str, str]] = []
     for kc in field.key_candidates or []:
@@ -117,39 +256,15 @@ def _tiers(
     if key_hits:
         tiers.append(("key", key_hits[:1]))
 
-    # 2. label 精确
+    # 2-4. 页面 label 的三层文本比对
+    label = (field.label or "").strip()
     if label:
-        exact_label = [(f["key"], _label_of(f)) for f in _iter_catalog_fields(catalog) if _label_of(f) == label]
-        if exact_label:
-            tiers.append(("label", exact_label))
+        tiers.extend(_text_tiers([label], catalog, extra_aliases))
 
-    # 3. aliases 精确（目录 aliases + DB 别名 extra_aliases）
-    if label:
-        exact_alias: list[tuple[str, str]] = []
-        for f in _iter_catalog_fields(catalog):
-            key = f.get("key")
-            for a in _field_aliases(f, key or "", extra_aliases):
-                if a == label:
-                    exact_alias.append((key, a))
-        if exact_alias:
-            tiers.append(("alias", exact_alias))
-
-    # 4. 归一化文本比对（label + 目录/DB aliases 一并归一化）
-    if label:
-        query = normalize_text(label)
-        if query:
-            norm_hits: list[tuple[str, str]] = []
-            seen: set[str] = set()
-            for f in _iter_catalog_fields(catalog):
-                key = f.get("key")
-                if not key or key in seen:
-                    continue
-                texts = [_label_of(f), *_field_aliases(f, key, extra_aliases)]
-                if any(normalize_text(t) == query for t in texts if t):
-                    norm_hits.append((key, label))
-                    seen.add(key)
-            if norm_hits:
-                tiers.append(("norm", norm_hits))
+    # 5-7. 页面选项 label 的三层文本比对（T8 兜底批，仅 panel 系控件且 options 非空）
+    option_queries = _option_queries(field)
+    if option_queries:
+        tiers.extend(_text_tiers(option_queries, catalog, extra_aliases))
 
     return tiers
 
@@ -206,7 +321,9 @@ def match_field(
     维持原判定。None 时行为完全不变（向后兼容）。
 
     返回 (field_key | None, match_method, confidence)：
-    - 命中唯一：("education.school_name", "exact_key"|"alias"|"section_scope", "high"|"medium")
+    - 命中唯一：("education.school_name", "exact_key"|"alias"|"section_scope"|"page_option", "high"|"medium")
+      （"section_scope"/"page_option" 为内部标记，不是协议枚举，调用方须映射为 "alias"
+      后再入响应；page_option = 经页面选项文本命中，见模块 docstring T8 段）
     - 歧义（同层多候选且 scope 过滤无果）：(None, "ambiguous", "")
     - 未命中：(None, "", "")
     """
@@ -225,5 +342,9 @@ def match_field(
     if kind == "key":
         return key, "exact_key", "high"
     if kind in ("label", "alias"):
+        if _via_page_option(field, hits):
+            return key, "page_option", "high"
         return key, "alias", "high"
+    if _via_page_option(field, hits):
+        return key, "page_option", "medium"  # 页面选项归一化命中：规则等级降为 medium
     return key, "alias", "medium"  # 归一化命中：规则等级降为 medium
