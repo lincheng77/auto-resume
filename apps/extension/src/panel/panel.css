@@ -347,6 +347,72 @@
   font-size: 11px;
 }
 
+/* ---------- 流水线进度卡（任务书 目标1）：竖排步骤时间线，浅色紧凑卡 ---------- */
+
+.ar-progress {
+  margin: 4px 12px 0;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: #f2f7fe;
+  border: 1px solid #d4e4fb;
+  font-size: 11px;
+}
+
+.ar-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.7;
+  min-width: 0;
+}
+
+.ar-progress-dot {
+  flex-shrink: 0;
+  width: 12px;
+  text-align: center;
+}
+
+.ar-progress-name {
+  flex-shrink: 0;
+}
+
+/* done：✓ 绿 */
+.ar-progress-done .ar-progress-dot {
+  color: #1f9254;
+}
+
+.ar-progress-done .ar-progress-name {
+  color: #4e5969;
+}
+
+/* current：⋯ 蓝 + 详情 */
+.ar-progress-current .ar-progress-dot {
+  color: #2f66f6;
+}
+
+.ar-progress-current .ar-progress-name {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.ar-progress-detail {
+  margin-left: auto;
+  color: #2f66f6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* pending：○ 灰 */
+.ar-progress-pending .ar-progress-dot {
+  color: #b8bcc4;
+}
+
+.ar-progress-pending .ar-progress-name {
+  color: #8f959e;
+}
+
 .ar-plan-item {
   padding: 4px 0;
 }

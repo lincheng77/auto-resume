@@ -11,10 +11,11 @@
 // P4.1：解析视图附适配器回传的「页面显示未填」标注（summary.missingOnPage，智联只读卡片 -- 信号）。
 // 未授权态只显示授权引导，不透出功能。全程无自动提交。
 
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { requestBackground, requestParse } from '../messaging';
 import { valueToInputString } from '../fill/executor';
 import { clearFieldMarks, setMarks } from '../parser/marks';
+import { beginStep, failStep, finishStep, pipeline, resetPipeline, type StepId } from './progress';
 import type {
   ExtAuthState,
   FillResolveResponse,
@@ -151,9 +152,22 @@ async function load(run: boolean): Promise<void> {
   loading.value = false;
 }
 
+/**
+ * 面板打开自动推进（任务书 目标2，用户决策 2026-11-02「自动点编辑」）：已连接且解析结果为空
+ * 或 0 字段（刷新后只读卡片态）→ 自动交互式解析（点编辑→解析→探查→标记）。
+ * 防重入：loading 中不触发；已有可用解析结果（fieldCount>0）不循环触发；
+ * 只在「面板从关闭到打开」（含刷新后首次打开）时被调用。
+ */
+function maybeAutoAdvance(): void {
+  if (needAuth.value || loading.value) return;
+  if ((summary.value?.stats.fieldCount ?? 0) > 0) return;
+  void load(true);
+}
+
 function toggle(): void {
+  const wasOpen = open.value;
   open.value = !open.value;
-  if (open.value && !summary.value && !error.value && !needAuth.value) void load(false);
+  if (!wasOpen && open.value) maybeAutoAdvance(); // 仅「关→开」触发自动推进
 }
 
 /** P4.5 标记开关：setMarks 返回开关后的实际显示态（visible=true 且无可标记字段时 no-op
@@ -254,17 +268,85 @@ async function startResolve(): Promise<void> {
   resolving.value = true;
   error.value = null;
   bindings.value = {}; // 全新一轮：绑定从建议重新开始
+  beginStep('think', '匹配中…'); // 2.2 思考（进度时间线，任务书 目标1）
   try {
     const res = await requestBackground({ type: 'AR_RESOLVE', summary: summary.value });
     if (!res.ok) {
+      failStep('think', res.error);
       if (!handleAuthError(res.code)) error.value = res.error;
       return;
     }
-    if ('resolve' in res) applyResolve(res);
+    if ('resolve' in res) {
+      applyResolve(res);
+      finishStep('think'); // applyResolve 后完成 → 时间线推进到「执行填写」
+    }
   } finally {
     resolving.value = false;
   }
 }
+
+/** 「开始智能匹配」按钮禁用态提示（任务书 目标2）：自动解析进行中 / 解析后仍 0 字段（含失败停留） */
+const matchBtnTitle = computed(() => {
+  if (loading.value) return '页面在只读卡片态，正在自动进入编辑并解析…';
+  if ((summary.value?.stats.fieldCount ?? 0) === 0) return '未解析到表单字段，请确认页面处于可编辑状态';
+  return '';
+});
+
+// ---------------------------------------------------------------------------
+// 流水线进度卡（任务书 目标1，pipeline-spec §0）：时间线行模型 + 完成后 2s 自动收起
+// ---------------------------------------------------------------------------
+
+/** §0 步骤 → 时间线文案（顺序即展示顺序） */
+const PROGRESS_STEPS: Array<{ id: Exclude<StepId, 'idle'>; name: string }> = [
+  { id: 'site', name: '站点识别' },
+  { id: 'sections', name: '大项识别' },
+  { id: 'enter-edit', name: '进入编辑' },
+  { id: 'parse', name: '解析表单' },
+  { id: 'probe', name: '能力探查' },
+  { id: 'marks', name: '标记字段' },
+  { id: 'think', name: '智能匹配' },
+  { id: 'act', name: '执行填写' },
+];
+
+type ProgressRowState = 'done' | 'current' | 'pending';
+
+/** 每行状态：done=✓绿 / current=⋯蓝（busy 时带 detail）/ pending=○灰 */
+const progressRows = computed<Array<{ id: Exclude<StepId, 'idle'>; name: string; state: ProgressRowState }>>(() =>
+  PROGRESS_STEPS.map((s) => ({
+    ...s,
+    state: (pipeline.done.includes(s.id) ? 'done' : pipeline.step === s.id ? 'current' : 'pending') as ProgressRowState,
+  })),
+);
+
+/** 全部完成（step 回 idle）或解析轮次结束（step 停在 think）2 秒后自动收起进度卡；
+ *  触发回调时若新一轮已在推进（busy）或步骤已前进，则跳过复位，避免误清新一轮进度 */
+let progressCollapseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleProgressCollapse(): void {
+  clearProgressCollapse();
+  const atStep = pipeline.step;
+  progressCollapseTimer = setTimeout(() => {
+    progressCollapseTimer = null;
+    if (!pipeline.busy && pipeline.step === atStep) resetPipeline();
+  }, 2000);
+}
+
+function clearProgressCollapse(): void {
+  if (progressCollapseTimer !== null) {
+    clearTimeout(progressCollapseTimer);
+    progressCollapseTimer = null;
+  }
+}
+
+watch(
+  () => pipeline.step,
+  (step) => {
+    if (step === 'idle' || step === 'think') scheduleProgressCollapse();
+    else clearProgressCollapse();
+  },
+);
+
+onUnmounted(clearProgressCollapse);
 
 // ---------------------------------------------------------------------------
 // P2.3：重复组绑定 / ambiguous 选择 / missing 补录 → 二次 resolve
@@ -511,6 +593,7 @@ async function confirmFill(): Promise<void> {
   }
   filling.value = true;
   error.value = null;
+  beginStep('act', '正在填写…'); // 2.3 执行（进度时间线，任务书 目标1）
   try {
     const res = await requestBackground({
       type: 'AR_FILL',
@@ -524,6 +607,7 @@ async function confirmFill(): Promise<void> {
       },
     });
     if (!res.ok) {
+      failStep('act', res.error);
       if (!handleAuthError(res.code)) error.value = res.error;
       return;
     }
@@ -531,6 +615,7 @@ async function confirmFill(): Promise<void> {
       fillItems.value = res.items;
       reportStats.value = res.report?.stats ?? {};
       view.value = 'report';
+      finishStep('act'); // 报告视图后完成 → 时间线全绿回 idle（2s 后自动收起进度卡）
       // P4.4（用户决策 2026-11-02）：填充全部成功（failed=0 且 stale=0）→ 自动点页面「保 存」。
       // 失败/过期则不动页面，提示用户手动保存；投递/预览仍绝不点击。
       const stats = reportStats.value;
@@ -626,7 +711,10 @@ onMounted(() => {
   void loadState().then(() => {
     if (!needAuth.value) {
       void loadProfiles();
-      void load(false);
+      // 打开自动推进（任务书 目标2）：面板已开着（含「先开面板、授权状态后就绪」的竞态）则补触发；
+      // 面板关闭时等 toggle 的「关→开」再触发。此前的 load(false) 自启解析移除：
+      // 页面 load 自启解析已由 content.ts boot 承担（interactive=false），面板只在打开时自动推进。
+      if (open.value) maybeAutoAdvance();
     }
   });
 });
@@ -684,6 +772,15 @@ onMounted(() => {
             {{ p.name }}{{ p.is_default ? '（默认）' : '' }}
           </option>
         </select>
+      </div>
+
+      <!-- 流水线进度（任务书 目标1，pipeline-spec §0）：步骤时间线；全部完成 2s 后自动收起 -->
+      <div v-if="pipeline.busy || pipeline.done.length" class="ar-progress">
+        <div v-for="row in progressRows" :key="row.id" class="ar-progress-row" :class="'ar-progress-' + row.state">
+          <span class="ar-progress-dot">{{ row.state === 'done' ? '✓' : row.state === 'current' ? '⋯' : '○' }}</span>
+          <span class="ar-progress-name">{{ row.name }}</span>
+          <span v-if="row.state === 'current' && pipeline.detail" class="ar-progress-detail">{{ pipeline.detail }}</span>
+        </div>
       </div>
 
       <div v-if="error" class="ar-error">{{ error }}</div>
@@ -746,7 +843,8 @@ onMounted(() => {
           <button
             class="ar-btn ar-btn-primary"
             type="button"
-            :disabled="resolving"
+            :disabled="resolving || loading || (summary?.stats.fieldCount ?? 0) === 0"
+            :title="matchBtnTitle"
             @click="startResolve"
           >
             {{ resolving ? '匹配中…' : '开始智能匹配' }}

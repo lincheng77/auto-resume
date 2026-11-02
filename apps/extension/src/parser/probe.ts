@@ -248,20 +248,32 @@ async function probeOne(field: ParsedField, doc: Document): Promise<SelectOption
  * 目标 = panel_select / region_cascade 且 options 为空的字段；顺序探查，每两个控件间
  * sleep ~120ms；总预算 ~10s 或最多 40 个控件，超出的跳过（probe 标 failed +
  * 'budget_exceeded'）。任何单字段失败不影响后续字段（失败降级 = 「选项未知」）。
+ *
+ * onProgress（任务书 目标1 新增，可选；保持既有两参调用兼容）：每完成一个控件
+ * （无论成功/失败降级/预算跳过，都算「完成一个」）回调一次 (done, total)，
+ * total = 目标控件数——content.ts 用它更新流水线进度 detail「选项探查 done/total」。
  */
-export async function probeFieldCapabilities(fields: ParsedField[], doc: Document): Promise<void> {
+export async function probeFieldCapabilities(
+  fields: ParsedField[],
+  doc: Document,
+  onProgress?: (done: number, total: number) => void,
+): Promise<void> {
   const targets = (fields ?? []).filter(
     (f) =>
       (f.control.type === 'panel_select' || f.control.type === 'region_cascade') &&
       !(f.control.options && f.control.options.length > 0),
   );
+  const total = targets.length;
   const start = Date.now();
   let attempted = 0;
+  let completed = 0;
   for (const field of targets) {
     if (attempted >= PROBE_MAX_FIELDS || Date.now() - start >= PROBE_BUDGET_MS) {
       // 预算/数量护栏：不再打开任何弹层，只标记（§4.2 降级：选项未知，后端目录枚举兜底）
       field.control.options = field.control.options ?? [];
       field.control.probe = { ok: false, error: 'budget_exceeded' };
+      completed += 1;
+      onProgress?.(completed, total);
       continue;
     }
     attempted += 1;
@@ -277,6 +289,8 @@ export async function probeFieldCapabilities(fields: ParsedField[], doc: Documen
         e,
       );
     }
+    completed += 1;
+    onProgress?.(completed, total);
     if (attempted < targets.length) await sleep(PROBE_GAP_MS);
   }
 }

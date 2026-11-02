@@ -6,6 +6,8 @@
 //   - panel.ts   日期数值等价（dateEquivalent，FIX-A：executor 回读与 fillZhaopinDate 共用）
 //   - probe.ts   能力探针纯提取函数（extractSelectOptions / extractCascadeFirstLevel，P4.5：
 //                jsdom 弹层片段 → 选项清单，断言 disabled 项/空白文本过滤与页面顺序）
+//   - probe.ts   probeFieldCapabilities onProgress 进度回调（任务书 目标1：3 目标字段 → 3 次回调
+//                done=1,2,3 / total=3；失败降级也算「完成一个控件」）
 //   - marks.ts   可视化标记（P4.5 T1，「有配方」判定集 / 类型短名映射 / 无 .el-form-item 回退；
 //                jsdom 片段测 apply/clear 往返零残留与 setMarks 开关入口）
 //   - zhaopin-campus.ts  分区映射（SECTION_MAP / lookupSection / normalizeSectionName）
@@ -297,6 +299,52 @@ eq(
 );
 eq('extractCascadeFirstLevel 空面板 → []', probe.extractCascadeFirstLevel(frag('<div class="s-cascader__panel"></div>')), []);
 eq('extractCascadeFirstLevel null 容错 → []', probe.extractCascadeFirstLevel(null), []);
+
+// 4b-2) probeFieldCapabilities onProgress 进度回调（任务书 目标1：面板「选项探查 done/total」数据源）。
+// jsdom/node 无真实弹层（closeAllPoppers 依赖全局 document，node 环境缺失 → 每个控件走失败降级路径），
+// 但失败/成功/预算跳过都算「完成一个控件」→ 3 个目标字段必须恰好回调 3 次：done=1,2,3、total=3。
+{
+  const progressRoot = domDocument.createElement('div');
+  progressRoot.id = 'probe-progress-root';
+  progressRoot.innerHTML = `
+  <div>
+    <input id="pj-1" type="text" />
+    <input id="pj-2" type="text" />
+    <input id="pj-3" type="text" />
+  </div>`;
+  domDocument.body.appendChild(progressRoot);
+  const probeTarget = (fieldId, type, selector) => ({
+    fieldId,
+    label: fieldId,
+    keyCandidates: [],
+    control: { type, required: false },
+    locator: { strategy: 'css', selector, framePath: [] },
+    current_value: null,
+    labelSource: 'id',
+  });
+  const PROGRESS_FIELDS = [
+    probeTarget('f_p001', 'panel_select', '#pj-1'),
+    probeTarget('f_p002', 'region_cascade', '#pj-2'),
+    probeTarget('f_p003', 'panel_select', '#pj-3'),
+  ];
+  const calls = [];
+  const origWarn = console.warn;
+  console.warn = () => {}; // 探查失败降级告警在本用例属预期（无真实弹层），静音保持输出干净
+  try {
+    await probe.probeFieldCapabilities(PROGRESS_FIELDS, domDocument, (done, total) => calls.push([done, total]));
+  } finally {
+    console.warn = origWarn;
+  }
+  eq('probeFieldCapabilities onProgress 回调 3 次（3 目标字段各一次）', calls.length, 3);
+  eq('onProgress 参数序列 done=1,2,3 / total=3', calls, [[1, 3], [2, 3], [3, 3]]);
+  check(
+    '探查失败降级：options 保持空数组且 probe.ok=false（失败也算完成、照常回调）',
+    PROGRESS_FIELDS.every(
+      (f) => Array.isArray(f.control.options) && f.control.options.length === 0 && f.control.probe?.ok === false,
+    ),
+  );
+  domDocument.body.removeChild(progressRoot);
+}
 
 // ---------------------------------------------------------------------------
 // 4c) 可视化标记（P4.5 T1 marks.ts：pipeline-spec §4.3。

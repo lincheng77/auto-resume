@@ -16,6 +16,7 @@ import type { ParseSummary } from '../src/parser/types';
 import { MSG_PREFIX, type ContentRequest, type ContentResponse, type FillValue, type ReportItem } from '../src/messaging';
 import { executeFill } from '../src/fill/executor';
 import { mountPanel } from '../src/panel/mount';
+import { beginStep, failStep, finishStep, pipeline, resetPipeline } from '../src/panel/progress';
 
 export default defineContentScript({
   // P4.1：追加智联校园网申域名（wxt.config.ts host_permissions 同步增加）
@@ -26,19 +27,50 @@ export default defineContentScript({
 
     /**
      * 解析当前页面（走适配器注册表）。
-     * - interactive=true（用户点「解析/重新解析」）：平台适配器先进编辑态再解析；
-     *   解析后追加能力探针（probeFieldCapabilities：只读枚举下拉/地址首层选项清单）
+     * - interactive=true（用户点「解析/重新解析」或面板打开自动推进）：平台适配器先进编辑态再解析；
+     *   解析后追加能力探针（probeFieldCapabilities：只读枚举下拉/地址首层选项清单）；
+     *   并按 pipeline-spec §0 顺序上报流水线进度（面板与 content 同 bundle，直接更新 progress store）
      * - interactive=false（load 自启 / AR_FILL 前的 staleness 复查）：只解析当前 DOM，
      *   不主动改页面状态（智联只读卡片上解析出 0 字段属预期，用户点「重新解析」即进编辑态），
-     *   绝不做能力探针（填充即将执行，不能开弹层干扰）
+     *   绝不做能力探针（填充即将执行，不能开弹层干扰），也不动进度 store
      */
     const parseNow = async (opts: { interactive?: boolean } = {}): Promise<ParseSummary> => {
       const adapter = getAdapter();
-      if (opts.interactive && adapter.enterEdit) {
-        // 智联模式：「解析」动作 = 进入编辑态 → 解析编辑表单（adapter-zhaopin-campus.md §6.1）
-        await adapter.enterEdit();
+      const interactive = !!opts.interactive;
+      if (interactive) {
+        // 流水线进度（pipeline-spec §0）：第0步站点识别 → 第1步大项识别 → 第2步进入编辑 → 2.1 解析/探查/标记
+        resetPipeline();
+        beginStep('site', adapter.id);
+        finishStep('site');
+        beginStep('sections'); // 分区名详情需适配器暴露分区清单接口，暂无，按任务书省略 detail
       }
-      const summary = adapter.parse(document);
+      if (interactive && adapter.enterEdit) {
+        // 智联模式：「解析」动作 = 进入编辑态 → 解析编辑表单（adapter-zhaopin-campus.md §6.1）
+        finishStep('sections');
+        beginStep('enter-edit', '点击「编辑」进入编辑态…');
+        try {
+          await adapter.enterEdit();
+        } catch (e) {
+          failStep('enter-edit', e instanceof Error ? e.message : String(e));
+          throw e;
+        }
+        finishStep('enter-edit');
+      } else if (interactive) {
+        finishStep('sections'); // 适配器无 enterEdit：大项识别后直接进解析
+      }
+      let summary: ParseSummary;
+      if (interactive) {
+        beginStep('parse');
+        try {
+          summary = adapter.parse(document);
+        } catch (e) {
+          failStep('parse', e instanceof Error ? e.message : String(e));
+          throw e;
+        }
+        finishStep('parse');
+      } else {
+        summary = adapter.parse(document);
+      }
       if (adapter.readCardMissing) {
         try {
           // 页面侧缺失信号（只读卡片值为 -- 的标签），面板标注「页面显示未填」
@@ -47,22 +79,31 @@ export default defineContentScript({
           // 缺失信号读取失败不阻塞解析主流程
         }
       }
-      if (opts.interactive) {
+      if (interactive) {
         // P4.5 能力探针（pipeline-spec §4.2）：仅交互式解析（用户点「解析/重新解析」）后
         // 对 panel_select / region_cascade 只读枚举选项清单（打开→读取→关闭，不改表单值）。
         // auto-parse/staleness 复查（interactive:false）绝不探查——填充即将执行，不能开弹层干扰。
+        // onProgress → 进度 detail「选项探查 done/total」（探查约 10s，让用户看到在动）
+        beginStep('probe', '选项探查中…');
         try {
-          await probeFieldCapabilities(summary.fields, document);
+          await probeFieldCapabilities(summary.fields, document, (done, total) => {
+            pipeline.detail = `选项探查 ${done}/${total}`;
+          });
+          finishStep('probe');
         } catch (e) {
           // 探针整体异常不阻塞解析主流程（单字段失败已在探针内部降级标记）
+          failStep('probe', '选项探查异常（已跳过，不影响解析）');
           console.warn('[auto-resume] 能力探针异常（不阻塞解析）：', e);
         }
         // P4.5 可视化标记（pipeline-spec §4.3）：探针之后执行（探针开关弹层不影响已加的标记类），
         // 只给「有配方」字段加类/注入 style/设 data-*（红线：不触发事件、不改表单值）；失败不阻塞解析。
+        beginStep('marks');
         try {
           const marked = applyFieldMarks(summary.fields, document);
+          finishStep('marks', `标记 ${marked} 项`);
           console.info(`[auto-resume] 可视化标记：${marked}/${summary.fields.length} 个字段（ar-mark-ok）`);
         } catch (e) {
+          failStep('marks', '标记失败（不阻塞解析）');
           console.warn('[auto-resume] 可视化标记失败（不阻塞解析）：', e);
         }
       }
