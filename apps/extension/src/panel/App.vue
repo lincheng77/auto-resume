@@ -411,6 +411,23 @@ async function confirmFill(): Promise<void> {
     extraSelected.push(a.fieldId);
     if (fieldOf(a.fieldId)?.current_value) extraOverrides.push(a.fieldId); // 显式补录=确认覆盖
   }
+  // P4.4 UX 修正：「存到资料」= 入库 + 本次也填上（此前必须先点「重新匹配」才能填，反直觉）。
+  // 保存失败则中止本次填充并报错，避免"没存上却填了"造成记忆偏差。
+  for (const s of profileSaves.value) {
+    const field = fieldOf(s.fieldId);
+    const recordId = (field?.groupId ? bindings.value[field.groupId] : '') || null;
+    const res = await requestBackground({
+      type: 'AR_SAVE_FIELD',
+      payload: { fieldKey: s.fieldKey, recordId, value: s.value, saveToProfile: true },
+    });
+    if (!res.ok) {
+      if (!handleAuthError(res.code)) error.value = `保存「${s.fieldKey}」失败：${res.error}`;
+      return;
+    }
+    adhoc[s.fieldId] = s.value;
+    extraSelected.push(s.fieldId);
+    if (fieldOf(s.fieldId)?.current_value) extraOverrides.push(s.fieldId);
+  }
   filling.value = true;
   error.value = null;
   try {
