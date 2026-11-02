@@ -21,6 +21,7 @@ import type {
   FillResolveResponse,
   FillValue,
   GroupBinding,
+  ProfileBrief,
   RecordSummary,
   ReportItem,
   ResolveResultItem,
@@ -37,6 +38,8 @@ const filling = ref(false);
 const error = ref<string | null>(null);
 const summary = ref<ParseSummary | null>(null);
 const authState = ref<ExtAuthState | null>(null);
+/** 档案切换下拉选项（AR_LIST_PROFILES）；空 = 未连接或无档案 */
+const profiles = ref<ProfileBrief[]>([]);
 const view = ref<View>('parse');
 const resolve = ref<FillResolveResponse | null>(null);
 const profileId = ref<string | null>(null);
@@ -73,6 +76,16 @@ async function loadState(): Promise<void> {
   }
 }
 
+/** 档案下拉选项（连接后/打开面板时刷新）；profileId 以服务端校验结果为准 */
+async function loadProfiles(): Promise<void> {
+  const res = await requestBackground({ type: 'AR_LIST_PROFILES' });
+  if (!res.ok) return;
+  if ('profiles' in res) {
+    profiles.value = res.profiles;
+    if (res.profileId) profileId.value = res.profileId;
+  }
+}
+
 async function connect(): Promise<void> {
   connecting.value = true;
   error.value = null;
@@ -85,9 +98,40 @@ async function connect(): Promise<void> {
     if ('state' in res) {
       authState.value = { connected: res.state.connected, exp: res.state.exp };
     }
+    await loadProfiles();
   } finally {
     connecting.value = false;
   }
+}
+
+/** 当前档案展示名（下拉选项里的名称；列表没拿到时退化为 id 前 8 位） */
+const profileName = computed(
+  () => profiles.value.find((p) => p.id === profileId.value)?.name ?? (profileId.value ? profileId.value.slice(0, 8) : '?'),
+);
+
+/** 切换档案：记住选择 → 清空匹配态 → 回解析视图；已有解析结果则自动重新匹配，立即看到新档案的值 */
+async function onSwitchProfile(e: Event): Promise<void> {
+  const id = (e.target as HTMLSelectElement).value;
+  if (!id || id === profileId.value) return;
+  const res = await requestBackground({ type: 'AR_SELECT_PROFILE', payload: { profileId: id } });
+  if (!res.ok) {
+    if (!handleAuthError(res.code)) error.value = res.error;
+    return;
+  }
+  profileId.value = id;
+  resolve.value = null;
+  fillItems.value = [];
+  reportStats.value = {};
+  bindings.value = {};
+  bindingsDirty.value = false;
+  pendingRematch.value = [];
+  missingInput.value = {};
+  missingSaveMode.value = {};
+  pageSaveState.value = 'idle';
+  pageSaveMsg.value = '';
+  error.value = null;
+  view.value = 'parse';
+  if (summary.value) void startResolve();
 }
 
 async function load(run: boolean): Promise<void> {
@@ -497,13 +541,13 @@ const parsedAtText = computed<string>(() => {
 
 function previewValue(v: string | null): string {
   if (v == null || v === '') return '';
-  return v.length > 14 ? `${v.slice(0, 14)}…` : v;
+  return v.length > 20 ? `${v.slice(0, 20)}…` : v;
 }
 
 function displayValue(item: ResolveResultItem): string {
   if (!item.value) return '';
   const s = valueToInputString(item.value);
-  return s.length > 18 ? `${s.slice(0, 18)}…` : s;
+  return s.length > 24 ? `${s.slice(0, 24)}…` : s;
 }
 
 function countBy(items: ReportItem[], status: string): number {
@@ -540,7 +584,10 @@ const expiresText = computed<string>(() => {
 
 onMounted(() => {
   void loadState().then(() => {
-    if (!needAuth.value) void load(false);
+    if (!needAuth.value) {
+      void loadProfiles();
+      void load(false);
+    }
   });
 });
 </script>
@@ -576,6 +623,16 @@ onMounted(() => {
           <button class="ar-btn ar-btn-ghost" type="button" @click="open = false">收起</button>
         </div>
       </header>
+
+      <!-- 档案切换：连接后始终可见（此前无法切换简历） -->
+      <div v-if="!needAuth && profiles.length" class="ar-profile">
+        <label class="ar-profile-label" for="ar-profile-select">档案</label>
+        <select id="ar-profile-select" class="ar-select" :value="profileId ?? ''" @change="onSwitchProfile">
+          <option v-for="p in profiles" :key="p.id" :value="p.id">
+            {{ p.name }}{{ p.is_default ? '（默认）' : '' }}
+          </option>
+        </select>
+      </div>
 
       <div v-if="error" class="ar-error">{{ error }}</div>
 
@@ -649,7 +706,7 @@ onMounted(() => {
       <!-- ② 思考：匹配预览 -->
       <template v-else-if="view === 'plan' && resolve">
         <div class="ar-meta">
-          使用档案 <code>{{ profileId || '?' }}</code>
+          使用档案 <b>{{ profileName }}</b>
           <span v-if="expiresText" class="ar-time">方案 {{ expiresText }} 前有效</span>
         </div>
 

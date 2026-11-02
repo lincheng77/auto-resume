@@ -14,6 +14,7 @@ import {
   type ContentResponse,
   type FillCommand,
   type FillResolveResponse,
+  type ProfileBrief,
   type RecordSummary,
   type ReportItem,
   type SaveFieldPayload,
@@ -86,6 +87,10 @@ async function route(msg: BackgroundRequest, sender?: unknown): Promise<Backgrou
       return await handleResolve(msg.summary, msg.bindings);
     case 'AR_SAVE_FIELD':
       return await handleSaveField(msg.payload as SaveFieldPayload);
+    case 'AR_LIST_PROFILES':
+      return await handleListProfiles();
+    case 'AR_SELECT_PROFILE':
+      return await handleSelectProfile((msg.payload as { profileId: string }).profileId);
     case 'AR_FILL':
       return await handleFill(msg.payload as FillCommand);
     case 'AR_SAVE_PAGE':
@@ -182,14 +187,63 @@ async function handleSaveField(payload: SaveFieldPayload): Promise<BackgroundRes
   }
 }
 
-/** 从 storage 记住的选择取 profile_id；没有则取默认档案并记住 */
+/** 该用户全部档案简要（id/名称/是否默认），面板切换下拉与档案选择校验共用 */
+async function fetchProfileBriefs(token: string): Promise<ProfileBrief[]> {
+  const rows = await request<Array<{ id: string; name: string; is_default: boolean }>>('/profiles', { token });
+  return rows.map((p) => ({ id: p.id, name: p.name, is_default: p.is_default }));
+}
+
+// ---------------------------------------------------------------------------
+// 档案切换：面板下拉列出档案 / 记住选择（此前档案选择一旦记住就无法更换）
+// ---------------------------------------------------------------------------
+
+async function handleListProfiles(): Promise<BackgroundResponse> {
+  const token = await getToken();
+  if (!token) {
+    return { ok: false, error: '尚未连接资料中心，请先在面板中连接', code: 'NOT_CONNECTED' };
+  }
+  try {
+    const profiles = await fetchProfileBriefs(token);
+    const { profile_id: stored } = await browser.storage.local.get(PROFILE_KEY);
+    // 记住的选择已被删除时不回传，避免面板下拉停在被删档案上
+    const profileId = typeof stored === 'string' && profiles.some((p) => p.id === stored) ? stored : null;
+    return { ok: true, profiles, profileId };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) {
+      return { ok: false, error: '扩展令牌已失效，请重新连接', code: 'AUTH_EXPIRED' };
+    }
+    throw e;
+  }
+}
+
+async function handleSelectProfile(profileId: string): Promise<BackgroundResponse> {
+  const token = await getToken();
+  if (!token) {
+    return { ok: false, error: '尚未连接资料中心，请先在面板中连接', code: 'NOT_CONNECTED' };
+  }
+  try {
+    const profiles = await fetchProfileBriefs(token);
+    if (!profiles.some((p) => p.id === profileId)) {
+      return { ok: false, error: '档案不存在或已被删除' };
+    }
+    await browser.storage.local.set({ [PROFILE_KEY]: profileId });
+    return { ok: true, profiles, profileId };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) {
+      return { ok: false, error: '扩展令牌已失效，请重新连接', code: 'AUTH_EXPIRED' };
+    }
+    throw e;
+  }
+}
+
+/** 从 storage 记住的选择取 profile_id；选择已失效/被删则回退默认档案并记住（否则 resolve 404） */
 async function ensureProfileId(token: string): Promise<string> {
-  const { profile_id: stored } = await browser.storage.local.get(PROFILE_KEY);
-  if (typeof stored === 'string' && stored) return stored;
   const profiles = await request<Array<{ id: string; name: string; is_default: boolean }>>('/profiles', { token });
   if (!profiles.length) {
     throw new Error('资料中心还没有档案，请先在管理站创建档案');
   }
+  const { profile_id: stored } = await browser.storage.local.get(PROFILE_KEY);
+  if (typeof stored === 'string' && profiles.some((p) => p.id === stored)) return stored;
   const chosen = profiles.find((p) => p.is_default) ?? profiles[0]!;
   await browser.storage.local.set({ [PROFILE_KEY]: chosen.id });
   return chosen.id;

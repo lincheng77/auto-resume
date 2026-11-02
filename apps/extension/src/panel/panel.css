@@ -48,7 +48,8 @@
   right: 16px;
   bottom: 16px;
   z-index: 2147483647;
-  width: 330px;
+  width: 380px;
+  max-width: calc(100vw - 24px);
   max-height: 72vh;
   display: flex;
   flex-direction: column;
@@ -119,6 +120,28 @@
   word-break: break-all;
 }
 
+/* ---------- 档案切换条 ---------- */
+
+.ar-profile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #f0f1f3;
+  background: #fbfcfd;
+}
+
+.ar-profile-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #4e5969;
+}
+
+.ar-profile .ar-select {
+  flex: 1;
+  min-width: 0;
+}
+
 .ar-loading {
   padding: 16px 12px;
   color: #86909c;
@@ -187,6 +210,12 @@
   white-space: nowrap;
 }
 
+/* flex 行内（ar-check）标签可收缩省略，不再把值列挤窄（面板挤压修复） */
+.ar-check .ar-label {
+  flex: 1;
+  min-width: 0;
+}
+
 .ar-req {
   color: #d92d20;
   font-style: normal;
@@ -222,7 +251,7 @@
   border: 1px solid #eceef1;
   border-radius: 4px;
   padding: 0 5px;
-  max-width: 140px;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -343,7 +372,8 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 110px;
+  max-width: 150px;
+  flex-shrink: 0;
 }
 
 .ar-tag-override {

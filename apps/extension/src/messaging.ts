@@ -73,6 +73,13 @@ export interface ReportAck {
   stats: Record<string, number>;
 }
 
+/** 面板档案切换下拉用的档案简要信息（background 经 GET /profiles 取得） */
+export interface ProfileBrief {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
+
 /** resolve 响应的 group_bindings 条目（docs/form-protocol.md §2） */
 export interface GroupBinding {
   group_id: string;
@@ -135,7 +142,9 @@ export type BackgroundRequest =
   | { type: 'AR_CONNECT' } // 发起扩展授权
   | { type: 'AR_GET_STATE' } // 查询授权/档案状态
   | { type: 'AR_RESOLVE'; summary: ParseSummary; bindings?: Record<string, string> } // 组 resolve 请求；bindings = groupId → recordId（二次 resolve）
-  | { type: 'AR_SAVE_FIELD'; payload: SaveFieldPayload }; // 现场补录存资料（P2.3）
+  | { type: 'AR_SAVE_FIELD'; payload: SaveFieldPayload } // 现场补录存资料（P2.3）
+  | { type: 'AR_LIST_PROFILES' } // 面板档案切换：列出档案 + 当前记住的选择
+  | { type: 'AR_SELECT_PROFILE'; payload: { profileId: string } }; // 面板切换档案并记住
 
 export type BackgroundResponse =
   | { ok: true; summary: ParseSummary; items?: ReportItem[] } // AR_PARSE_*
@@ -149,6 +158,7 @@ export type BackgroundResponse =
     } // AR_RESOLVE
   | { ok: true; items: ReportItem[]; report?: ReportAck } // AR_FILL
   | { ok: true; revision: number } // AR_SAVE_FIELD
+  | { ok: true; profiles: ProfileBrief[]; profileId: string | null } // AR_LIST_PROFILES / AR_SELECT_PROFILE
   | { ok: true; saved: true } // AR_SAVE_PAGE（P4.4：自动点页面「保 存」成功）
   | { ok: false; error: string; code?: string };
 
