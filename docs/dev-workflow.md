@@ -37,6 +37,7 @@
 | 5 | P3.1 | 监督者任务书两处瑕疵：①文件路径写错（app/api/v1/ 实为 app/routers/）②条款自相矛盾（sensitive 不列入 vs 验收要求 phone/family 必填出现） | 任务书凭记忆写，未对照仓库现状 | 整改：任务书下发前 grep 确认路径与文件名；互斥条款先自查。裁定落定：**缺失清单=必填优先（必填必列，可选敏感不催填）**；merge 二级口径=无名称值记录按 sort_order 顺序一对一配对（每条至多一次），已实现于 1132aab |
 | 6 | P3.2/P4.1 并行部署 | 监督者部署两连错：①`build api web` 漏了 **migrate**（同 Dockerfile 但独立镜像，旧镜像无 0003 脚本，alembic 显示 0002(head) 却无报错）②迁移与启动用 `;` 串联，迁移失败照样启动 → api 崩溃循环 | 对 compose "同上下文=同镜像" 的误判 | 整改：**部署命令模板固定为 `docker compose build api migrate web && docker compose run --rm migrate && docker compose up -d`**（&& 串联 + 永远显式 build migrate）；另：missing 态的字段 key 在 `missing_field_key`，不在 `source.field_key`（复核断言又踩一次） |
 | 7 | P4.4/FIX-C | **执行者停摆**：Start Plan 免费额度 2026-11-02 09:00 到期 → dev-flash 供应商不可用；且会话内改 dev-flash.md 的 model 不生效（注册表会话级缓存，同事故前科） | 供应商额度有到期时间，未提前跟踪 | ① dev-flash.md 已改指向 `bigmodel-api/GLM-5.3-Flash`（用户自有额度），**需重启会话一次生效**；② 本次两任务由主会话直执（任务书已备好，机械执行），标记于提交信息；③ 整改：规划者应跟踪供应商配额到期日，到期前提醒用户 |
+| 8 | P4.4 后 E2E | **E2E 路由 bug**：background 用 `tabs.query({active,currentWindow})` 定位转发目标，launchWebAuthFlow 授权弹窗留下多窗口痕迹后定位到 edge://extensions，报 NO_CONTENT_SCRIPT——首次真实浏览器 E2E 才暴露，jsdom 单测覆盖不到 MV3 tabs API | 路由依据窗口选择器而非消息来源（sender） | ① **扩展内消息路由一律优先 sender.tab.id**（forwardToTab 热修，commit 443f2fe；主会话 E2E 热修 25 行超出 ≤10 行惯例，流程违规记一笔）；② FIX-D 补回归测试 apps/extension/scripts/background-routing-unit.mjs（browser 桩注入，node 直跑） |
 
 ## 6. 并行模式（P3.2/P4.1 起启用）
 

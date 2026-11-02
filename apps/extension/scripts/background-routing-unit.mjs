@@ -46,33 +46,6 @@ const browserStub = {
 globalThis.browser = browserStub;
 
 // ---------------------------------------------------------------------------
-// esbuild 打包 background.ts（同 drivers-unit.mjs 打包法），导入被测函数
-// ---------------------------------------------------------------------------
-
-const build = await esbuild.build({
-  entryPoints: [path.join(extensionRoot, 'entrypoints', 'background.ts')],
-  bundle: true,
-  format: 'esm',
-  platform: 'neutral',
-  write: false,
-  logLevel: 'silent',
-});
-const outfile = path.join(outDir, 'background-routing.unit.mjs');
-writeFileSync(outfile, build.outputFiles[0].text);
-const bg = await import(pathToFileURL(outfile).href);
-
-check('bundle 导出 forwardToTab', typeof bg.forwardToTab === 'function');
-check('bundle 导出 forwardToTabId', typeof bg.forwardToTabId === 'function');
-
-/** 每个用例前重置桩行为与调用记录 */
-function arrange({ active = [], onSend = null } = {}) {
-  activeTabs = active;
-  sendMessageImpl = onSend;
-  calls.query.length = 0;
-  calls.send.length = 0;
-}
-
-// ---------------------------------------------------------------------------
 // 极简断言
 // ---------------------------------------------------------------------------
 
@@ -96,6 +69,39 @@ function eq(name, actual, expected) {
     failures.push(`  - ${name}: 期望 ${b}，实际 ${a}`);
   }
 }
+
+// ---------------------------------------------------------------------------
+// esbuild 打包 background.ts（同 drivers-unit.mjs 打包法），导入被测函数
+// ---------------------------------------------------------------------------
+
+const build = await esbuild.build({
+  entryPoints: [path.join(extensionRoot, 'entrypoints', 'background.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  // neutral 平台默认 mainFields 不含 main，而 wxt 的依赖 @wxt-dev/browser 只有 main 字段
+  mainFields: ['module', 'main'],
+  write: false,
+  logLevel: 'silent',
+});
+const outfile = path.join(outDir, 'background-routing.unit.mjs');
+writeFileSync(outfile, build.outputFiles[0].text);
+const bg = await import(pathToFileURL(outfile).href);
+
+check('bundle 导出 forwardToTab', typeof bg.forwardToTab === 'function');
+check('bundle 导出 forwardToTabId', typeof bg.forwardToTabId === 'function');
+
+/** 每个用例前重置桩行为与调用记录 */
+function arrange({ active = [], onSend = null } = {}) {
+  activeTabs = active;
+  sendMessageImpl = onSend;
+  calls.query.length = 0;
+  calls.send.length = 0;
+}
+
+// ---------------------------------------------------------------------------
+// 用例
+// ---------------------------------------------------------------------------
 
 const NO_CS = 'NO_CONTENT_SCRIPT：当前页面未注入脚本（仅匹配 localhost/127.0.0.1）';
 
