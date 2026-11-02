@@ -58,7 +58,7 @@ P0 验收：字段 key 唯一；字段与重复模板可程序统计；枚举/�
 
 ## P4：首个平台适配（已定：智联招聘·校园网申）
 
-目标平台 `xiaoyuan.zhaopin.com/scrd/resume2`，调研结论见 `docs/adapter-zhaopin-campus.md`：分区切换+两态卡片（只读⇄编辑）结构、全自定义控件（下拉/日期/级联均为 textbox 弹面板，无原生控件）、只读卡 `--` 可作缺失/验证信号、混合经历分区需按类型分流。实现 `detect / parse / resolveTarget / fill / verify`，建立支持矩阵与登录态脱敏夹具。「保存」默认由用户手动点击；「立即投递」「预览」永不点击。
+目标平台 `xiaoyuan.zhaopin.com/scrd/resume2`，调研结论见 `docs/adapter-zhaopin-campus.md`：分区切换+两态卡片（只读⇄编辑）结构、全自定义控件（下拉/日期/级联均为 textbox 弹面板，无原生控件）、只读卡 `--` 可作缺失/验证信号、混合经历分区需按类型分流。实现 `detect / parse / resolveTarget / fill / verify`，建立支持矩阵与登录态脱敏夹具。「保 存」由 saveForm() 在填充全部成功后自动点击（用户决策 2026-11-02）；「立即投递」「预览」永不点击。
 
 ## P5：部署交付
 
