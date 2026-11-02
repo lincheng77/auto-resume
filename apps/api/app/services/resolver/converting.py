@@ -9,6 +9,7 @@
 返回 (ok, value | reason)。失败时第二个元素是给人看的 reason 字符串。
 """
 import re
+import unicodedata
 from datetime import date, datetime
 
 _DATE_FORMATS = (
@@ -52,8 +53,40 @@ def _number_to_str(n: float) -> str:
     return f"{n:.6f}".rstrip("0").rstrip(".")
 
 
+_PAREN_RE = re.compile(r"[（(][^（）()]*[）)]")
+
+# 值同义词表（2026-11-03 智联真站校准）：目录枚举值 ↔ 平台选项常见异写。
+# 只收「同一概念的公认写法差异」，显式人工维护，不做模糊近似（不猜红线）。
+_VALUE_SYNONYMS: list[tuple[str, str]] = [
+    ("本科", "大学本科"),
+    ("未生育", "未育"),
+    ("已生育", "已育"),
+    ("硕士研究生", "研究生"),
+]
+
+
+def _norm_option_text(s: str) -> str:
+    """选项/值比对归一化：NFKC → 去空白 → 去括注（政治面貌「中共党员（含预备党员）」↔「中共党员」）。"""
+    return _PAREN_RE.sub("", unicodedata.normalize("NFKC", s or "")).replace(" ", "")
+
+
+def _value_equiv(a: str, b: str) -> bool:
+    """枚举值等价：strip 精确 → 归一化（去括注）→ 同义词表（双向）。"""
+    if a == b:
+        return True
+    na, nb = _norm_option_text(a), _norm_option_text(b)
+    if na and na == nb:
+        return True
+    for x, y in _VALUE_SYNONYMS:
+        if (na == _norm_option_text(x) and nb == _norm_option_text(y)) or (
+            na == _norm_option_text(y) and nb == _norm_option_text(x)
+        ):
+            return True
+    return False
+
+
 def _match_option(options, value) -> str | None:
-    """在控件选项里找 label==value 或 value==value 的项，返回 option.value。"""
+    """在控件选项里找与 value 等价的项（精确 → 归一化 → 同义词），返回 option.value。"""
     wanted = str(value).strip()
     if not wanted:
         return None
@@ -62,7 +95,7 @@ def _match_option(options, value) -> str | None:
         ol = (opt.label or "").strip()
         if not ov and not ol:
             continue
-        if wanted in (ov, ol):
+        if _value_equiv(wanted, ov) or _value_equiv(wanted, ol):
             return ov or ol
     return None
 

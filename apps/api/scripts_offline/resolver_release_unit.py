@@ -89,6 +89,7 @@ except ModuleNotFoundError:
 
 from app.catalog import load_catalog  # noqa: E402
 from app.schemas.fill import ControlMeta, CurrentValue, OptionItem, ResolveField  # noqa: E402
+from app.services.resolver import converting as _cv  # noqa: E402
 from app.services.resolver import matching  # noqa: E402
 from app.services.resolver import pipeline  # noqa: E402
 
@@ -408,6 +409,26 @@ e7 = _build(make_field("e7", "最高学历", "panel_select", _edu_opts), REAL, p
 check("E7 ③ 口径不等 → missing",
       (e7.status, e7.missing_field_key), ("missing", "basics.highest_education"))
 check("E7 ③ 原因如实（不在控件选项中）", "不在控件选项中" in (e7.reason or ""), True)
+
+# ---------- Part F：值等价匹配（2026-11-03 智联真站校准，converting._value_equiv） ----------
+# 语义：精确相等 → 归一化（NFKC/去空白/去括注）→ 显式同义词表（本科↔大学本科、
+# 未生育↔未育、已生育↔已育、硕士研究生↔研究生）；表外不近似（不猜红线）。
+class _Opt:
+    def __init__(self, v, l):
+        self.value, self.label = v, l
+
+
+check("F1 政治面貌：中共党员 ↔ 中共党员（含预备党员）",
+      _cv._match_option([_Opt("团员", "团员"), _Opt("中共党员（含预备党员）", "中共党员（含预备党员）"), _Opt("群众", "群众")], "中共党员"),
+      "中共党员（含预备党员）")
+check("F2 学历：本科 ↔ 大学本科",
+      _cv._match_option([_Opt("大学本科", "大学本科"), _Opt("硕士研究生", "硕士研究生")], "本科"), "大学本科")
+check("F3 生育：未生育 ↔ 未育",
+      _cv._match_option([_Opt("已育", "已育"), _Opt("未育", "未育")], "未生育"), "未育")
+check("F4 证件类型：身份证精确命中",
+      _cv._match_option([_Opt("身份证", "身份证"), _Opt("其他", "其他")], "身份证"), "身份证")
+check("F5 不等值不命中（表外不近似）",
+      _cv._match_option([_Opt("是", "是"), _Opt("否", "否")], "未婚"), None)
 
 # ---------- 汇总 ----------
 failed = [r for r in results if not r[1]]

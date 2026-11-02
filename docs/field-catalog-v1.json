@@ -1,5 +1,5 @@
 {
-  "catalog_version": "1.1.1",
+  "catalog_version": "1.1.2",
   "updated_at": "2026-11-02",
   "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。调研底稿见 docs/field-dictionary-draft.md（其 400+ 为资料展开后的字段实例量级，非唯一字段数）。",
   "conventions": {
@@ -54,9 +54,9 @@
         { "key": "basics.league_join_date", "label": "入团时间", "type": "date", "null_semantics": "not_applicable" },
         { "key": "basics.marital_status", "label": "婚姻状况", "type": "enum", "values": ["未婚", "已婚", "离异", "丧偶"] },
         { "key": "basics.fertility_status", "label": "生育状况", "type": "enum", "values": ["未生育", "已生育"], "sensitive": true, "null_semantics": "not_applicable", "description": "银行/国企网申常见；来源：智联校园实测" },
-        { "key": "basics.id_card_type", "label": "证件类型", "type": "enum", "values": ["身份证", "护照", "港澳台通行证", "其他"], "sensitive": true },
+        { "key": "basics.id_card_type", "label": "证件类型", "type": "enum", "values": ["身份证", "护照", "港澳台通行证", "其他"], "sensitive": true, "aliases": ["证件号码类型", "证件种类"] },
         { "key": "basics.id_card_number", "label": "身份证号", "type": "string", "sensitive": true, "constraints": { "max_length": 32 }, "aliases": ["证件号码", "身份证号码"] },
-        { "key": "basics.residence_region", "label": "现居住地", "type": "region", "aliases": ["现居住地址", "居住地", "目前所在地"] },
+        { "key": "basics.residence_region", "label": "现居住地", "type": "region", "aliases": ["现居住地址", "居住地", "目前所在地", "现居住城市"] },
         { "key": "basics.residence_detail", "label": "现居住详细地址", "type": "string", "sensitive": true },
         { "key": "basics.home_address", "label": "家庭住址", "type": "string", "sensitive": true, "aliases": ["家庭地址", "家庭详细地址", "家庭通讯地址"], "description": "智联校园个人信息「家庭住址*」实测必填；与现居住详细地址分开维护" },
         { "key": "basics.native_place", "label": "籍贯", "type": "region", "aliases": ["籍贯（省市）"] },
