@@ -4,17 +4,21 @@
 //   - panel.ts   autocomplete 建议定位（bestSuggestion：精确>前缀>包含，P4.3 fillAutocomplete 纯函数内核）
 //   - panel.ts   地区路径拆段与等价（splitRegionPath / regionSegmentEquivalent / regionEquivalent）
 //   - panel.ts   日期数值等价（dateEquivalent，FIX-A：executor 回读与 fillZhaopinDate 共用）
+//   - probe.ts   能力探针纯提取函数（extractSelectOptions / extractCascadeFirstLevel，P4.5：
+//                jsdom 弹层片段 → 选项清单，断言 disabled 项/空白文本过滤与页面顺序）
 //   - zhaopin-campus.ts  分区映射（SECTION_MAP / lookupSection / normalizeSectionName）
 //   - zhaopin-campus.ts  学习经历行标签映射（EDU_ROW_ALIASES 快照，P4.3 仅常量+注释）
 // DOM 交互部分（openPanelSelect / fillAutocomplete / fillDateInput / fillRegionCascade / enterEdit /
-// enterSection 等）是依赖真实浏览器事件时序与布局的薄壳，按任务书不做 DOM 单测，
-// 由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations）。
+// probeFieldCapabilities 的开弹层流程等）是依赖真实浏览器事件时序与布局的薄壳，按任务书不做 DOM 单测，
+// 由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations /
+// probeExpectations）。
 // 用法：cd apps/extension && npm run test:drivers （或 node scripts/drivers-unit.mjs）
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import esbuild from 'esbuild';
+import { JSDOM } from 'jsdom';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const extensionRoot = path.resolve(here, '..'); // apps/extension
@@ -38,6 +42,17 @@ const build = async (entry, outfile) => {
 
 const panel = await build('src/drivers/panel.ts', 'panel.unit.mjs');
 const zhaopin = await build('src/adapters/zhaopin-campus.ts', 'zhaopin-campus.unit.mjs');
+const probe = await build('src/parser/probe.ts', 'probe.unit.mjs');
+
+// jsdom 环境（仅用于 probe 纯提取函数的弹层片段构造；无布局，提取函数按结构过滤、不做可见性判定）
+const dom = new JSDOM('<!doctype html><html><body></body></html>');
+const domDocument = dom.window.document;
+/** HTML 片段 → Element（取片段根元素） */
+function frag(html) {
+  const host = domDocument.createElement('div');
+  host.innerHTML = html.trim();
+  return host.firstElementChild;
+}
 
 // ---------------------------------------------------------------------------
 // 极简断言
@@ -188,6 +203,99 @@ check('dateEquivalent 月份越界(13月)不等价', !panel.dateEquivalent('1998
 check('dateEquivalent 日越界(32日)不等价', !panel.dateEquivalent('1998-07-32', '1998-07-15'));
 
 // ---------------------------------------------------------------------------
+// 4b) 能力探针纯提取函数（P4.5 probe.ts：jsdom 弹层片段 → 选项清单。
+//     只按结构过滤 disabled / 空白文本；「传入本次新弹出的可见弹层」由探针 DOM 流程保证）
+// ---------------------------------------------------------------------------
+
+// el-select 弹层（真站/夹具结构：.el-select-dropdown.el-popper > __list > __item），
+// 覆盖：正常项、.is-disabled、disabled 属性、纯空白项、首尾+内部空白、选中态项保留
+const SELECT_POPPER = frag(`
+<div class="el-select-dropdown el-popper" x-placement="bottom-start" style="display: block;">
+  <ul class="el-select-dropdown__list">
+    <li class="el-select-dropdown__item">专科</li>
+    <li class="el-select-dropdown__item is-disabled">中职（不可选）</li>
+    <li class="el-select-dropdown__item" disabled="disabled">停用学历</li>
+    <li class="el-select-dropdown__item">   </li>
+    <li class="el-select-dropdown__item">  硕士 研究生  </li>
+    <li class="el-select-dropdown__item selected">博士研究生</li>
+  </ul>
+</div>`);
+eq(
+  'extractSelectOptions 枚举按页面顺序 + 跳过 disabled（类/属性）/空白项，内部空白折叠',
+  probe.extractSelectOptions(SELECT_POPPER),
+  [
+    { value: '专科', label: '专科' },
+    { value: '硕士 研究生', label: '硕士 研究生' },
+    { value: '博士研究生', label: '博士研究生' },
+  ],
+);
+eq('extractSelectOptions value=label=选项文本', probe.extractSelectOptions(SELECT_POPPER)[2], {
+  value: '博士研究生',
+  label: '博士研究生',
+});
+eq('extractSelectOptions 空弹层（结构不符）→ []', probe.extractSelectOptions(frag('<div class="el-select-dropdown"></div>')), []);
+eq('extractSelectOptions null 容错 → []', probe.extractSelectOptions(null), []);
+
+// s-cascader 弹层（笔记 §2.3 结构：__first/second-level 各含 s-scrollbar__wrap，
+// 选项 .s-cascader__option 文本取 .s-cascader__option-content）——面板整体入参时
+// 只取首层（省），二层级选项不得混入
+const CASCADE_PANEL = frag(`
+<div class="s-cascader__panel" style="display: flex;">
+  <div class="s-cascader__first-level">
+    <div class="s-scrollbar__wrap">
+      <div class="s-cascader__option"><span class="s-cascader__option-content">河南省</span><i class="s-cascader__option-icon">›</i></div>
+      <div class="s-cascader__option is-disabled"><span class="s-cascader__option-content">河北省（不可选）</span><i class="s-cascader__option-icon">›</i></div>
+      <div class="s-cascader__option"><span class="s-cascader__option-content">   </span><i class="s-cascader__option-icon">›</i></div>
+      <div class="s-cascader__option" disabled="disabled"><span class="s-cascader__option-content">安徽省</span><i class="s-cascader__option-icon">›</i></div>
+      <div class="s-cascader__option"><span class="s-cascader__option-content"> 湖 北 省 </span><i class="s-cascader__option-icon">›</i></div>
+      <div class="s-cascader__option"><span class="s-cascader__option-content">广东省</span><i class="s-cascader__option-icon">›</i></div>
+    </div>
+  </div>
+  <div class="s-cascader__second-level">
+    <div class="s-scrollbar__wrap">
+      <div class="s-cascader__option"><span class="s-cascader__option-content">郑州市（二级，不应计入）</span><i class="s-cascader__option-icon">›</i></div>
+    </div>
+  </div>
+</div>`);
+const EXPECTED_PROVINCES = [
+  { value: '河南省', label: '河南省' },
+  { value: '湖 北 省', label: '湖 北 省' },
+  { value: '广东省', label: '广东省' },
+];
+eq(
+  'extractCascadeFirstLevel 面板整体入参 → 仅首层省名（跳过 disabled/空白，二级不混入）',
+  probe.extractCascadeFirstLevel(CASCADE_PANEL),
+  EXPECTED_PROVINCES,
+);
+eq(
+  'extractCascadeFirstLevel 首层容器直接入参（探针 DOM 流程按级容器定位）',
+  probe.extractCascadeFirstLevel(CASCADE_PANEL.querySelector('.s-cascader__first-level')),
+  EXPECTED_PROVINCES,
+);
+eq(
+  'extractCascadeFirstLevel 无级容器兜底（.s-cascader__option 直接在入参内）',
+  probe.extractCascadeFirstLevel(frag(`
+<div class="s-cascader__popup">
+  <div class="s-cascader__option"><span class="s-cascader__option-content">北京市</span></div>
+  <div class="s-cascader__option"><span class="s-cascader__option-content">上海市</span></div>
+</div>`)),
+  [
+    { value: '北京市', label: '北京市' },
+    { value: '上海市', label: '上海市' },
+  ],
+);
+eq(
+  'extractCascadeFirstLevel 无 option-content 时退化为整个 option 的文本',
+  probe.extractCascadeFirstLevel(frag(`
+<div class="s-cascader__first-level">
+  <div class="s-cascader__option">天津市<i class="s-cascader__option-icon">›</i></div>
+</div>`)),
+  [{ value: '天津市', label: '天津市' }],
+);
+eq('extractCascadeFirstLevel 空面板 → []', probe.extractCascadeFirstLevel(frag('<div class="s-cascader__panel"></div>')), []);
+eq('extractCascadeFirstLevel null 容错 → []', probe.extractCascadeFirstLevel(null), []);
+
+// ---------------------------------------------------------------------------
 // 5) SECTION_MAP 分区映射（zhaopin-campus 适配器）
 // ---------------------------------------------------------------------------
 
@@ -272,6 +380,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / SECTION_MAP / EDU_ROW_ALIASES）`);
-console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit 等）不在本脚本覆盖，');
-console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations）。');
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / probe 选项提取 / SECTION_MAP / EDU_ROW_ALIASES）`);
+console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
+console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations）。');

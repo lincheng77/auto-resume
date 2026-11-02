@@ -1,6 +1,6 @@
 {
   "fixture": "zhaopin-like",
-  "description": "智联网申风格夹具（P4.2 真站校准结构 + P4.3 学习经历分区，全部合成数据）：右侧分区列表 + 左侧只读卡片（-- 缺失信号）+ 编辑态 Element Plus / s-cascader 真实类名表单（el-select×3 / s-cascader×1 / el-date-editor×1 / 普通 input×4；学习经历分区 = 学校名称 autocomplete + 日期×2 + 下拉×2 + 文本×2 + 「添加」按钮）。「保 存」「取 消」「添加」只由用户点击。",
+  "description": "智联网申风格夹具（P4.2 真站校准结构 + P4.3 学习经历分区 + P4.5 能力探针弹层复用，全部合成数据）：右侧分区列表 + 左侧只读卡片（-- 缺失信号）+ 编辑态 Element Plus / s-cascader 真实类名表单（el-select×3 / s-cascader×1 / el-date-editor×1 / 普通 input×4；学习经历分区 = 学校名称 autocomplete + 日期×2 + 下拉×2 + 文本×2 + 「添加」按钮）。政治面貌下拉含一项 disabled 选项（探针/驱动枚举均过滤）。「保 存」「取 消」「添加」只由用户点击。",
   "urlPath": "/fixtures/forms/zhaopin-like/",
   "notes": [
     "页面加载时 history.replaceState 到 /scrd/resume?fixture=zhaopin-like —— 适配器 detect 要求路径前缀 /scrd/resume（docs/adapter-zhaopin-campus.md §1），因此解析摘要 url 显示为 /scrd/resume 而非 /fixtures/ 路径",
@@ -272,6 +272,62 @@
         "groupId": "g1-2",
         "note": "条目 2（f_0008..f_0014 = 同构第 2 条：入学 #field-edu-start-2 / 毕业 #field-edu-end-2 / 学历 #field-edu-level-2 / 学位 #field-edu-degree-2 / 院系 #field-edu-dept-2 / 研究方向 #field-edu-research-2，groupId=g1-2；controlSignature 数字归一化后与条目 1 同构 → 重复组识别命中）"
       }
+    ]
+  },
+  "probeExpectations": {
+    "state": "编辑态（个人信息分区）——用户点「解析/重新解析」（parseNow({interactive:true})）后，probeFieldCapabilities(summary.fields, document) 对 panel_select / region_cascade 且 options 为空的字段只读探查的结果",
+    "notes": [
+      "探针只读（pipeline-spec §4.2）：点击触发器 input → 等待本次新弹出的弹层 → 枚举文本 → closeAllPoppers 关闭；不键入、不点选任何选项，探查前后全部 input.value 不变",
+      "顺序探查（控件间 ~120ms）；总预算 ~10s 或最多 40 个控件，超出者 probe={ok:false,error:'budget_exceeded'}（本夹具仅 4 个探查目标，远在预算内）",
+      "探查失败降级（§4.2）：options 保持空数组 + probe={ok:false,error:代码}（trigger_not_found / popup_timeout / empty_options / budget_exceeded）——后端匹配时以字段目录枚举兜底",
+      "date_panel / search_select / 原生控件不在探查范围（键入探针会临时改值，违反只读）",
+      "auto-parse（load 自启）与 AR_FILL 前的 staleness 复查（interactive:false）绝不探查——probe 字段不会出现",
+      "学习经历分区同理：学历/学位（panel_select）为探查目标（选项 = EDU_SELECT_OPTIONS.level / degree），学校名称（search_select）与两个日期（date_panel）不探查"
+    ],
+    "fields": [
+      {
+        "fieldId": "f_0002",
+        "label": "性别",
+        "type": "panel_select",
+        "probe": { "ok": true },
+        "options": ["男", "女"]
+      },
+      {
+        "fieldId": "f_0003",
+        "label": "民族",
+        "type": "panel_select",
+        "probe": { "ok": true },
+        "options": ["汉族", "回族", "满族", "壮族"]
+      },
+      {
+        "fieldId": "f_0004",
+        "label": "政治面貌",
+        "type": "panel_select",
+        "probe": { "ok": true },
+        "options": ["中共党员", "共青团员", "群众"],
+        "note": "「其他（暂不可选）」渲染为 .is-disabled（SELECT_DISABLED_OPTIONS）——探针枚举跳过（P4.5 过滤演练）"
+      },
+      {
+        "fieldId": "f_0005",
+        "label": "籍贯",
+        "type": "region_cascade",
+        "probe": { "ok": true },
+        "options": ["河南省", "湖北省", "广东省"],
+        "note": "s-cascader 首层（省）清单；市级懒加载不枚举（REGION 一二级不混入）"
+      }
+    ],
+    "notProbed": [
+      { "fieldId": "f_0001", "reason": "text 非探查范围（control 无 options 无 probe）" },
+      { "fieldId": "f_0006", "reason": "date_panel 不在本任务范围" },
+      { "fieldId": "f_0007", "reason": "text 非探查范围" },
+      { "fieldId": "f_0008", "reason": "tel 非探查范围" },
+      { "fieldId": "f_0009", "reason": "email 非探查范围" }
+    ],
+    "invariants": [
+      "探查结束后弹层无残留：#popup-root 为空（每个弹层用完 closeAllPoppers：Escape + 点 body 空白）",
+      "探查前后所有 input.value 相等（只读红线；含触发器自身——探针从不点选弹层选项）",
+      "options 顺序 = 弹层页面顺序；value = label = 选项文本",
+      "formRevision 不因探查改变（options/probe 不参与 revision 哈希）"
     ]
   },
   "driverExpectations": {

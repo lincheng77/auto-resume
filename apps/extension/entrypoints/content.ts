@@ -10,6 +10,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { getAdapter } from '../src/adapters';
 import { fillDateInput, fillRegionCascade, openPanelSelect } from '../src/drivers/panel';
+import { probeFieldCapabilities } from '../src/parser/probe';
 import type { ParseSummary } from '../src/parser/types';
 import { MSG_PREFIX, type ContentRequest, type ContentResponse, type FillValue, type ReportItem } from '../src/messaging';
 import { executeFill } from '../src/fill/executor';
@@ -25,8 +26,10 @@ export default defineContentScript({
     /**
      * 解析当前页面（走适配器注册表）。
      * - interactive=true（用户点「解析/重新解析」）：平台适配器先进编辑态再解析；
+     *   解析后追加能力探针（probeFieldCapabilities：只读枚举下拉/地址首层选项清单）
      * - interactive=false（load 自启 / AR_FILL 前的 staleness 复查）：只解析当前 DOM，
-     *   不主动改页面状态（智联只读卡片上解析出 0 字段属预期，用户点「重新解析」即进编辑态）。
+     *   不主动改页面状态（智联只读卡片上解析出 0 字段属预期，用户点「重新解析」即进编辑态），
+     *   绝不做能力探针（填充即将执行，不能开弹层干扰）
      */
     const parseNow = async (opts: { interactive?: boolean } = {}): Promise<ParseSummary> => {
       const adapter = getAdapter();
@@ -41,6 +44,17 @@ export default defineContentScript({
           summary.missingOnPage = [...(await adapter.readCardMissing())];
         } catch {
           // 缺失信号读取失败不阻塞解析主流程
+        }
+      }
+      if (opts.interactive) {
+        // P4.5 能力探针（pipeline-spec §4.2）：仅交互式解析（用户点「解析/重新解析」）后
+        // 对 panel_select / region_cascade 只读枚举选项清单（打开→读取→关闭，不改表单值）。
+        // auto-parse/staleness 复查（interactive:false）绝不探查——填充即将执行，不能开弹层干扰。
+        try {
+          await probeFieldCapabilities(summary.fields, document);
+        } catch (e) {
+          // 探针整体异常不阻塞解析主流程（单字段失败已在探针内部降级标记）
+          console.warn('[auto-resume] 能力探针异常（不阻塞解析）：', e);
         }
       }
       cached = summary;

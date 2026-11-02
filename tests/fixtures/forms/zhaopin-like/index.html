@@ -315,7 +315,12 @@
   var SELECT_OPTIONS = {
     'field-gender': ['男', '女'],
     'field-ethnicity': ['汉族', '回族', '满族', '壮族'],
-    'field-political': ['中共党员', '共青团员', '群众']
+    'field-political': ['中共党员', '共青团员', '群众', '其他（暂不可选）']
+  };
+
+  // P4.5 能力探针过滤演练：这些选项渲染为 .is-disabled（探针枚举跳过；驱动 openElSelect 同样跳过）
+  var SELECT_DISABLED_OPTIONS = {
+    'field-political': ['其他（暂不可选）']
   };
 
   // 三级级联数据（short = 站点回填简称，模拟智联「河南-郑州-高新区」值格式，笔记 §2.3）
@@ -576,12 +581,15 @@
     ul.className = 'el-select-dropdown__list';
     options.forEach(function (text) {
       var li = document.createElement('li');
-      li.className = 'el-select-dropdown__item' + (text === input.value ? ' selected' : '');
+      var disabled = (SELECT_DISABLED_OPTIONS[input.id] || []).indexOf(text) !== -1;
+      li.className = 'el-select-dropdown__item' + (text === input.value ? ' selected' : '') + (disabled ? ' is-disabled' : '');
       li.textContent = text;
-      li.addEventListener('click', function () {
-        input.value = text; // EP 行为：选中后 input.value = 选项文本；placeholder 不变
-        closeAllPopups();
-      });
+      if (!disabled) {
+        li.addEventListener('click', function () {
+          input.value = text; // EP 行为：选中后 input.value = 选项文本；placeholder 不变
+          closeAllPopups();
+        });
+      }
       ul.appendChild(li);
     });
     dd.appendChild(ul);

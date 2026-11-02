@@ -13,6 +13,9 @@
 // - ControlType 新增 search_select（搜索下拉，docs/adapter-guide.md §3.1 平台适配行；
 //   识别：input 上溯 .el-autocomplete 或 data-role="autocomplete" 夹具约定，
 //   fill/executor 分派到 src/drivers/panel 的 fillAutocomplete）
+// P4.5 增量：
+// - ControlInfo.probe（ProbeResult）：能力探针结果（src/parser/probe.ts，仅交互式解析后对
+//   panel_select / region_cascade 且 options 为空的字段只读探查；docs/pipeline-spec.md §4.2）
 
 export type ControlType =
   | 'text'
@@ -59,6 +62,13 @@ export interface SelectOption {
   label: string;
 }
 
+/** P4.5 能力探针结果（probe.ts）：ok=false 时 error 为失败原因代码
+ *  （trigger_not_found / popup_timeout / empty_options / budget_exceeded） */
+export interface ProbeResult {
+  ok: boolean;
+  error?: string;
+}
+
 /** §0：control: ControlInfo —— 类型/必填/选项/约束 */
 export interface ControlInfo {
   type: ControlType;
@@ -67,6 +77,8 @@ export interface ControlInfo {
   /** §2.4 选项枚举：select 的 option 文本列表、radio/checkbox 组成员 */
   options?: SelectOption[];
   constraints?: Record<string, string | number | boolean | null>;
+  /** P4.5 能力探针：仅交互式解析后对 panel_select / region_cascade 的只读探查结果（失败降级为「选项未知」） */
+  probe?: ProbeResult;
 }
 
 /** §1：FieldLocator 只留本地，不上传 */
