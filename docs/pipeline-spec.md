@@ -84,8 +84,9 @@
 - **内部链路 = JSON**（内存 ParseSummary + 协议 v1 上行字段元信息）：机器消费、协议稳定。
 - **导出 = YAML**：面板提供「导出解析结果」→ 生成 `.yaml` 下载。YAML 供人工审阅/评审/版本比对
   （用户偏好，效率指人读与 diff 效率）；不在内部链路使用（解析/网络仍 JSON）。
-- 导出内容 = ParseSummary 全量（url/title/formRevision/stats/fields[]：label、labelSource、
-  control.type、required、options、groupId、section、fill recipe 摘要）。
+- 导出内容 = **元信息白名单**（隐私红线：不含 current_value/locator 等任何值内容）：
+  url、title、parsedAt、parserVersion、formRevision、stats、fields[] 的
+  fieldId/label/labelSource/section/groupId/control.type/control.required/control.options。
 
 ### 4.5 2.1 完成的验收口径
 

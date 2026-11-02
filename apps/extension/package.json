@@ -10,7 +10,8 @@
     "typecheck": "vue-tsc --noEmit",
     "test:parser": "node scripts/parser-smoke.mjs",
     "test:drivers": "node scripts/drivers-unit.mjs",
-    "test:routing": "node scripts/background-routing-unit.mjs"
+    "test:routing": "node scripts/background-routing-unit.mjs",
+    "test:yaml": "node scripts/yaml-unit.mjs"
   },
   "dependencies": {
     "vue": "^3.5.44"

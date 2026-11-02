@@ -25,6 +25,7 @@ import type {
   ResolveResultItem,
 } from '../messaging';
 import type { ParseSummary, ParsedField } from '../parser/types';
+import { summaryToYaml } from './yaml';
 
 type View = 'parse' | 'plan' | 'report';
 
@@ -534,6 +535,30 @@ const parsedAtText = computed<string>(() => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 });
 
+/**
+ * P4.5（docs/pipeline-spec.md §4.4）：导出解析结果 YAML（.yaml 下载，人工审阅/版本比对）。
+ * 纯本地 Blob 下载，不发网络请求；内容只含元信息（summaryToYaml 内不带 current_value/locator）。
+ * 下载失败（CSP 拦截等）→ 面板 error 提示，不静默。
+ */
+function exportYaml(): void {
+  if (!summary.value) return;
+  try {
+    const yaml = summaryToYaml(summary.value);
+    const blob = new Blob([yaml], { type: 'text/yaml' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    a.href = url;
+    a.download = `parse-${new URL(summary.value.url).hostname}-${stamp}.yaml`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    error.value = `导出 YAML 失败：${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
 function previewValue(v: string | null): string {
   if (v == null || v === '') return '';
   return v.length > 20 ? `${v.slice(0, 20)}…` : v;
@@ -614,6 +639,9 @@ onMounted(() => {
             @click="load(true)"
           >
             {{ loading ? '解析中…' : '重新解析' }}
+          </button>
+          <button v-if="view === 'parse' && summary" class="ar-btn" type="button" title="下载解析结果 YAML（供人工审阅/版本比对）" @click="exportYaml">
+            导出YAML
           </button>
           <button class="ar-btn ar-btn-ghost" type="button" @click="open = false">收起</button>
         </div>
