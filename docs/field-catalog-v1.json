@@ -1,6 +1,6 @@
 {
-  "catalog_version": "1.0.0",
-  "updated_at": "2026-11-01",
+  "catalog_version": "1.1.0",
+  "updated_at": "2026-11-02",
   "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。调研底稿见 docs/field-dictionary-draft.md（其 400+ 为资料展开后的字段实例量级，非唯一字段数）。",
   "conventions": {
     "field_defaults": {
@@ -58,6 +58,7 @@
         { "key": "basics.id_card_number", "label": "身份证号", "type": "string", "sensitive": true, "constraints": { "max_length": 32 }, "aliases": ["证件号码", "身份证号码"] },
         { "key": "basics.residence_region", "label": "现居住地", "type": "region", "aliases": ["现居住地址", "居住地", "目前所在地"] },
         { "key": "basics.residence_detail", "label": "现居住详细地址", "type": "string", "sensitive": true },
+        { "key": "basics.home_address", "label": "家庭住址", "type": "string", "sensitive": true, "aliases": ["家庭地址", "家庭详细地址", "家庭通讯地址"], "description": "智联校园个人信息「家庭住址*」实测必填；与现居住详细地址分开维护" },
         { "key": "basics.native_place", "label": "籍贯", "type": "region", "aliases": ["籍贯（省市）"] },
         { "key": "basics.student_source_region", "label": "生源地", "type": "region", "aliases": ["入学前户口所在地"] },
         { "key": "basics.hukou_type", "label": "户口性质", "type": "enum", "values": ["城镇", "农村", "家庭户口", "集体户口"] },
@@ -378,12 +379,12 @@
   "counts": {
     "sections": 16,
     "repeatable_sections": 14,
-    "unique_fields_total": 257,
+    "unique_fields_total": 258,
     "by_section": {
-      "basics": 65, "intention": 13, "education": 44, "work": 18, "internship": 17,
+      "basics": 66, "intention": 13, "education": 44, "work": 18, "internship": 17,
       "project": 16, "campus": 8, "social_practice": 8, "skills": 4, "certificates": 8,
       "language": 7, "family": 13, "awards": 9, "patents": 7, "papers": 12, "training": 8
     },
-    "note": "by_section 与 unique_fields_total 由脚本统计（2026-11-01 校验：JSON 合法、无重复 key、前缀与分区一致）。后续修改目录必须重跑统计脚本更新本块，禁止手改。"
+    "note": "by_section 与 unique_fields_total 由脚本统计（2026-11-02 校验：JSON 合法、无重复 key、前缀与分区一致）。后续修改目录必须重跑统计脚本更新本块，禁止手改。"
   }
 }

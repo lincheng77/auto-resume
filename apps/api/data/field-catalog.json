@@ -1,6 +1,6 @@
 {
-  "catalog_version": "1.0.0",
-  "updated_at": "2026-11-01",
+  "catalog_version": "1.1.0",
+  "updated_at": "2026-11-02",
   "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。调研底稿见 docs/field-dictionary-draft.md（其 400+ 为资料展开后的字段实例量级，非唯一字段数）。",
   "conventions": {
     "field_defaults": {
@@ -225,6 +225,18 @@
           "label": "现居住详细地址",
           "type": "string",
           "sensitive": true
+        },
+        {
+          "key": "basics.home_address",
+          "label": "家庭住址",
+          "type": "string",
+          "sensitive": true,
+          "aliases": [
+            "家庭地址",
+            "家庭详细地址",
+            "家庭通讯地址"
+          ],
+          "description": "智联校园个人信息「家庭住址*」实测必填；与现居住详细地址分开维护"
         },
         {
           "key": "basics.native_place",
@@ -2344,9 +2356,9 @@
   "counts": {
     "sections": 16,
     "repeatable_sections": 14,
-    "unique_fields_total": 257,
+    "unique_fields_total": 258,
     "by_section": {
-      "basics": 65,
+      "basics": 66,
       "intention": 13,
       "education": 44,
       "work": 18,
@@ -2363,7 +2375,7 @@
       "papers": 12,
       "training": 8
     },
-    "note": "by_section 与 unique_fields_total 由脚本统计（2026-11-01 校验：JSON 合法、无重复 key、前缀与分区一致）。后续修改目录必须重跑统计脚本更新本块，禁止手改。"
+    "note": "by_section 与 unique_fields_total 由脚本统计（2026-11-02 校验：JSON 合法、无重复 key、前缀与分区一致）。后续修改目录必须重跑统计脚本更新本块，禁止手改。"
   },
   "_source": "synced from docs/field-catalog-v1.json — 修改请编辑源文件后重新同步"
 }
