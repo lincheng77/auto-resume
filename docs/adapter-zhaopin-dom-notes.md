@@ -60,7 +60,7 @@
 | 学制时间 / 受教育类型 / 学位 / 学历 / 是否有补考情况 | el-input--suffix | panel_select |
 | 本教育阶段是否为2027年应届毕业生（超长标签含时间窗） | el-input--suffix | panel_select（application 级语义） |
 | 研究方向 / 院系 / 专业课程 | el-input | text |
-| 专业（label 超长："请填写专业名称，所填专业须与毕业证/…一致"） | el-input--suffix | 疑似 search_select（P4.3 实测确认） |
+| 专业（label 超长："请填写专业名称，所填专业须与毕业证/…一致"） | el-input--suffix | **已实测（11-02）：同为 autocomplete search_select**——键入"软件"出建议（软件工程/软件技术/…），P4.3 fillAutocomplete 直接适用 |
 
 - **学校 autocomplete 实测**：focus + 原生 setter 键入"郑州" + input 事件 → 1.2s 内出现 `el-autocomplete-suggestion el-popper`（apply-autocomplete 类前缀），建议项为 `li/[class*=item]`（郑州大学/郑州财经学院/…）。驱动=search_select：清场→键入→轮询建议面板→归一化匹配→pointerTap 选项→断言行值
 - 重复条目新增按钮文本=「添加」；多条教育经历=多组同构表单（每条自带添加/删除）
