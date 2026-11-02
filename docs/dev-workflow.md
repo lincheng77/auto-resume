@@ -40,6 +40,7 @@
 | 8 | P4.4 后 E2E | **E2E 路由 bug**：background 用 `tabs.query({active,currentWindow})` 定位转发目标，launchWebAuthFlow 授权弹窗留下多窗口痕迹后定位到 edge://extensions，报 NO_CONTENT_SCRIPT——首次真实浏览器 E2E 才暴露，jsdom 单测覆盖不到 MV3 tabs API | 路由依据窗口选择器而非消息来源（sender） | ① **扩展内消息路由一律优先 sender.tab.id**（forwardToTab 热修，commit 443f2fe；主会话 E2E 热修 25 行超出 ≤10 行惯例，流程违规记一笔）；② FIX-D 补回归测试 apps/extension/scripts/background-routing-unit.mjs（browser 桩注入，node 直跑） |
 
 | 9 | P4.4 | **红线变更（用户明示）**：用户提出"填写完毕自动点保存"预期——原红线"插件永不点保存"改为"填充全部成功（failed=0且stale=0）后自动保存"；投递/预览仍永不点击 | 用户产品预期优先于原设计（保存≠投递，风险可控且可取消） | saveForm() + autoSavePage() 落地；三份文档红线同步更新；表单未退出（必填未过）时报错转人工 |
+| 10 | P4.4 复盘 | **功能移除（用户明示）**：缺口提示（"资料 N 条 > 页面 M 条——请手动新增条目"11 条刷屏）被用户判为不友好——**产品原则修正：以表单为准**，插件按页面现有表单填，不拿资料条目数反过来要求用户改表单 | 提示把"资料完备度"错位成"对表单的要求"，与产品目标（辅助填表）相悖 | shortage.ts / detectShortage / SECTION_NAMES / findAddEntryButton / summary.hasAddEntryButton / 夹具 expectations 相应块全链路移除；「添加」仍绝不点击（红线不变，且代码已无任何定位/点击「添加」路径） |
 
 ## 6. 并行模式（P3.2/P4.1 起启用）
 

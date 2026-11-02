@@ -14,8 +14,6 @@
 import { computed, onMounted, ref } from 'vue';
 import { requestBackground, requestParse } from '../messaging';
 import { valueToInputString } from '../fill/executor';
-import { SECTION_NAMES } from '../adapters/zhaopin-campus';
-import { detectShortage } from './shortage';
 import type {
   ExtAuthState,
   FillResolveResponse,
@@ -384,9 +382,6 @@ const grouped = computed(() => {
   };
 });
 
-/** P4.4：资料条数 vs 页面条目数缺口（有缺口才显示提示条） */
-const shortages = computed(() => detectShortage(records.value, resolve.value?.results ?? []));
-
 /** P4.4：自动点页面「保 存」（仅平台适配器支持时；投递/预览仍绝不点击） */
 async function autoSavePage(): Promise<void> {
   pageSaveState.value = 'saving';
@@ -719,17 +714,6 @@ onMounted(() => {
 
         <template v-if="resolve.warnings.length">
           <div v-for="w in resolve.warnings" :key="w" class="ar-warn">{{ w }}</div>
-        </template>
-
-        <!-- P4.4：资料多于页面条目 → 提示手动添加（红线：插件不点「添加」） -->
-        <template v-if="shortages.length">
-          <div v-for="s in shortages" :key="s.section" class="ar-warn">
-            {{ SECTION_NAMES[s.section] ?? s.section }}：资料 {{ s.need }} 条 &gt; 页面 {{ s.have }} 条——{{
-              summary?.hasAddEntryButton === false
-                ? '页面未找到添加入口，请手动新增条目后重新解析'
-                : '请在页面上手动点击「添加」补足后重新解析'
-            }}
-          </div>
         </template>
 
         <div class="ar-list">

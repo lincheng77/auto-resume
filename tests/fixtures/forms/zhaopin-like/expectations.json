@@ -358,13 +358,9 @@
       "behavior": "findRowInputByLabel(doc, '籍贯') → #field-native-place（.el-form-item__label 文本 → 行内 input，placeholder 不可靠 笔记 §2.1/§2.3）；未命中返回 null",
       "eduBehavior": "P4.3：findRowInputByLabel(doc, '学校名称') → #field-edu-school-1（学习经历条目 1 行标签定位同样按 .el-form-item__label 文本）"
     },
-    "findAddEntryButton": {
-      "behavior": "P4.3：编辑态（学习经历）findAddEntryButton(document) → #edu-add-btn（button.el-button，文本 /^添加$/，笔记 §6 重复条目新增按钮）",
-      "assert": "返回按钮元素本身；「添加」只定位、绝不点击——插件代码无任何对该按钮的 click/dispatchPointer 调用路径（grep 佐证），新增条目由用户手动点击（红线）；页面条目少于资料记录时由面板提示用户手动点「添加」"
-    },
     "redLines": [
       "插件/驱动绝不点击「保 存」「取 消」「预览」「立即投递」；保存由用户手动确认",
-      "P4.3：插件/驱动绝不点击「添加」——findAddEntryButton 只定位；新增教育经历条目由用户决定",
+      "插件/驱动绝不点击「添加」；新增教育经历条目由用户手动决定（用户决策 2026-11-02：缺口提示链路整体移除，findAddEntryButton 已删，代码中无定位/点击「添加」的任何路径）",
       "dispatchPointer 只作用于弹层选项（el-select 选项 / s-cascader 选项与第三级选择按钮）、autocomplete 建议项与日期面板日格；行 input、翻页箭头、body 空白走内部手势不经 dispatchPointer"
     ]
   }

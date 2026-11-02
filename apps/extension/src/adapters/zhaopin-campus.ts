@@ -9,9 +9,9 @@
 // - 编辑态表单容器识别用 .el-form（笔记 §1：智联编辑态 = Element Plus el-form）；
 // - 「取 消」按钮文本匹配 /^取\s*消$/（按钮内文案带空白）。
 // P4.3 学习经历分区（笔记 §6/§7 + 任务书）：
-// - 补编辑态行标签映射常量 EDU_ROW_ALIASES（仅常量+注释；匹配走通用 resolver，本适配器不加新匹配路径）；
-// - 「添加」按钮识别 findAddEntryButton（文本 /^添加$/）——只定位、绝不点击：页面条目少于资料记录时
-//   由面板提示用户手动点「添加」（红线：新增条目由用户决定）。
+// - 补编辑态行标签映射常量 EDU_ROW_ALIASES（仅常量+注释；匹配走通用 resolver，本适配器不加新匹配路径）。
+// P4.4 复盘（用户决策 2026-11-02）：产品方向是「以表单为准」——插件按页面现有表单填，不拿资料
+// 条目数反过来要求用户改表单；原 findAddEntryButton/缺口提示链路整体移除，「添加」仍由用户手动点。
 //
 // 红线（adapter-zhaopin-campus.md §2/§6 + architecture.md 安全边界）：
 // - 本适配器绝不点击「保 存」「预览」「立即投递」——保存由用户确认，投递/预览永不点击；
@@ -52,26 +52,6 @@ export const SECTION_MAP: Record<string, SectionMapping | null> = {
   本行内亲属: { sections: ['family'], applicationLevel: true },
   附件: null, // 文件上传，转人工（不支持）
   应聘者申明: null, // application 级声明，不由插件代勾（不支持）
-};
-
-/** P4.4：section id → 中文名（以 docs/field-catalog-v1.json sections[].id/name 为准，16 个全量），面板提示文案用 */
-export const SECTION_NAMES: Record<string, string> = {
-  basics: '个人信息',
-  intention: '求职意向',
-  education: '教育背景',
-  work: '工作经历',
-  internship: '实习经历',
-  project: '项目经历',
-  campus: '校园经历',
-  social_practice: '社会实践',
-  skills: '技能专长',
-  certificates: '证书',
-  language: '外语能力',
-  family: '家庭情况',
-  awards: '获奖经历',
-  patents: '专利信息',
-  papers: '论文发表',
-  training: '培训经历',
 };
 
 /** 分区名归一化：NFKC → 去空白/顿号/逗号/间隔号（「学生团体社会实践或工作经历」≈「学生团体、社会实践或工作经历」）→ 小写 */
@@ -355,23 +335,6 @@ export async function exitEditCancel(): Promise<void> {
   if (!closed) {
     throw new Error(`[zhaopin] 点击「取 消」后编辑态未退出（等待 ${PANEL_TIMEOUT_MS}ms）`);
   }
-}
-
-/**
- * 「添加」按钮（学习经历等多条目分区，笔记 §6：重复条目新增按钮文本=「添加」）。
- * 文本精确匹配 /^添加$/（NFKC 归一化后，容忍按钮内空白）；返回第一个可见且未禁用的按钮元素。
- *
- * 红线：本函数只定位、绝不点击——新增教育经历条目由用户手动决定（任务书 P4.3：填充流程遇到
- * 「页面条目少于资料记录」时，面板据此提示用户手动点「添加」，插件代码没有任何调用点点击它）。
- */
-export function findAddEntryButton(doc: Document): HTMLElement | null {
-  const addRe = /^添加$/;
-  const nodes = doc.querySelectorAll<HTMLElement>('button, a, [role="button"], .el-button');
-  for (const el of Array.from(nodes)) {
-    if (!isVisible(el) || el.hasAttribute('disabled')) continue;
-    if (addRe.test((el.textContent ?? '').normalize('NFKC').trim())) return el;
-  }
-  return null;
 }
 
 interface CardRow {

@@ -113,6 +113,4 @@ export interface ParseSummary {
   fields: ParsedField[];
   /** P4.1：适配器 readCardMissing 附加的「页面显示未填」标签（只读卡片值为 -- 的字段），面板标注展示 */
   missingOnPage?: string[];
-  /** P4.4：平台适配器检测到「添加条目」入口（只定位，绝不点击）。资料多于页面条目时提示用户手动添加 */
-  hasAddEntryButton?: boolean;
 }
