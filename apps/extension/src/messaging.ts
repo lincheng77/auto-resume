@@ -149,6 +149,7 @@ export type BackgroundResponse =
     } // AR_RESOLVE
   | { ok: true; items: ReportItem[]; report?: ReportAck } // AR_FILL
   | { ok: true; revision: number } // AR_SAVE_FIELD
+  | { ok: true; saved: true } // AR_SAVE_PAGE（P4.4：自动点页面「保 存」成功）
   | { ok: false; error: string; code?: string };
 
 export type ContentResponse =
