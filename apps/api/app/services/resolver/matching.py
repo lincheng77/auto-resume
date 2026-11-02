@@ -34,18 +34,26 @@ _SYNONYM_FOLDS = (("日期", "时间"),)
 # P4.2 真站校准：智联等站点 label 退化为 placeholder 提示语（「请填写您的身高」「请选择民族」），
 # 剥离提示语前缀后再与目录字段名比对（只剥前缀，不做尾部猜测，避免误归）。
 _PROMPT_PREFIX_RE = re.compile(
-    r"^(请|请您|请您|麻烦您|烦请)?(准确|如实|有效|真实|规范)?(填写|选择|输入|录入|提供)(您|你的)?"
+    r"^(请您|麻烦您|烦请|请按照要求|请按|请|按照要求|按)?(准确|如实|有效|真实|完整|规范)?(填写|选择|输入|录入|提供|确认)?(您的|你的|您|的)?"
 )
 
 
 def normalize_text(text: str) -> str:
-    """归一化：NFKC（全半角）→ 小写 → 去空白 → 去括注（如 籍贯（省市））→ 提示语前缀剥离 → 同义折叠。"""
+    """归一化：NFKC（全半角）→ 小写 → 去空白 → 去括注 → 提示语前缀迭代剥离 → 同义折叠。
+
+    迭代剥离处理组合提示语（如「请填写您**有效的**证件号码」：请+填写+您 → 有效 → 的），
+    全组可空使正则可匹配空串（sub 无变化即终止，不会死循环）。
+    """
     if not text:
         return ""
     s = unicodedata.normalize("NFKC", text).lower()
     s = _PAREN_RE.sub("", s)
     s = re.sub(r"\s+", "", s)
-    s = _PROMPT_PREFIX_RE.sub("", s)
+    prev = None
+    while prev != s:
+        prev = s
+        s = _PROMPT_PREFIX_RE.sub("", s, count=1)
+        s = re.sub(r"^的", "", s)
     for a, b in _SYNONYM_FOLDS:
         s = s.replace(a, b)
     return s
