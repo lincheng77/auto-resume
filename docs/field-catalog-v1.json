@@ -1,5 +1,5 @@
 {
-  "catalog_version": "1.1.0",
+  "catalog_version": "1.1.1",
   "updated_at": "2026-11-02",
   "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。调研底稿见 docs/field-dictionary-draft.md（其 400+ 为资料展开后的字段实例量级，非唯一字段数）。",
   "conventions": {
@@ -84,7 +84,7 @@
         { "key": "basics.professional_title_level", "label": "专业技术职级", "type": "enum", "values": ["初级", "中级", "副高级", "正高级", "无"], "null_semantics": "not_applicable" },
         { "key": "basics.emergency_contact_name", "label": "紧急联系人姓名", "type": "string", "sensitive": true },
         { "key": "basics.emergency_contact_relation", "label": "紧急联系人关系", "type": "string", "sensitive": true },
-        { "key": "basics.emergency_contact_phone", "label": "紧急联系人电话", "type": "string", "sensitive": true },
+        { "key": "basics.emergency_contact_phone", "label": "紧急联系人电话", "type": "string", "sensitive": true, "aliases": ["紧急联系电话", "紧急联系手机"] },
         { "key": "basics.postal_code", "label": "邮政编码", "type": "string", "constraints": { "pattern": "^[0-9]{6}$" } },
         { "key": "basics.health_status", "label": "健康状况", "type": "enum", "values": ["健康", "一般", "有慢性疾病"], "sensitive": true },
         { "key": "basics.has_chronic_disease", "label": "是否有长期病史", "type": "boolean", "sensitive": true },

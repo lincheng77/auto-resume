@@ -1,5 +1,5 @@
 {
-  "catalog_version": "1.1.0",
+  "catalog_version": "1.1.1",
   "updated_at": "2026-11-02",
   "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。调研底稿见 docs/field-dictionary-draft.md（其 400+ 为资料展开后的字段实例量级，非唯一字段数）。",
   "conventions": {
@@ -474,7 +474,11 @@
           "key": "basics.emergency_contact_phone",
           "label": "紧急联系人电话",
           "type": "string",
-          "sensitive": true
+          "sensitive": true,
+          "aliases": [
+            "紧急联系电话",
+            "紧急联系手机"
+          ]
         },
         {
           "key": "basics.postal_code",
