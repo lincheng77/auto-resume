@@ -91,6 +91,15 @@ export default defineContentScript({
             return { ok: true, summary: await parseNow({ interactive: true }) };
           case 'AR_FILL':
             return await handleFill(req.payload);
+          case 'AR_SAVE_PAGE': {
+            // P4.4：自动点页面「保 存」（面板已确认填充全部成功才发；投递/预览仍绝不点击）
+            const adapter = getAdapter();
+            if (!adapter.saveForm) {
+              return { ok: false, error: '该站点暂不支持自动保存，请手动点保存' };
+            }
+            await adapter.saveForm();
+            return { ok: true, saved: true };
+          }
           default:
             return { ok: false, error: `未知消息类型：${(req as { type: string }).type}` };
         }

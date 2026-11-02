@@ -507,3 +507,16 @@
 .ar-missing-edit .ar-radio {
   flex-shrink: 0;
 }
+
+/* P4.4：自动保存状态条 */
+.ar-save-status {
+  margin: 8px 12px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ar-save-saving { background: #eef4ff; color: #1d4ed8; }
+.ar-save-saved { background: #ecfdf3; color: #067647; }
+.ar-save-unsupported { background: #f4f5f7; color: #475467; }
+.ar-save-failed { background: #fff4ec; color: #b54708; }

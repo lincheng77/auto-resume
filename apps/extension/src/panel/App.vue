@@ -42,6 +42,9 @@ const resolve = ref<FillResolveResponse | null>(null);
 const profileId = ref<string | null>(null);
 const fillItems = ref<ReportItem[]>([]);
 const reportStats = ref<Record<string, number>>({});
+/** P4.4：自动保存页面状态（idle/saving/saved/failed/unsupported） */
+const pageSaveState = ref<'idle' | 'saving' | 'saved' | 'failed' | 'unsupported'>('idle');
+const pageSaveMsg = ref('');
 /** resolved 字段勾选状态（field_id → 是否填写） */
 const checked = ref<Record<string, boolean>>({});
 /** missing 字段的现场补录输入（「仅本次」→ adhoc；「存到资料」→ AR_SAVE_FIELD） */
@@ -340,6 +343,24 @@ const grouped = computed(() => {
 /** P4.4：资料条数 vs 页面条目数缺口（有缺口才显示提示条） */
 const shortages = computed(() => detectShortage(records.value, resolve.value?.results ?? []));
 
+/** P4.4：自动点页面「保 存」（仅平台适配器支持时；投递/预览仍绝不点击） */
+async function autoSavePage(): Promise<void> {
+  pageSaveState.value = 'saving';
+  pageSaveMsg.value = '';
+  try {
+    const res = await requestBackground({ type: 'AR_SAVE_PAGE' });
+    if (!res.ok) {
+      pageSaveState.value = /不支持/.test(res.error) ? 'unsupported' : 'failed';
+      pageSaveMsg.value = res.error;
+      return;
+    }
+    pageSaveState.value = 'saved';
+  } catch (e) {
+    pageSaveState.value = 'failed';
+    pageSaveMsg.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
 const selectedIds = computed<string[]>(() =>
   Object.entries(checked.value)
     .filter(([, on]) => on)
@@ -450,6 +471,12 @@ async function confirmFill(): Promise<void> {
       fillItems.value = res.items;
       reportStats.value = res.report?.stats ?? {};
       view.value = 'report';
+      // P4.4（用户决策 2026-11-02）：填充全部成功（failed=0 且 stale=0）→ 自动点页面「保 存」。
+      // 失败/过期则不动页面，提示用户手动保存；投递/预览仍绝不点击。
+      const stats = reportStats.value;
+      if ((stats.failed ?? 0) === 0 && (stats.stale ?? 0) === 0 && (stats.filled ?? 0) > 0) {
+        void autoSavePage();
+      }
     }
   } finally {
     filling.value = false;
@@ -815,8 +842,15 @@ onMounted(() => {
           </div>
         </div>
 
+        <div v-if="pageSaveState !== 'idle'" class="ar-save-status" :class="'ar-save-' + pageSaveState">
+          <template v-if="pageSaveState === 'saving'">⏳ 正在自动保存页面…</template>
+          <template v-else-if="pageSaveState === 'saved'">✅ 已自动保存（页面已退回只读态）</template>
+          <template v-else-if="pageSaveState === 'unsupported'">ℹ {{ pageSaveMsg || '该站点暂不支持自动保存，请手动点保存' }}</template>
+          <template v-else>⚠ 自动保存未成功：{{ pageSaveMsg || '请检查必填项后手动点保存' }}</template>
+        </div>
+
         <footer class="ar-foot">
-          <span class="ar-foot-note">执行摘要已上报（不自动提交表单）</span>
+          <span class="ar-foot-note">执行摘要已上报（不自动提交表单 · 投递永不自动）</span>
           <button class="ar-btn ar-btn-primary" type="button" @click="backToParse">返回解析</button>
         </footer>
       </template>

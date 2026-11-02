@@ -116,7 +116,8 @@ export interface ExtAuthState {
 export type ContentRequest =
   | { type: 'AR_PARSE_GET' } // 取缓存解析结果（无则现场解析）
   | { type: 'AR_PARSE_RUN' } // 强制重新解析
-  | { type: 'AR_FILL'; payload: FillCommand }; // 执行填写（受控驱动 + 回读）
+  | { type: 'AR_FILL'; payload: FillCommand } // 执行填写（受控驱动 + 回读）
+  | { type: 'AR_SAVE_PAGE' }; // P4.4：自动点页面「保 存」（填充全部成功后触发；投递/预览仍绝不点击）
 
 /** AR_SAVE_FIELD 载荷：missing 现场补录「存到资料」（P2.3） */
 export interface SaveFieldPayload {
@@ -153,6 +154,7 @@ export type BackgroundResponse =
 export type ContentResponse =
   | { ok: true; summary: ParseSummary }
   | { ok: true; items: ReportItem[] }
+  | { ok: true; saved: true }
   | { ok: false; error: string };
 
 /** 面板侧调用：经 background 转发/处理（AR_CONNECT / AR_RESOLVE / AR_FILL / AR_GET_STATE / AR_PARSE_*） */

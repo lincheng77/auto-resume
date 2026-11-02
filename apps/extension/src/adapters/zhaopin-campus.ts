@@ -421,6 +421,26 @@ export function parse(ctx?: Document): ParseSummary {
   return parseGenericForm(ctx ?? document, { visibilityCheck: true });
 }
 
+/**
+ * P4.4：点「保 存」提交编辑态（用户决策 2026-11-02：填充全部成功后自动保存；投递/预览仍绝不点击）。
+ * 前置：调用方（面板）已确认本次填充 failed=0 且 stale=0；保存成功的真站信号 = 编辑表单退出回只读卡片。
+ */
+export async function saveForm(): Promise<void> {
+  if (!isEditing(document)) {
+    throw new Error('[zhaopin] 当前不在编辑态，无需保存');
+  }
+  const btn = findClickableByText(document, '保存');
+  if (!btn) {
+    throw new Error('[zhaopin] 未找到「保 存」按钮（/^保\\s*存$/）');
+  }
+  btn.click(); // 保存=提交编辑态回只读（用户已确认的既定行为），投递/预览仍绝不点击
+  const closed = await pollUntil(() => (hasEditForm(document) ? null : true), PANEL_TIMEOUT_MS);
+  if (!closed) {
+    // 表单未退出：多为站点侧校验未过（有必填缺失），交给用户手动处理
+    throw new Error('[zhaopin] 点击「保 存」后编辑态未退出——可能有必填项未填或校验未过，请手动检查后保存');
+  }
+}
+
 export const zhaopinAdapter: Adapter = {
   id: 'zhaopin-campus',
   detect,
@@ -428,5 +448,6 @@ export const zhaopinAdapter: Adapter = {
   enterSection,
   enterEdit,
   exitEditCancel,
+  saveForm,
   readCardMissing,
 };

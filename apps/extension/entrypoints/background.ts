@@ -88,6 +88,9 @@ async function route(msg: BackgroundRequest, sender?: unknown): Promise<Backgrou
       return await handleSaveField(msg.payload as SaveFieldPayload);
     case 'AR_FILL':
       return await handleFill(msg.payload as FillCommand);
+    case 'AR_SAVE_PAGE':
+      // P4.4：自动点页面「保 存」（填充全部成功后触发；投递/预览仍绝不点击）
+      return await forwardToTab(msg, sender);
     case 'AR_PARSE_GET':
     case 'AR_PARSE_RUN':
       // 优先回源标签页（sender.tab）：active+currentWindow 在多窗口/授权弹窗残留时定位错（E2E 实测事故）

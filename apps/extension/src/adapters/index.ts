@@ -18,6 +18,8 @@ export interface Adapter {
   enterEdit?(): Promise<void>;
   /** 平台特有：点「取 消」退出编辑态（仅异常回退用） */
   exitEditCancel?(): Promise<void>;
+  /** 平台特有：点「保 存」提交编辑态（P4.4 起在填充全部成功后自动触发；投递/预览仍绝不点击） */
+  saveForm?(): Promise<void>;
   /** 平台特有：只读卡片「--」缺失标签集合（页面侧缺失信号） */
   readCardMissing?(): Promise<Set<string>>;
 }
