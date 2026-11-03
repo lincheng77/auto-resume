@@ -5,12 +5,15 @@
 
 ## 入口文档
 
-开始前读取：
+开始前读取（P0 调研底稿 4 份——project-context / plugin-research-notes /
+competitor-analysis / field-dictionary-draft——已于 2026-11-03 清理，内容已吸收进下列文档）：
 
-1. `docs/project-context.md`：已定目标、技术栈、用户决定。
-2. `docs/plugin-research-notes.md`：插件界面和登录态调研，含实测/未实测边界。
-3. `docs/competitor-analysis.md`：竞品路线和产品启示。
-4. `docs/field-dictionary-draft.md`：16 分区字段候选，含推断项。
+1. `docs/pipeline-spec.md`：流水线规范 v2（逐大项 选择→编辑→解析→思考→填充→保存）。
+2. `docs/field-catalog-v1.json`：字段目录（唯一事实，258 字段）。
+3. `docs/form-protocol.md`：插件↔后端协议 v1。
+4. `docs/architecture.md`：架构、数据模型、安全红线。
+5. `docs/adapter-guide.md` + `docs/adapter-zhaopin-*.md`：适配层与智联实测笔记。
+6. `docs/dev-workflow.md`：开发流程与事故日志。
 
 ## 已确认的不可变约束
 
@@ -21,7 +24,7 @@
 - 不自动提交；默认不覆盖已有页面值，覆盖须显式确认；缺失、歧义、不支持要如实报告。
 - 插件只上传字段元信息，不上传整页 HTML；长期令牌不进入招聘页面脚本。
 
-## P0：先做契约，不先堆业务代码
+## P0：先做契约，不先堆业务代码（✅ 已完成，产出为 field-catalog-v1.json + 本文档 + architecture/form-protocol/adapter-guide；调研底稿已清理）
 
 1. 校正调研文档中“实测/推断”、竞品成功率和“400+”口径。400+ 表示某份资料展开后的字段实例量级，不等于唯一字段定义数。
 2. 形成 16 分区字段目录 v1：稳定 key、类型、控件、单位、枚举、空值语义（未知/明确没有/不适用/已填写）、说明、别名、敏感标记、派生规则、适用条件。工作经历尾部、社会实践、技能、证书、外语、培训的推断字段先做明确产品定义。
