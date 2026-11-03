@@ -76,6 +76,7 @@ P0 验收：字段 key 唯一；字段与重复模板可程序统计；枚举/�
 | T10 | locator 脆弱性：无 id/name 字段落 positionalPath，填写中校验红字显隐使 nth-of-type 错位（机关事业单位字段实测）→ 行标签锚定回退（findRowInputByLabel 二次定位） | 待开发 |
 | T11 | 日期变体：`.apply-form-date-now`（mask+month 选择器，合同起止时间）——只接受 YYYY-MM，直填全日期被回滚 | 待开发 |
 | T12 | 条件字段级联：选「签订劳动合同=是」后动态出现 3 必填（起止时间/企业全称）——需「保存失败→重新解析→补录」闭环或解析时预判 | 待开发 |
+| T13 | 学习经历字段对齐（2026-11-03 真站实测）：别名缺口 学制时间→education.schooling_years（值 4→「4年」选项映射）、受教育类型→education.education_mode（全日制+统招→「全日制统分统招」组合值）、是否有补考情况→education.failed_courses_count（0→否）、专业名称长 label（「请填写专业名称，所填专业须与…」→education.major）、是否为留学经历（含港澳台…）→education 适配；毕业时间歧义（end_date vs degree_cert_date 同值二选一） | 待开发 |
 
 验收 = pipeline-spec.md §4.5（个人信息+学习经历两大项：全标记、下拉 options 非空、地址有省清单、YAML 可导出、枚举不改值）。
 
