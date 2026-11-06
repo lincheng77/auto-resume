@@ -4,6 +4,9 @@
 //   - panel.ts   autocomplete 建议定位（bestSuggestion：精确>前缀>包含，P4.3 fillAutocomplete 纯函数内核）
 //   - panel.ts   地区路径拆段与等价（splitRegionPath / regionSegmentEquivalent / regionEquivalent）
 //   - panel.ts   日期数值等价（dateEquivalent，FIX-A：executor 回读与 fillZhaopinDate 共用）
+//   - panel.ts   执行期定位加固（locateInputAnchored，T10 行标签锚定重定位；jsdom 片段：
+//                锚定命中 label 带 */括注、locator 命中不走锚定、label 空/纯占位抛原错误、
+//                行内无可用 input 抛锚定回退失败）
 //   - probe.ts   能力探针纯提取函数（extractSelectOptions / extractCascadeFirstLevel，P4.5：
 //                jsdom 弹层片段 → 选项清单，断言 disabled 项/空白文本过滤与页面顺序）
 //   - probe.ts   probeFieldCapabilities onProgress 进度回调（任务书 目标1：3 目标字段 → 3 次回调
@@ -535,6 +538,124 @@ check('EDU_ROW_ALIASES 所有 key 均映射到 education.*', Object.values(zhaop
 check('EDU_ROW_ALIASES 不含应届生超长标签（application 级不映射）', !Object.keys(zhaopin.EDU_ROW_ALIASES).some((k) => k.includes('应届')));
 
 // ---------------------------------------------------------------------------
+// 7) locateInputAnchored 行标签锚定重定位（T10：执行期定位加固，jsdom）
+//    2026-11-03 智联真站 bug：input 无 id/name/aria → locator 走 nth-of-type 位置路径，
+//    执行期其他字段校验红字（.el-form-item__error）动态增删兄弟 div → 位置路径错位命中 div。
+//    覆盖（任务书）：锚定命中（label 带 * / 括注）、locator 命中时不走锚定、label 空抛错、
+//    行内无 input 抛错；另覆盖 hidden/按钮类跳过与包含匹配（页面 label 多全角括注）。
+// ---------------------------------------------------------------------------
+
+// node 无 DOM 常量：panel.queryInput 的 instanceof 判据需要 jsdom realm 的 HTMLInputElement
+globalThis.HTMLInputElement = dom.window.HTMLInputElement;
+// jsdom 无布局（getBoundingClientRect 恒 0）：补最小布局桩使 isDomVisible 视元素为可见
+// （不影响探针用例：探针流程仍因 node 无全局 document 在 closeAllPoppers 快速失败降级）
+dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
+  return { x: 0, y: 0, top: 0, left: 0, right: 120, bottom: 32, width: 120, height: 32 };
+};
+
+const anchorRoot = domDocument.createElement('div');
+anchorRoot.id = 'anchor-test-root';
+// 真站式 Element Plus 行结构；第 3 行为 2026-11-03 bug 字段——label 带全角括注与星号，
+// 行内含校验红字 div（执行期动态增删的兄弟节点，令 nth-of-type 位置路径错位）
+anchorRoot.innerHTML = `
+<div class="el-form">
+  <div class="el-form-item" id="row-name">
+    <label class="el-form-item__label">姓名 *</label>
+    <div class="el-form-item__content">
+      <input id="native-name-hidden" type="hidden" />
+      <input id="native-name" type="text" />
+    </div>
+  </div>
+  <div class="el-form-item" id="row-jiguan">
+    <label class="el-form-item__label">籍 贯 ＊</label>
+    <div class="el-form-item__content"><input id="native-jiguan" type="text" /></div>
+  </div>
+  <div class="el-form-item" id="row-shifou">
+    <label class="el-form-item__label">是否在2026年1月1日至2026年12月31日期间落实机关事业单位（如已落实请选择）＊</label>
+    <div class="el-form-item__content">
+      <div class="el-select"><input id="native-shifou" type="text" placeholder="请选择" /></div>
+      <div class="el-form-item__error">请输入此字段</div>
+    </div>
+  </div>
+  <div class="el-form-item" id="row-text-only">
+    <label class="el-form-item__label">仅文本行</label>
+    <div class="el-form-item__content"><div>没有 input 的行</div></div>
+  </div>
+  <div class="el-form-item" id="row-btn-only">
+    <label class="el-form-item__label">仅按钮行</label>
+    <div class="el-form-item__content"><input id="native-btn" type="button" value="上传附件" /></div>
+  </div>
+</div>`;
+domDocument.body.appendChild(anchorRoot);
+
+function anchorField(label, selector, labelSource) {
+  return {
+    locator: { strategy: 'css', selector, framePath: [] },
+    label,
+    labelSource: labelSource ?? 'form-item-label',
+  };
+}
+
+/** 断言 fn 抛错且 message 匹配 re（并可含 notRe 时不得匹配） */
+function throwsWith(fn, re, notRe) {
+  try {
+    fn();
+    return false;
+  } catch (e) {
+    if (!re.test(e.message)) return false;
+    if (notRe && notRe.test(e.message)) return false;
+    return true;
+  }
+}
+
+const BUG_LABEL = '是否在2026年1月1日至2026年12月31日期间落实机关事业单位';
+// 错位位置路径（真站同形：nth-of-type 链）——现命中红字 div 而非 input（bug 复现前提；
+// 行内 div 依次为 .el-select 与 .el-form-item__error，红字增删改变后者序号）
+const MISALIGNED_SELECTOR = '.el-form > div:nth-of-type(3) > div:nth-of-type(1) > div:nth-of-type(2)';
+eq(
+  'bug 复现前提：错位位置路径 querySelector 命中 .el-form-item__error div（非 input）',
+  anchorRoot.querySelector(MISALIGNED_SELECTOR)?.className,
+  'el-form-item__error',
+);
+eq(
+  '锚定命中：位置路径错位（命中红字 div）→ 按 label 包含匹配回退锚定到行内 input',
+  panel.locateInputAnchored(anchorField(BUG_LABEL, MISALIGNED_SELECTOR), domDocument).id,
+  'native-shifou',
+);
+check(
+  '锚定返回值是 HTMLInputElement 实例',
+  panel.locateInputAnchored(anchorField(BUG_LABEL, MISALIGNED_SELECTOR), domDocument) instanceof
+    dom.window.HTMLInputElement,
+);
+
+// 锚定命中：label 带 * 与内部空白（「籍 贯 ＊」≈「籍贯*」，归一化精确匹配第一轮命中）
+eq(
+  '锚定命中：label 去星/去空白后归一化精确匹配',
+  panel.locateInputAnchored(anchorField('籍贯*', '#row-missing'), domDocument).id,
+  'native-jiguan',
+);
+// 行内跳过 hidden/按钮类，取第一个可用 input
+eq('锚定命中：行内 hidden input 跳过，取第一个可用 input', panel.locateInputAnchored(anchorField('姓名', '#row-missing'), domDocument).id, 'native-name');
+
+// locator 命中时不走锚定：label 指向别的行也不影响（locator 优先，原行为不变）
+eq('locator 命中：直接返回 locator 命中的 input（label 指向别行不生效）', panel.locateInputAnchored(anchorField('姓名', '#native-jiguan'), domDocument).id, 'native-jiguan');
+eq('locator 命中：label 无匹配行也直接返回（不进锚定扫描）', panel.locateInputAnchored(anchorField('不存在的标签', '#native-name'), domDocument).id, 'native-name');
+
+// label 空 / 纯占位：无法锚定，抛原错误（诚实失败，无「行标签锚定回退失败」文案）
+check('label 为空：抛原错误', throwsWith(() => panel.locateInputAnchored(anchorField('', '#missing-el'), domDocument), /输入框未找到或不是 input（selector=#missing-el）/, /行标签锚定/));
+check('label 为空白：抛原错误', throwsWith(() => panel.locateInputAnchored(anchorField('   ', '#missing-el'), domDocument), /输入框未找到或不是 input/, /行标签锚定/));
+check('label 为纯占位「请选择」：抛原错误（诚实失败）', throwsWith(() => panel.locateInputAnchored(anchorField('请选择', '#missing-el'), domDocument), /输入框未找到或不是 input/, /行标签锚定/));
+check('label 无匹配行：抛「行标签锚定回退失败」', throwsWith(() => panel.locateInputAnchored(anchorField('没有这行的标签', '#missing-el'), domDocument), /selector=#missing-el.*行标签锚定回退失败/));
+
+// 行内无可用 input：命中行但无 input / 只有按钮类 input → 抛锚定回退失败
+check('锚定失败：命中行但行内无 input', throwsWith(() => panel.locateInputAnchored(anchorField('仅文本行', '#missing-el'), domDocument), /行标签锚定回退失败.*label「仅文本行」/));
+check('锚定失败：命中行但行内只有按钮类 input（不可作为填写目标）', throwsWith(() => panel.locateInputAnchored(anchorField('仅按钮行', '#missing-el'), domDocument), /行标签锚定回退失败/));
+check('锚定失败：错误带原 selector 与 label 上下文', throwsWith(() => panel.locateInputAnchored(anchorField('仅文本行', '#gone'), domDocument), /selector=#gone.*labelSource=form-item-label/));
+
+domDocument.body.removeChild(anchorRoot);
+delete globalThis.HTMLInputElement; // 用例自清理，不污染后续用例环境
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -543,6 +664,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / probe 选项提取 / marks 可视化标记 / SECTION_MAP / EDU_ROW_ALIASES）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / probe 选项提取 / marks 可视化标记 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

@@ -18,7 +18,10 @@
 //   归一化匹配 → dispatchPointer 点建议项 → 断言行值=所选建议。
 //
 // 正确性规则（docs/adapter-guide.md §3.2）：等待一律「轮询 + 超时」（默认 ≤3s，禁无限等待）；
-// 每次断言重新按 locator 定位输入框（DOM 重绘旧引用一律作废）；级联逐级以下级容器出现为继续条件。
+// 每次断言重新按 locator 定位输入框（DOM 重绘旧引用一律作废；T10 起定位失败回退行标签锚定，
+// 见 locateInputAnchored——执行期其他字段校验红字动态增删兄弟节点导致 nth-of-type 位置路径
+// 错位时，按 .el-form-item__label 行标签找回同一行 input，避免「填 A 读 B」）；
+// 级联逐级以下级容器出现为继续条件。
 // 红线：绝不点击保存/投递/提交类按钮；dispatchPointer 只作用于弹层选项、autocomplete 建议项与日格；
 //       Enter 仅在日期直填路径对目标 input 派发（组件内确认，非表单提交，任务书明确要求）。
 //
@@ -28,7 +31,7 @@
 // regionEquivalent/dateEquivalent 等）导出供 scripts/drivers-unit.mjs 做 node 直跑单测；DOM 部分由主
 // 会话在 tests/fixtures/forms/zhaopin-like/（Element Plus / s-cascader 真实类名夹具）上验证。
 
-import type { FieldLocator } from '../parser/types';
+import type { FieldLocator, LabelSource } from '../parser/types';
 
 // ---------------------------------------------------------------------------
 // 纯函数：文本归一化与匹配（单测覆盖）
@@ -214,17 +217,135 @@ function firstVisible(selector: string): HTMLElement | null {
   return visibleEls(selector)[0] ?? null;
 }
 
-function locateInput(locator: FieldLocator): HTMLInputElement {
+// ---------------------------------------------------------------------------
+// T10 执行期定位加固：行标签锚定重定位（locateInputAnchored）
+// ---------------------------------------------------------------------------
+
+/** 执行期定位入参（任务书 T10）：locator 为主定位；label/labelSource 为行标签回退锚。
+ *  ParsedField 结构兼容（fill/executor 直接传整个字段）；裸 FieldLocator 亦可（此时无锚，
+ *  行为 = 原定位失败即抛错，entrypoints/content.ts 的 __AR_DEBUG__ 旧调用不受影响）。 */
+export interface PanelLocateAnchor {
+  locator: FieldLocator;
+  /** 行标签文本（解析期 label），锚定回退的匹配目标 */
+  label?: string;
+  /** 标签来源（解析期 labelSource），仅用于失败上下文展示 */
+  labelSource?: LabelSource;
+}
+
+/** 行标签归一化（对齐 adapters/zhaopin-campus findRowInputByLabel 的 normalizeFormLabelText：
+ *  NFKC → 去红星 *＊✱ → 去全部空白，「籍 贯 *」≈「籍贯」） */
+function normalizeRowLabelText(text: string): string {
+  return (text ?? '').normalize('NFKC').replace(/[*＊✱]/g, '').replace(/\s+/g, '');
+}
+
+/** 纯占位文案的 label 无锚定价值（如 el-select placeholder「请选择」被解析为 label 的字段）：
+ *  按任务书抛原错误（诚实失败），不进入锚定扫描 */
+const ANCHOR_PLACEHOLDER_LABEL_RE = /^(请选择|请输入|请填写|请按照要求填写)$/;
+
+/** 锚定行内不可作为填写目标的 input 类型（对齐 findRowInputByLabel 的 ROW_INPUT_EXCLUDED_TYPES） */
+const ANCHOR_INPUT_EXCLUDED_TYPES = new Set([
+  'hidden',
+  'password',
+  'submit',
+  'button',
+  'reset',
+  'image',
+  'checkbox',
+  'radio',
+  'file',
+]);
+const ANCHOR_CAPTCHA_RE = /(captcha|verif?y[-_]?code|验证码)/i;
+
+/** 原 locateInput 失败文案（锚定回退各失败点沿用，保持 [panel] 风格） */
+function inputNotFound(locator: FieldLocator): Error {
+  return new Error(`[panel] 输入框未找到或不是 input（selector=${locator.selector}）`);
+}
+
+/** 按 locator 在指定 Document 内定位 input；未命中/命中非 input 返回 null（原判据不变） */
+function queryInput(locator: FieldLocator, doc: Document): HTMLInputElement | null {
   let el: Element | null = null;
   try {
-    el = document.querySelector(locator.selector);
+    el = doc.querySelector(locator.selector);
   } catch {
     el = null;
   }
-  if (!(el instanceof HTMLInputElement)) {
-    throw new Error(`[panel] 输入框未找到或不是 input（selector=${locator.selector}）`);
+  return el instanceof HTMLInputElement ? el : null;
+}
+
+/** 行内第一个可用 input：跳过 disabled / 按钮选择红线类 / 疑似验证码，取第一个可见的 */
+function fillableRowInput(row: HTMLElement): HTMLInputElement | null {
+  for (const input of Array.from(row.querySelectorAll<HTMLInputElement>('input'))) {
+    if (input.hasAttribute('disabled')) continue;
+    const type = (input.getAttribute('type') ?? 'text').toLowerCase();
+    if (ANCHOR_INPUT_EXCLUDED_TYPES.has(type)) continue;
+    // 红线：疑似验证码字段不读不写
+    if (ANCHOR_CAPTCHA_RE.test(`${input.getAttribute('name') ?? ''} ${input.id ?? ''}`)) continue;
+    if (!isDomVisible(input)) continue; // 行内第一个「可见」input（任务书）
+    return input;
   }
-  return el;
+  return null;
+}
+
+function anchorRowLabel(row: HTMLElement): string {
+  return normalizeRowLabelText(row.querySelector('.el-form-item__label')?.textContent ?? '');
+}
+
+/**
+ * 行标签锚定扫描（文档序）：第一轮归一化精确匹配（对齐 findRowInputByLabel）；无命中再
+ * 第二轮归一化包含匹配——页面 label 常带 * 与全角括注（如「是否…落实机关事业单位（如已落实
+ * 请选择）＊」⊃ 解析期干净 label）；短侧 <2 字不参与包含（防「区」类短标签误命中，护栏对齐
+ * regionSegmentEquivalent）。标签命中的行内无可填 input 时继续尝试后续命中行；全部落空返回 null。
+ */
+function findRowInputByLabelText(doc: Document, labelText: string): HTMLInputElement | null {
+  const wanted = normalizeRowLabelText(labelText);
+  if (!wanted) return null;
+  const rows = Array.from(doc.querySelectorAll<HTMLElement>('.el-form-item'));
+  for (const row of rows) {
+    if (!isDomVisible(row)) continue;
+    if (anchorRowLabel(row) !== wanted) continue;
+    const input = fillableRowInput(row);
+    if (input) return input;
+  }
+  for (const row of rows) {
+    if (!isDomVisible(row)) continue;
+    const label = anchorRowLabel(row);
+    if (!label || label === wanted) continue;
+    const shorter = label.length <= wanted.length ? label : wanted;
+    if (shorter.length < 2) continue;
+    if (!label.includes(wanted) && !wanted.includes(label)) continue;
+    const input = fillableRowInput(row);
+    if (input) return input;
+  }
+  return null;
+}
+
+/**
+ * T10 执行期定位（任务书导出签名）：先按 locator 定位（现行为，命中 input 直接返回）；
+ * 失败/命中非 input 时回退行标签锚定——按 field.label 匹配可见 .el-form-item__label 行
+ * （归一化含匹配），命中行取行内第一个可见 input。label 为空或纯占位文案（如「请选择」）
+ * 时无法锚定，抛原错误（诚实失败）；行未命中或行内无可用 input 抛「行标签锚定回退失败」
+ * （沿用 locateInput 错误文案风格）。执行期所有定位点（写入/断言/回读）统一走本函数：
+ * 行锚不随兄弟节点增删漂移，保证同字段「填与读」解析到同一行 input（避免填 A 读 B）。
+ */
+export function locateInputAnchored(field: PanelLocateAnchor, doc: Document): HTMLInputElement {
+  let originalError: Error;
+  try {
+    const el = queryInput(field.locator, doc);
+    if (el) return el;
+    originalError = inputNotFound(field.locator);
+  } catch (e) {
+    originalError = e instanceof Error ? e : inputNotFound(field.locator);
+  }
+  const label = (field.label ?? '').trim();
+  const wanted = normalizeRowLabelText(label);
+  if (!wanted || ANCHOR_PLACEHOLDER_LABEL_RE.test(wanted)) {
+    throw originalError; // 无有效锚定文本（label 空/纯占位）：诚实失败抛原错误
+  }
+  const input = findRowInputByLabelText(doc, label);
+  if (input) return input;
+  throw new Error(
+    `[panel] 输入框未找到或不是 input（selector=${field.locator.selector}）；行标签锚定回退失败（label「${label}」labelSource=${field.labelSource ?? 'none'} 未命中可见 .el-form-item__label 行或行内无可用 input）`,
+  );
 }
 
 /**
@@ -328,12 +449,12 @@ function findElSelectItem(dropdown: HTMLElement, optionText: string): HTMLElemen
  * → dispatchPointer 点击 → 断言目标行 input「值或 placeholder」变为选项文本。
  * 断言对目标行回读：串面板（写入别的字段）时会在此显式超时失败。
  */
-export async function openElSelect(input: FieldLocator, optionText: string): Promise<boolean> {
+export async function openElSelect(input: PanelLocateAnchor, optionText: string): Promise<boolean> {
   if (!normalizeOptionText(optionText)) {
-    throw new Error(`[panel] 选项文本为空（input ${input.selector}）`);
+    throw new Error(`[panel] 选项文本为空（input ${input.locator.selector}）`);
   }
   await closeAllPoppers(); // 防串面板（笔记 §3）
-  const inputEl = locateInput(input);
+  const inputEl = locateInputAnchored(input, document);
   const before = {
     value: inputEl.value ?? '',
     placeholder: inputEl.getAttribute('placeholder') ?? '',
@@ -351,7 +472,7 @@ export async function openElSelect(input: FieldLocator, optionText: string): Pro
   }, PANEL_TIMEOUT_MS);
   if (!option) {
     throw new Error(
-      `[panel] 等待 el-select 弹层选项「${optionText}」超时（${PANEL_TIMEOUT_MS}ms，可见 ${EL_SELECT_DROPDOWN_SELECTOR} 中无命中，input ${input.selector}）`,
+      `[panel] 等待 el-select 弹层选项「${optionText}」超时（${PANEL_TIMEOUT_MS}ms，可见 ${EL_SELECT_DROPDOWN_SELECTOR} 中无命中，input ${input.locator.selector}）`,
     );
   }
   dispatchPointer(option); // 选项点击（红线允许的调用点）
@@ -366,7 +487,7 @@ export async function openElSelect(input: FieldLocator, optionText: string): Pro
  *   placeholder=当前值，笔记 §2.1——未变化的旧 placeholder 不得作为成功信号）。
  */
 async function waitForElSelectUpdate(
-  input: FieldLocator,
+  input: PanelLocateAnchor,
   before: { value: string; placeholder: string },
   optionText: string,
 ): Promise<string> {
@@ -375,7 +496,7 @@ async function waitForElSelectUpdate(
   const probe = (): string | null => {
     let el: HTMLInputElement;
     try {
-      el = locateInput(input);
+      el = locateInputAnchored(input, document);
     } catch {
       return null; // 重绘间隙暂时定位不到 → 继续轮询，由超时兜底
     }
@@ -392,14 +513,14 @@ async function waitForElSelectUpdate(
     let nowValue = '';
     let nowPlaceholder = '';
     try {
-      const el = locateInput(input);
+      const el = locateInputAnchored(input, document);
       nowValue = el.value ?? '';
       nowPlaceholder = el.getAttribute('placeholder') ?? '';
     } catch {
       // 保持空串用于报错上下文
     }
     throw new Error(
-      `[panel] el-select 选项「${optionText}」点击后目标行未更新（等待 ${PANEL_TIMEOUT_MS}ms；更新前 value「${before.value}」/placeholder「${before.placeholder}」，当前 value「${nowValue}」/placeholder「${nowPlaceholder}」，input ${input.selector}）——若非本行被写入，多为弹层串面板或值绑定失败（笔记 §3）`,
+      `[panel] el-select 选项「${optionText}」点击后目标行未更新（等待 ${PANEL_TIMEOUT_MS}ms；更新前 value「${before.value}」/placeholder「${before.placeholder}」，当前 value「${nowValue}」/placeholder「${nowPlaceholder}」，input ${input.locator.selector}）——若非本行被写入，多为弹层串面板或值绑定失败（笔记 §3）`,
     );
   }
   return hit;
@@ -435,12 +556,12 @@ function collectAutocompleteItems(popper: HTMLElement): HTMLElement[] {
  * 红线：dispatchPointer 只作用于建议项（本函数内唯一调用点）；无匹配建议时报错并列出全部
  * 建议，不静默取近似值。
  */
-export async function fillAutocomplete(input: FieldLocator, text: string): Promise<boolean> {
+export async function fillAutocomplete(input: PanelLocateAnchor, text: string): Promise<boolean> {
   if (!normalizeOptionText(text)) {
-    throw new Error(`[panel] autocomplete 目标文本为空（input ${input.selector}）`);
+    throw new Error(`[panel] autocomplete 目标文本为空（input ${input.locator.selector}）`);
   }
   await closeAllPoppers(); // 防串面板（笔记 §3）
-  const inputEl = locateInput(input);
+  const inputEl = locateInputAnchored(input, document);
   // 快照必须在「键入」之前：建议面板由 input 事件异步弹出（远程延迟），先拍才不会把新面板当残留
   const preExisting = new Set(visibleEls(AUTOCOMPLETE_POPPER_SELECTOR));
   inputEl.focus();
@@ -451,20 +572,20 @@ export async function fillAutocomplete(input: FieldLocator, text: string): Promi
   }, PANEL_TIMEOUT_MS);
   if (!popper) {
     throw new Error(
-      `[panel] 等待 autocomplete 建议面板超时（${PANEL_TIMEOUT_MS}ms，键入「${text}」后 ${AUTOCOMPLETE_POPPER_SELECTOR} 未新弹出——若真站偶发，多为远程检索超时，input ${input.selector}）`,
+      `[panel] 等待 autocomplete 建议面板超时（${PANEL_TIMEOUT_MS}ms，键入「${text}」后 ${AUTOCOMPLETE_POPPER_SELECTOR} 未新弹出——若真站偶发，多为远程检索超时，input ${input.locator.selector}）`,
     );
   }
   const itemEls = collectAutocompleteItems(popper);
   if (!itemEls.length) {
     throw new Error(
-      `[panel] autocomplete 建议面板内无可用建议项（li / [class*=item] 均为空或不可见，input ${input.selector}）`,
+      `[panel] autocomplete 建议面板内无可用建议项（li / [class*=item] 均为空或不可见，input ${input.locator.selector}）`,
     );
   }
   const texts = itemEls.map((el) => (el.textContent ?? '').trim());
   const best = bestSuggestion(text, texts);
   if (!best) {
     throw new Error(
-      `[panel] 建议项与目标「${text}」无归一化匹配（精确/前缀/包含均未命中；建议=[${texts.join(' | ')}]，input ${input.selector}）`,
+      `[panel] 建议项与目标「${text}」无归一化匹配（精确/前缀/包含均未命中；建议=[${texts.join(' | ')}]，input ${input.locator.selector}）`,
     );
   }
   const wanted = normalizeOptionText(best);
@@ -472,14 +593,14 @@ export async function fillAutocomplete(input: FieldLocator, text: string): Promi
     itemEls.find((el) => normalizeOptionText(el.textContent ?? '') === wanted) ?? null;
   if (!target) {
     throw new Error(
-      `[panel] 已匹配建议「${best}」但未能在建议面板中重新定位对应建议项（input ${input.selector}）`,
+      `[panel] 已匹配建议「${best}」但未能在建议面板中重新定位对应建议项（input ${input.locator.selector}）`,
     );
   }
   dispatchPointer(target); // 建议项点击（红线允许的调用点）
   const hit = await pollUntil(() => {
     let el: HTMLInputElement;
     try {
-      el = locateInput(input);
+      el = locateInputAnchored(input, document);
     } catch {
       return null; // 重绘间隙暂时定位不到 → 继续轮询，由超时兜底
     }
@@ -489,12 +610,12 @@ export async function fillAutocomplete(input: FieldLocator, text: string): Promi
   if (hit === null) {
     let now = '';
     try {
-      now = locateInput(input).value ?? '';
+      now = locateInputAnchored(input, document).value ?? '';
     } catch {
       // 保持空串用于报错上下文
     }
     throw new Error(
-      `[panel] autocomplete 建议项「${best}」点击后目标行值未更新（等待 ${PANEL_TIMEOUT_MS}ms，当前「${now}」，input ${input.selector}）——若其他字段被写入，多为弹层串面板（笔记 §3）`,
+      `[panel] autocomplete 建议项「${best}」点击后目标行值未更新（等待 ${PANEL_TIMEOUT_MS}ms，当前「${now}」，input ${input.locator.selector}）——若其他字段被写入，多为弹层串面板（笔记 §3）`,
     );
   }
   return true;
@@ -564,20 +685,20 @@ function readPickerHeader(panel: HTMLElement): DateYMD | null {
  * 计算目标年月与 .el-date-picker__header 展示年月的差值 → 点 .el-picker-panel__icon-btn
  * （双箭头=年、单箭头=月）翻页 → 点日格（.el-date-table td.available）→ 断言行 input 值。
  */
-export async function fillZhaopinDate(input: FieldLocator, value: string): Promise<boolean> {
+export async function fillZhaopinDate(input: PanelLocateAnchor, value: string): Promise<boolean> {
   const target = parseDateText(value);
   if (!target) {
-    throw new Error(`[panel] 日期无法解析为年月日（期望 YYYY-MM-DD，收到「${value ?? ''}」，input ${input.selector}）`);
+    throw new Error(`[panel] 日期无法解析为年月日（期望 YYYY-MM-DD，收到「${value ?? ''}」，input ${input.locator.selector}）`);
   }
   // 1) 直填：fill(YYYY-MM-DD) + Enter + blur，短窗口回读确认稳定（防受控框架异步回滚假阳性）
   try {
-    const inputEl = locateInput(input);
+    const inputEl = locateInputAnchored(input, document);
     setNativeValue(inputEl, formatDateText(target));
     dispatchEnter(inputEl);
     inputEl.blur();
     const stable = await pollUntil(() => {
       try {
-        const v = locateInput(input).value ?? '';
+        const v = locateInputAnchored(input, document).value ?? '';
         return dateEquivalent(v, formatDateText(target)) || null;
       } catch {
         return null;
@@ -591,14 +712,14 @@ export async function fillZhaopinDate(input: FieldLocator, value: string): Promi
   await closeAllPoppers(); // 防串面板（笔记 §3）
   // 快照必须在「打开面板」之前：面板常同步建立，先拍才不会把新面板当残留
   const preExisting = new Set(visibleEls(DATE_PANEL_SELECTOR));
-  pointerTap(locateInput(input)); // 点击行 input 打开面板（非选项点击）
+  pointerTap(locateInputAnchored(input, document)); // 点击行 input 打开面板（非选项点击）
   const panel = await pollUntil(() => {
     const panels = visibleEls(DATE_PANEL_SELECTOR);
     return panels.find((p) => !preExisting.has(p)) ?? null; // 只认本次新弹出的面板
   }, PANEL_TIMEOUT_MS);
   if (!panel) {
     throw new Error(
-      `[panel] 等待日期面板超时（${PANEL_TIMEOUT_MS}ms，${DATE_PANEL_SELECTOR} 未新弹出，input ${input.selector}）`,
+      `[panel] 等待日期面板超时（${PANEL_TIMEOUT_MS}ms，${DATE_PANEL_SELECTOR} 未新弹出，input ${input.locator.selector}）`,
     );
   }
   await pagePickerPanelTo(target);
@@ -659,11 +780,11 @@ async function clickPickerDay(day: number): Promise<void> {
 }
 
 /** 面板点选后断言：目标行 input 值与目标日期「年月日等价」 */
-async function waitForDateValue(input: FieldLocator, target: DateYMD): Promise<string> {
+async function waitForDateValue(input: PanelLocateAnchor, target: DateYMD): Promise<string> {
   const probe = (): string | null => {
     let el: HTMLInputElement;
     try {
-      el = locateInput(input);
+      el = locateInputAnchored(input, document);
     } catch {
       return null;
     }
@@ -674,12 +795,12 @@ async function waitForDateValue(input: FieldLocator, target: DateYMD): Promise<s
   if (hit === null) {
     let now = '';
     try {
-      now = locateInput(input).value ?? '';
+      now = locateInputAnchored(input, document).value ?? '';
     } catch {
       // 保持空串用于报错上下文
     }
     throw new Error(
-      `[panel] 日格点击后目标行值未变为 ${formatDateText(target)}（等待 ${PANEL_TIMEOUT_MS}ms，当前「${now}」，input ${input.selector}）`,
+      `[panel] 日格点击后目标行值未变为 ${formatDateText(target)}（等待 ${PANEL_TIMEOUT_MS}ms，当前「${now}」，input ${input.locator.selector}）`,
     );
   }
   return hit;
@@ -737,26 +858,26 @@ function findOptionAtLevel(levelIndex: number, segment: string): HTMLElement | n
  * （站点回填简称组合「河南-郑州-高新区」，笔记 §2.3）。
  * 段数 <3 时逐级填到缺省即停（无最终值断言，如实交给 executor 回读判定）。
  */
-export async function fillSCascader(input: FieldLocator, regionPath: string): Promise<boolean> {
+export async function fillSCascader(input: PanelLocateAnchor, regionPath: string): Promise<boolean> {
   const segments = splitRegionPath(regionPath);
   if (!segments.length) {
-    throw new Error(`[panel] 地区路径无法拆段：「${regionPath ?? ''}」（input ${input.selector}）`);
+    throw new Error(`[panel] 地区路径无法拆段：「${regionPath ?? ''}」（input ${input.locator.selector}）`);
   }
   await closeAllPoppers(); // 防串面板（笔记 §3）
-  const inputEl = locateInput(input);
+  const inputEl = locateInputAnchored(input, document);
   const before = inputEl.value ?? '';
   pointerTap(inputEl); // 打开级联面板（一次打开逐级点选；不重复点行 input——再点可能收起面板）
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     const levelSelector = SCASCADER_LEVEL_SELECTORS[i];
     if (!levelSelector) {
-      throw new Error(`[panel] 地区路径超过三级，无法继续逐级选择：「${regionPath}」（input ${input.selector}）`);
+      throw new Error(`[panel] 地区路径超过三级，无法继续逐级选择：「${regionPath}」（input ${input.locator.selector}）`);
     }
     const option = await pollUntil(() => findOptionAtLevel(i, segment), PANEL_TIMEOUT_MS);
     if (!option) {
       const containerThere = firstVisible(levelSelector);
       throw new Error(
-        `[panel] 第 ${i + 1} 级${containerThere ? '未找到与' : '容器未出现，无法匹配'}「${segment}」等价的选项（${levelSelector} 内 .s-cascader__option / .s-cascader__select-button-wrapper，input ${input.selector}）`,
+        `[panel] 第 ${i + 1} 级${containerThere ? '未找到与' : '容器未出现，无法匹配'}「${segment}」等价的选项（${levelSelector} 内 .s-cascader__option / .s-cascader__select-button-wrapper，input ${input.locator.selector}）`,
       );
     }
     dispatchPointer(option); // 选项/第三级选择按钮点击（红线允许的调用点）
@@ -765,7 +886,7 @@ export async function fillSCascader(input: FieldLocator, regionPath: string): Pr
       const next = await pollUntil(() => firstVisible(nextSelector), PANEL_TIMEOUT_MS);
       if (!next) {
         throw new Error(
-          `[panel] 点击第 ${i + 1} 级「${segment}」后下一级容器未出现（${nextSelector}，input ${input.selector}）`,
+          `[panel] 点击第 ${i + 1} 级「${segment}」后下一级容器未出现（${nextSelector}，input ${input.locator.selector}）`,
         );
       }
     }
@@ -780,12 +901,12 @@ export async function fillSCascader(input: FieldLocator, regionPath: string): Pr
  * 级联最终断言：输入框值更新，且与目标地区路径「段等价」（覆盖站点简称组合格式，
  * 如选项全名「郑州高新技术产业开发区」选中后输入框显示「河南-郑州-高新区」）。
  */
-async function waitForRegionUpdate(input: FieldLocator, before: string, regionPath: string): Promise<string> {
+async function waitForRegionUpdate(input: PanelLocateAnchor, before: string, regionPath: string): Promise<string> {
   const beforeNorm = normalizeOptionText(before);
   const probe = (): string | null => {
     let el: HTMLInputElement;
     try {
-      el = locateInput(input);
+      el = locateInputAnchored(input, document);
     } catch {
       return null;
     }
@@ -797,12 +918,12 @@ async function waitForRegionUpdate(input: FieldLocator, before: string, regionPa
   if (value === null) {
     let now = '';
     try {
-      now = locateInput(input).value ?? '';
+      now = locateInputAnchored(input, document).value ?? '';
     } catch {
       // 保持空串用于报错上下文
     }
     throw new Error(
-      `[panel] 级联选择后输入框值与地区路径「${regionPath}」不等价（等待 ${PANEL_TIMEOUT_MS}ms，更新前「${before}」/ 当前「${now}」，input ${input.selector}）——若其他字段被写入，多为弹层串面板（笔记 §3）`,
+      `[panel] 级联选择后输入框值与地区路径「${regionPath}」不等价（等待 ${PANEL_TIMEOUT_MS}ms，更新前「${before}」/ 当前「${now}」，input ${input.locator.selector}）——若其他字段被写入，多为弹层串面板（笔记 §3）`,
     );
   }
   return value;

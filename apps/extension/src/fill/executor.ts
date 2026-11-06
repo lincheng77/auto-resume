@@ -7,6 +7,11 @@
 //       （dateEquivalent，executor→panel 单向依赖，无循环）。
 // P4.3：search_select（Element Plus autocomplete，学习经历「学校名称」等）分派 fillAutocomplete
 //       （键入→建议面板→bestSuggestion→点选→断言行值，笔记 §6）。
+// T10：panel 型控件链路传整个字段（locator + label/labelSource 行标签锚）——panel 驱动内部
+//       每次（重）定位统一走 locateInputAnchored（drivers/panel），执行期其他字段校验红字
+//       动态增删兄弟节点导致 nth-of-type 位置路径错位时按行标签找回同一行 input；panel 型
+//       字段的 blur+回读也用锚定定位后的同一行 input（native blurControl/readBackNative 只认
+//       裸 locator，错位时会「填 A 读 B」）；其余类型仍走 native（drivers/native.ts 不在改动范围）。
 // 执行态语义（协议 §3）：filled=已写入且回读一致（verified 来自真实回读）；
 // skipped=策略性跳过；failed=尝试但失败；stale=执行时字段已从 DOM 消失。
 // P2.3：opts.adhocValues 为 missing 现场补录「仅本次」的值，命中字段直接填充并同样回读，
@@ -19,11 +24,12 @@ import {
   fillAutocomplete,
   fillSCascader,
   fillZhaopinDate,
+  locateInputAnchored,
   openElSelect,
   regionEquivalent,
 } from '../drivers/panel';
 import type { FillValue, ReportItem, ResolveResultItem } from '../messaging';
-import type { ControlInfo, FieldLocator, ParsedField } from '../parser/types';
+import type { ControlInfo, ControlType, ParsedField } from '../parser/types';
 
 export interface FillOptions {
   /** 默认 true：已有值字段不覆盖，除非同时出现在 overrides */
@@ -62,22 +68,32 @@ export function verifyReadBack(control: ControlInfo, expected: string, actual: s
   return optionEquivalents(control, expected).some((e) => normText(e) === normText(actual));
 }
 
+/** panel 驱动分派类型（与 fillByControlType 的 case 集一致）：blur/回读也走锚定定位后的行 input */
+const PANEL_CONTROL_TYPES = new Set<ControlType>([
+  'panel_select',
+  'region_cascade',
+  'date_panel',
+  'search_select',
+]);
+
 /** P4.2/P4.3 控件类型 → 驱动分派：panel_select/region_cascade/date_panel/search_select 走 panel
  *  驱动的真站校准实现（失败 throw 带 selector/弹层上下文的 Error），其余走 native。识别依据：
  *  generic 解析器 detectCustomControlType（Element Plus 结构特征优先，回退 data-role 属性与
- *  readonly 启发）已写入 control.type。 */
-async function fillByControlType(control: ControlInfo, locator: FieldLocator, value: string): Promise<boolean> {
+ *  readonly 启发）已写入 control.type。
+ *  T10：panel 型传整个字段（locator + label/labelSource 锚），驱动内部每次（重）定位统一走
+ *  locateInputAnchored，位置路径错位时按行标签找回同一行 input；其余类型仍按裸 locator 走 native。 */
+async function fillByControlType(control: ControlInfo, field: ParsedField, value: string): Promise<boolean> {
   switch (control.type) {
     case 'panel_select':
-      return openElSelect(locator, value);
+      return openElSelect(field, value);
     case 'region_cascade':
-      return fillSCascader(locator, value);
+      return fillSCascader(field, value);
     case 'date_panel':
-      return fillZhaopinDate(locator, value);
+      return fillZhaopinDate(field, value);
     case 'search_select':
-      return fillAutocomplete(locator, value); // P4.3 autocomplete（学校名称等，笔记 §6）
+      return fillAutocomplete(field, value); // P4.3 autocomplete（学校名称等，笔记 §6）
     default:
-      return fillNative(control, locator, value);
+      return fillNative(control, field.locator, value);
   }
 }
 
@@ -87,7 +103,7 @@ async function fillAndVerify(field: ParsedField, input: string, fieldId: string,
   let ok = false;
   let failReason: string | null = null;
   try {
-    ok = await fillByControlType(field.control, field.locator, input);
+    ok = await fillByControlType(field.control, field, input);
   } catch (e) {
     // panel 驱动失败以 Error 抛出（含 data-role 上下文），转为 failed 并透传原因
     ok = false;
@@ -103,8 +119,28 @@ async function fillAndVerify(field: ParsedField, input: string, fieldId: string,
       error_code: 'fill_failed',
     };
   }
-  await blurControl(field.locator);
-  const readBack = await readBackNative(field.control, field.locator);
+  // T10：panel 型字段 blur+回读用「锚定定位一次」的同一行 input——native blurControl/
+  // readBackNative（drivers/native.ts，不在本次改动范围）只认裸 locator，位置路径错位时
+  // 会按旧路径读回别的节点（填 A 读 B）。panel 型断言对象恒为行 input 的 value，回读行为
+  // 与 readBackNative 的 input 分支一致（trim 后空 → null）；定位失败按回读为空处理（诚实 failed）。
+  let readBack: string | null = null;
+  if (PANEL_CONTROL_TYPES.has(field.control.type)) {
+    try {
+      const el = locateInputAnchored(field, document);
+      try {
+        el.blur?.();
+      } catch {
+        // blur 失败不影响回读（native blurControl 同语义）
+      }
+      const actual = (el.value ?? '').trim();
+      readBack = actual === '' ? null : actual;
+    } catch {
+      readBack = null;
+    }
+  } else {
+    await blurControl(field.locator);
+    readBack = await readBackNative(field.control, field.locator);
+  }
   if (verifyReadBack(field.control, input, readBack)) {
     return { field_id: fieldId, status: 'filled', verified: true, ...source };
   }
