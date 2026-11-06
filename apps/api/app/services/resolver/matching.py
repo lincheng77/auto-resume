@@ -62,7 +62,8 @@ _PROMPT_PREFIX_RE = re.compile(
 
 
 def normalize_text(text: str) -> str:
-    """归一化：NFKC（全半角）→ 小写 → 去空白 → 去括注 → 提示语前缀迭代剥离 → 同义折叠。
+    """归一化：NFKC（全半角）→ 小写 → 去空白 → 去括注 → 提示语前缀迭代剥离
+    → 说明文字剥离 → 同义折叠。
 
     迭代剥离处理组合提示语（如「请填写您**有效的**证件号码」：请+填写+您 → 有效 → 的），
     全组可空使正则可匹配空串（sub 无变化即终止，不会死循环）。
@@ -77,6 +78,15 @@ def normalize_text(text: str) -> str:
         prev = s
         s = _PROMPT_PREFIX_RE.sub("", s, count=1)
         s = re.sub(r"^的", "", s)
+    # T13（2026-11-06 智联真站校准）：长 label 说明文字剥离。智联把填写说明缀在字段名后
+    # （实测「请填写专业名称，所填专业须与学位证书一致」，与目录别名「专业名称」全等失败）。
+    # 保守规则：归一化串含逗号（NFKC 已把全角「，」折为半角「,」，此处兼容两种）且首段
+    # 2-10 字时只保留首段；只剥一次，首段为空/过短/超长（>10 字）不动，防误归。
+    m = re.search(r"[,，]", s)
+    if m:
+        first = s[: m.start()]
+        if 2 <= len(first) <= 10:
+            s = first
     for a, b in _SYNONYM_FOLDS:
         s = s.replace(a, b)
     return s

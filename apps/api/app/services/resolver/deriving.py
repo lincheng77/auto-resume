@@ -6,6 +6,9 @@ P2.2 实现（任务书范围）：
 - basics.highest_education / graduate_school / graduate_major
   ← 教育记录中 最高学历层次 且 状态=毕业（derive_highest_education /
     derive_from_highest_education_record）
+- education.has_makeup_exam ← 同记录 education.failed_courses_count
+  （derive_has_makeup_exam，T13 2026-11-06 智联真站校准：0/缺省 → False，>0 → True；
+  记录取 default_record_for_section，与 pipeline 的确定性默认记录同源）
 
 存储约定（P2.3 修正，同 commit 0a1bf20 对 pipeline._raw_value 的修正口径）：
 basics_json/intention_json/content_json 的键一律为**完整字段 key**（如 "basics.birth_date"、
@@ -52,6 +55,18 @@ def _highest_graduated_record(records: list[ResumeRecord]) -> ResumeRecord | Non
     return graduated[0] if graduated else None
 
 
+def _as_int(value) -> int | None:
+    """宽松取整：bool 不算数（True/False 不是挂科数），非法/缺省回 None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value == int(value) else None
+    s = str(value or "").strip()
+    return int(s) if s.isdigit() else None
+
+
 def derive(field_key: str, profile, records: list[ResumeRecord]):
     """按 field_key 派生值；无依据返回 None（调用方按 missing 处理，不编造）。"""
     if field_key == "basics.age":
@@ -87,6 +102,16 @@ def derive(field_key: str, profile, records: list[ResumeRecord]):
         if field_key == "basics.graduate_school":
             return content.get("education.school_name") or None
         return content.get("education.major") or None
+
+    if field_key == "education.has_makeup_exam":
+        # T13（2026-11-06 智联真站「是否有补考情况」下拉 是/否）：目录无独立布尔事实，
+        # 由同记录挂科数派生。record 取确定性默认记录（与 pipeline._default_record 同源）；
+        # 无教育记录时无依据 → None（调用方按 missing 处理，不编造）。
+        record = default_record_for_section("education", records)
+        if record is None:
+            return None
+        failed = _as_int((record.content_json or {}).get("education.failed_courses_count"))
+        return bool(failed)  # 0/缺省(None) → False；>0 → True
 
     return None
 

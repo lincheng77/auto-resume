@@ -90,6 +90,7 @@ except ModuleNotFoundError:
 from app.catalog import load_catalog  # noqa: E402
 from app.schemas.fill import ControlMeta, CurrentValue, OptionItem, ResolveField  # noqa: E402
 from app.services.resolver import converting as _cv  # noqa: E402
+from app.services.resolver import deriving as _dv  # noqa: E402
 from app.services.resolver import matching  # noqa: E402
 from app.services.resolver import pipeline  # noqa: E402
 
@@ -429,6 +430,129 @@ check("F4 证件类型：身份证精确命中",
       _cv._match_option([_Opt("身份证", "身份证"), _Opt("其他", "其他")], "身份证"), "身份证")
 check("F5 不等值不命中（表外不近似）",
       _cv._match_option([_Opt("是", "是"), _Opt("否", "否")], "未婚"), None)
+
+# ---------- Part G：T13 学习经历字段对齐（2026-11-06 智联真站校准） ----------
+# 覆盖：converting 带单位数字（学制 4 ↔「4年」）+ 统招同义词（受教育类型）；deriving
+# derive_has_makeup_exam（挂科数派生补考布尔）；matching 长label说明文字剥离（专业名称）；
+# 三个新目录字段（has_makeup_exam / is_overseas_study / is_fresh_graduate）真实目录可命中。
+
+# G 批 1：带单位数字规则（显式枚举：数字全等 + 单位白名单，不是模糊近似）
+_YEARS = opts("1年", "2年", "3年", "4年", "5年", "6年", "其他")
+check("G1 学制 4 →「4年」", _cv._match_option(_YEARS, "4"), "4年")
+check("G2 学制 5 →「5年」", _cv._match_option(_YEARS, "5"), "5年")
+check("G3 「4」不命中「5年」（数字全等）", _cv._match_option([_Opt("5年", "5年")], "4"), None)
+check("G4 非纯数字不走单位规则", _cv._match_option([_Opt("4年", "4年")], "4.5"), None)
+check("G5 单位白名单外不命中", _cv._match_option([_Opt("4课时", "4课时")], "4"), None)
+check("G6 括注选项「4年（全日制）」命中", _cv._match_option([_Opt("4年（全日制）", "4年（全日制）")], "4"), "4年（全日制）")
+
+# G 批 2：值同义词「统招 ↔ 全日制统分统招」（受教育类型下拉）
+_ADMISSION = [
+    _Opt("全日制统分统招", "全日制统分统招"), _Opt("海外留学", "海外留学"),
+    _Opt("成人教育", "成人教育"), _Opt("定向", "定向"), _Opt("非定向", "非定向"), _Opt("其他", "其他"),
+]
+check("G7 统招 →「全日制统分统招」", _cv._match_option(_ADMISSION, "统招"), "全日制统分统招")
+check("G8 非定向直接命中（精确层）", _cv._match_option(_ADMISSION, "非定向"), "非定向")
+check("G9 统招不命中「非定向」（同义不外溢）", _cv._match_option([_Opt("非定向", "非定向")], "统招"), None)
+
+# G 批 3：derive_has_makeup_exam（同记录 failed_courses_count；默认记录=毕业且层次最高）
+
+
+def _edu_rec(extra: dict) -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        id="rec-edu-g", profile_id="p1", section="education", sort_order=0,
+        content_json={"education.education_status": "毕业", "education.education_level": "本科", **extra},
+    )
+
+
+check("G10 补考派生 0 → False", _dv.derive("education.has_makeup_exam", PROFILE_MAIN, [_edu_rec({"education.failed_courses_count": 0})]), False)
+check("G11 补考派生 3 → True", _dv.derive("education.has_makeup_exam", PROFILE_MAIN, [_edu_rec({"education.failed_courses_count": 3})]), True)
+check("G12 补考派生 缺省 → False", _dv.derive("education.has_makeup_exam", PROFILE_MAIN, [_edu_rec({})]), False)
+check("G13 无教育记录 → None（不编造）", _dv.derive("education.has_makeup_exam", PROFILE_MAIN, []), None)
+check("G14 未毕业记录非默认记录 → None", _dv.derive(
+    "education.has_makeup_exam", PROFILE_MAIN,
+    [types.SimpleNamespace(id="r", profile_id="p1", section="education", sort_order=0,
+                           content_json={"education.failed_courses_count": 3})]), None)
+
+# G 批 4：长label说明文字剥离（normalize_text，智联实测「请填写专业名称，所填专业须与学位证书一致」）
+check("G15 长label剥离匹配 education.major",
+      matching.match_field(make_field("g15", "请填写专业名称，所填专业须与学位证书一致", "text"), REAL),
+      ("education.major", "alias", "medium"))
+check("G16 「专业名称」单独命中（alias 精确层）",
+      matching.match_field(make_field("g16", "专业名称", "text"), REAL),
+      ("education.major", "alias", "high"))
+check("G17 无逗号行为不变（括注剥离路径回归）",
+      matching.match_field(make_field("g17", "专业名称（必填）", "text"), REAL),
+      matching.match_field(base_field("专业名称（必填）"), REAL))
+check("G17 括注 label 归一化命中 education.major（medium）",
+      matching.match_field(make_field("g17", "专业名称（必填）", "text"), REAL),
+      ("education.major", "alias", "medium"))
+check("G18 首段超长（>10 字）不剥离 → 未命中",
+      matching.match_field(make_field("g18", "专业名称和相关信息用于核验学位证书一致性，请如实填写", "text"), REAL),
+      (None, "", ""))
+check("G19 首段过短（1 字）不剥离 → 未命中",
+      matching.match_field(make_field("g19", "是，否", "select"), REAL),
+      (None, "", ""))
+
+# G 批 5：三个新目录字段在真实目录可被 label/alias 匹配
+check("G20 has_makeup_exam label 精确命中",
+      matching.match_field(make_field("g20", "是否有补考情况", "select"), REAL),
+      ("education.has_makeup_exam", "alias", "high"))
+check("G21 has_makeup_exam alias「补考情况」命中",
+      matching.match_field(make_field("g21", "补考情况", "select"), REAL),
+      ("education.has_makeup_exam", "alias", "high"))
+check("G22 is_overseas_study label「本段是否留学经历」命中",
+      matching.match_field(make_field("g22", "本段是否留学经历", "select"), REAL),
+      ("education.is_overseas_study", "alias", "high"))
+check("G23 is_overseas_study alias「是否为留学经历」命中",
+      matching.match_field(make_field("g23", "是否为留学经历", "select"), REAL),
+      ("education.is_overseas_study", "alias", "high"))
+check("G24 is_fresh_graduate alias「是否为应届毕业生」命中",
+      matching.match_field(make_field("g24", "是否为应届毕业生", "select"), REAL),
+      ("education.is_fresh_graduate", "alias", "high"))
+check("G25 is_fresh_graduate alias「本教育阶段是否为应届毕业生」命中",
+      matching.match_field(make_field("g25", "本教育阶段是否为应届毕业生", "select"), REAL),
+      ("education.is_fresh_graduate", "alias", "high"))
+
+# G 批 6：补考端到端（REAL 目录 + 默认教育记录无挂科数 → 派生 False → 选项「否」）
+g26 = _build(make_field("g26", "是否有补考情况", "panel_select", opts("是", "否")), REAL)
+check("G26 补考端到端 resolved（缺省派生 False → 否）",
+      (g26.status, g26.source.field_key, g26.value.type, g26.value.value),
+      ("resolved", "education.has_makeup_exam", "string", "否"))
+check("G26 补考端到端 reason 注明派生来源", "derive_has_makeup_exam" in (g26.source.reason or ""), True)
+
+# G 批 7（主会话裁定补丁 2026-11-06）：convert_value 的 integer/number 分支在控件带
+# 选项清单时先走 _match_option（学制 4 →「4年」端到端），未命中回退数字字符串直通；
+# options 空（探针降级/原生无枚举）行为与补丁前完全不变。
+_NO_CTRL = types.SimpleNamespace(options=[])
+_YEARS_CTRL = types.SimpleNamespace(options=_YEARS)
+check("G27 number+options 直测：学制 4 →「4年」",
+      _cv.convert_value("education.schooling_years", {"type": "number"}, _YEARS_CTRL, 4),
+      (True, "4年"))
+check("G28 number+options 直测：小数 4.0 同样命中「4年」",
+      _cv.convert_value("education.schooling_years", {"type": "number"}, _YEARS_CTRL, 4.0),
+      (True, "4年"))
+check("G29 number+options 未命中回退数字字符串（如实不猜）",
+      _cv.convert_value("education.schooling_years", {"type": "number"},
+                        types.SimpleNamespace(options=[_Opt("其他", "其他")]), 4),
+      (True, "4"))
+check("G30 options 空回归：数字原样直通（补丁前行为）",
+      _cv.convert_value("education.schooling_years", {"type": "number"}, _NO_CTRL, 4),
+      (True, "4"))
+check("G31 options 缺省回归：数字原样直通",
+      _cv.convert_value("education.schooling_years", {"type": "number"},
+                        types.SimpleNamespace(options=None), 4),
+      (True, "4"))
+# G32 管道端到端：学制时间（alias）→ number 资料 → 选项「4年」
+_EDU_REC_YEARS = _edu_rec({"education.schooling_years": 4})
+g32 = _build(make_field("g32", "学制时间", "panel_select", _YEARS), REAL, records=[_EDU_REC_YEARS])
+check("G32 学制端到端 resolved（number→选项「4年」）",
+      (g32.status, g32.source.field_key, g32.value.type, g32.value.value),
+      ("resolved", "education.schooling_years", "string", "4年"))
+# G33 含年份版 alias（智联真站原串）精确命中 is_fresh_graduate
+check("G33 is_fresh_graduate 含年份 alias「本教育阶段是否为2027年应届毕业生」命中",
+      matching.match_field(make_field("g33", "本教育阶段是否为2027年应届毕业生", "select"), REAL),
+      ("education.is_fresh_graduate", "alias", "high"))
+
 
 # ---------- 汇总 ----------
 failed = [r for r in results if not r[1]]

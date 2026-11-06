@@ -1,6 +1,6 @@
 {
-  "catalog_version": "1.1.2",
-  "updated_at": "2026-11-02",
+  "catalog_version": "1.2.0",
+  "updated_at": "2026-11-06",
   "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。「400+」口径说明：为竞品资料展开后的字段实例量级，非唯一字段定义数（P0 调研结论，底稿已清理）。",
   "conventions": {
     "field_defaults": {
@@ -31,7 +31,8 @@
       "derive_highest_education": "由教育记录计算最高已取得学历/学位（education_status=毕业 中取最高层次）",
       "derive_current_education": "由教育记录计算当前在读学历（education_status=在读）",
       "derive_from_highest_education_record": "毕业院校/专业取自最高学历记录的学校/专业",
-      "derive_range_from_start_end": "起止时间 = 开始时间 ~ 结束时间（结束为 present 时显示 至今）"
+      "derive_range_from_start_end": "起止时间 = 开始时间 ~ 结束时间（结束为 present 时显示 至今）",
+      "derive_has_makeup_exam": "是否有补考 = 由同记录 education.failed_courses_count 派生（0/缺省 → 否，>0 → 是）"
     }
   },
   "dictionaries": [
@@ -849,7 +850,8 @@
           "type": "number",
           "unit": "年",
           "aliases": [
-            "学制（年）"
+            "学制（年）",
+            "学制时间"
           ]
         },
         {
@@ -875,6 +877,17 @@
           "label": "起止时间",
           "type": "string",
           "derivation": "derive_range_from_start_end"
+        },
+        {
+          "key": "education.is_fresh_graduate",
+          "label": "本教育阶段是否应届毕业生",
+          "type": "boolean",
+          "description": "申请级口径按记录存，每条各答",
+          "aliases": [
+            "本教育阶段是否为应届毕业生",
+            "是否为应届毕业生",
+            "本教育阶段是否为2027年应届毕业生"
+          ]
         },
         {
           "key": "education.degree_cert_date",
@@ -934,7 +947,8 @@
             "非定向"
           ],
           "aliases": [
-            "培养方式"
+            "培养方式",
+            "受教育类型"
           ]
         },
         {
@@ -987,6 +1001,16 @@
           "constraints": {
             "min": 0
           }
+        },
+        {
+          "key": "education.has_makeup_exam",
+          "label": "是否有补考情况",
+          "type": "boolean",
+          "derivation": "derive_has_makeup_exam",
+          "aliases": [
+            "是否有补考",
+            "补考情况"
+          ]
         },
         {
           "key": "education.class_rank",
@@ -1092,6 +1116,16 @@
           "type": "boolean",
           "aliases": [
             "是否留学"
+          ]
+        },
+        {
+          "key": "education.is_overseas_study",
+          "label": "本段是否留学经历",
+          "type": "boolean",
+          "null_semantics": "默认国内普通高等教育",
+          "aliases": [
+            "是否为留学经历",
+            "留学经历"
           ]
         },
         {
@@ -2365,11 +2399,11 @@
   "counts": {
     "sections": 16,
     "repeatable_sections": 14,
-    "unique_fields_total": 258,
+    "unique_fields_total": 261,
     "by_section": {
       "basics": 66,
       "intention": 13,
-      "education": 44,
+      "education": 47,
       "work": 18,
       "internship": 17,
       "project": 16,
@@ -2384,7 +2418,7 @@
       "papers": 12,
       "training": 8
     },
-    "note": "by_section 与 unique_fields_total 由脚本统计（2026-11-02 校验：JSON 合法、无重复 key、前缀与分区一致）。后续修改目录必须重跑统计脚本更新本块，禁止手改。"
+    "note": "by_section 与 unique_fields_total 由脚本统计（2026-11-06 校验：JSON 合法、无重复 key、前缀与分区一致）。后续修改目录必须重跑统计脚本更新本块，禁止手改。"
   },
   "_source": "synced from docs/field-catalog-v1.json — 修改请编辑源文件后重新同步"
 }

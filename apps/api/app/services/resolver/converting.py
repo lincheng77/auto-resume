@@ -57,12 +57,28 @@ _PAREN_RE = re.compile(r"[（(][^（）()]*[）)]")
 
 # 值同义词表（2026-11-03 智联真站校准）：目录枚举值 ↔ 平台选项常见异写。
 # 只收「同一概念的公认写法差异」，显式人工维护，不做模糊近似（不猜红线）。
+# T13（2026-11-06）：智联「受教育类型」下拉用「全日制统分统招」，目录值为「统招」。
 _VALUE_SYNONYMS: list[tuple[str, str]] = [
     ("本科", "大学本科"),
     ("未生育", "未育"),
     ("已生育", "已育"),
     ("硕士研究生", "研究生"),
+    ("统招", "全日制统分统招"),
 ]
+
+# 带单位数字（T13，2026-11-06 智联真站校准）：资料值为纯数字、选项文本恰为「数字+单位」
+# 时等价（学制 4 ↔ 下拉选项「4年」）。显式枚举规则：数字必须全等、单位只认白名单，
+# 不是模糊近似（「4」不命中「5年」，纯数字之外一律不走本规则）。
+_PURE_DIGITS_RE = re.compile(r"^\d+$")
+_UNIT_WHITELIST = ("年", "个月", "月", "人", "次", "岁")
+
+
+def _unit_number_equiv(wanted: str, option_text: str) -> bool:
+    """wanted 为纯数字且选项文本 == wanted+白名单单位 → 等价（比对前走去括注归一化）。"""
+    if not _PURE_DIGITS_RE.fullmatch(wanted):
+        return False
+    text = _norm_option_text(option_text)
+    return bool(text) and any(text == wanted + unit for unit in _UNIT_WHITELIST)
 
 
 def _norm_option_text(s: str) -> str:
@@ -86,7 +102,7 @@ def _value_equiv(a: str, b: str) -> bool:
 
 
 def _match_option(options, value) -> str | None:
-    """在控件选项里找与 value 等价的项（精确 → 归一化 → 同义词），返回 option.value。"""
+    """在控件选项里找与 value 等价的项（精确 → 归一化 → 同义词 → 带单位数字），返回 option.value。"""
     wanted = str(value).strip()
     if not wanted:
         return None
@@ -95,7 +111,12 @@ def _match_option(options, value) -> str | None:
         ol = (opt.label or "").strip()
         if not ov and not ol:
             continue
-        if _value_equiv(wanted, ov) or _value_equiv(wanted, ol):
+        if (
+            _value_equiv(wanted, ov)
+            or _value_equiv(wanted, ol)
+            or _unit_number_equiv(wanted, ov)
+            or _unit_number_equiv(wanted, ol)
+        ):
             return ov or ol
     return None
 
@@ -142,7 +163,15 @@ def convert_value(field_key: str, catalog_field: dict, control, profile_value):
         n = _as_number(profile_value)
         if n is None:
             return False, f"资料值不是数字：{profile_value}"
-        return True, _number_to_str(n)
+        # T13（2026-11-06 智联真站校准）：控件带选项清单时先按选项匹配（学制 4 → 下拉「4年」，
+        # _match_option 内含带单位数字规则）；未命中回退数字字符串直通（如实上报口径外的
+        # 选项由插件侧如实失败，不猜）。options 为空（探针失败降级/原生无枚举）行为完全不变。
+        text = _number_to_str(n)
+        if options:
+            hit = _match_option(options, text)
+            if hit is not None:
+                return True, hit
+        return True, text
 
     if ftype == "multi_enum":
         items = profile_value if isinstance(profile_value, list) else [profile_value]
