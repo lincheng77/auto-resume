@@ -793,7 +793,7 @@ onMounted(() => {
         <button class="ar-btn ar-btn-primary" type="button" :disabled="connecting" @click="connect">
           {{ connecting ? '等待授权窗口…' : '连接资料中心' }}
         </button>
-        <p class="ar-auth-hint">连接地址 127.0.0.1:8320 · 授权码一次性，60 秒内有效</p>
+        <p class="ar-auth-hint">连接地址 127.0.0.1:8321 · 授权码一次性，60 秒内有效</p>
       </div>
 
       <!-- ① 解析 -->

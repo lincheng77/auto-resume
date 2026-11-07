@@ -299,13 +299,20 @@ export function findRowInputByLabel(doc: Document, labelText: string): HTMLInput
   return null;
 }
 
-/** 点当前分区卡片「编辑」按钮（文本精确「编辑」）；已在编辑态则直接返回。 */
+/** 点当前分区卡片「编辑」按钮（文本精确「编辑」）；已在编辑态则直接返回。
+ * 2026-11-07 真站校准（新公司模板 cid=10146014 实测）：裸 .click() 不触发进入编辑，
+ *  需完整 pointer 三连（pointerdown/pointerup + click）——与主会话手动验证手法一致。 */
 export async function enterEdit(): Promise<void> {
   if (isEditing(document)) return; // 已在编辑态（content 已在编辑态时 parse 直接复用）
   const btn = findClickableByText(document, '编辑');
   if (!btn) {
     throw new Error('[zhaopin] 未找到「编辑」按钮且当前无可见表单控件，无法进入编辑态');
   }
+  const r = btn.getBoundingClientRect();
+  const px = r.x + Math.min(10, r.width / 2);
+  const py = r.y + Math.min(10, r.height / 2);
+  btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, clientX: px, clientY: py }));
+  btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, clientX: px, clientY: py }));
   btn.click(); // 编辑=进入编辑态，非提交类按钮（红线只禁保存/投递/预览）
   const appeared = await pollUntil(() => (hasEditForm(document) ? true : null), PANEL_TIMEOUT_MS);
   if (!appeared) {
