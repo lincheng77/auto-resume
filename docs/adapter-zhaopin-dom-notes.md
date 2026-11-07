@@ -72,3 +72,21 @@
 2. parser 识别：`.el-autocomplete` 或 el-input--suffix 且键入出建议 → search_select 类型
 3. zhaopin-campus.ts：学习经历分区表单=多组同构+「添加」按钮（只读已有条目优先，新增待用户确认后点「添加」）
 4. 夹具补学习经历分区（autocomplete+添加按钮）
+
+## §8 网申锁定与表单模板情报（2026-11-07 实测）
+
+### 8.1 网申锁定信号
+`POST /api/scrd/resume/detail` 响应含 `modifyPermission`：
+- `canModify: false, reason: "该公司下职位已全部下线，无法修改简历"` → 简历被平台锁定；
+  表现：点「编辑」后 `.el-form` **骨架+label 渲染但 input/textarea/select 全部不挂载**（inputCount=0），
+  且可能渲染出重复的 form 骨架。此时 enterEdit 的「表单出现」判定会超时——
+  未来适配器可读页面状态提前识别并在面板提示「该网申已锁定（职位下线）」而非报编辑失败。
+- 职位下线是常态（招聘周期），E2E 前先确认网申仍开放。
+
+### 8.2 表单模板接口（字段内部名/条件依赖一手来源）
+同一响应 `data.template.moduleList[]` 给出**全部分区的字段定义**：
+`field_name`（内部稳定名，如 姓名=name、学制时间=FIELD1119、受教育类型=edu_type、
+专业=major_name）、`item_type`（控件类型编码：1 文本/3 下拉/6 日期/8 自动完成/9 语义搜索/
+11 文件上传/14,18 日期变体/31 地区级联/55,56 语言证书）、`relate_field`+`relate_content`
+（条件依赖，如 FIELD1104 起始时间仅当 FIELD1097=1 显示）。
+用途：适配器字段对齐的一手校准资料（比 DOM 反推可靠）；条件依赖图可用于 T12 预判条件字段。
