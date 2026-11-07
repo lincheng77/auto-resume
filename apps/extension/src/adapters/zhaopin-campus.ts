@@ -318,6 +318,35 @@ export async function enterEdit(): Promise<void> {
   if (!appeared) {
     throw new Error(`[zhaopin] 点击「编辑」后编辑表单（.el-form）未出现（等待 ${PANEL_TIMEOUT_MS}ms）`);
   }
+  // 2026-11-07 真站校准（监控中心模板 cid=10146014）：控件逐个懒挂载——第一个 input 出现
+  // 时其余还在队列，立即 parse 会抓空并缓存 0 字段。加稳定窗口：可见控件数连续两次采样
+  // （150ms 间隔）一致且 >0 才放行；窗口计入总超时，防慢页误杀。
+  const deadline = Date.now() + PANEL_TIMEOUT_MS;
+  let prev = -1;
+  for (;;) {
+    const n = countVisibleControls(document);
+    if (n > 0 && n === prev) break;
+    if (Date.now() >= deadline) {
+      // 超时但确有表单：按现状放行（诚实交给 parse/回读判定），不误杀慢页
+      break;
+    }
+    prev = n;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+
+/** 可见编辑表单内的控件计数（enterEdit 稳定窗口用） */
+function countVisibleControls(doc: Document): number {
+  let n = 0;
+  for (const form of Array.from(doc.querySelectorAll('.el-form'))) {
+    if (!isVisible(form)) continue;
+    for (const el of Array.from(form.querySelectorAll('input, select, textarea'))) {
+      if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
+        if (isVisible(el)) n += 1;
+      }
+    }
+  }
+  return n;
 }
 
 /** 「取 消」按钮：文本匹配 /^取\s*消$/（NFKC 后校验，P4.2 真站按钮内文案带空白） */
