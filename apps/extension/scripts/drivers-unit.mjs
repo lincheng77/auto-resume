@@ -489,12 +489,21 @@ check('分区名带顿号差异可命中（无顿号变体）', sectionNames(zha
 check('分区名带空白可命中', sectionNames(zhaopin.lookupSection('个人 信息')) !== null);
 
 // SECTION_MAP 全量快照：新键/键序变化必须显式更新本用例
+// （2026-11-07 新增：监控中心模板分区别名——教育背景/教育经历/全日制教育/在职教育/
+//  工作简历/家庭主要成员/照片，见 zhaopin-campus.ts 校准注释）
 eq(
   'SECTION_MAP 全量快照',
   zhaopin.SECTION_MAP,
   {
     个人信息: { sections: ['basics', 'intention'] },
     学习经历: { sections: ['education'] },
+    教育背景: { sections: ['education'] },
+    教育经历: { sections: ['education'] },
+    全日制教育: { sections: ['education'] },
+    在职教育: { sections: ['education'] },
+    工作简历: { sections: ['work', 'internship'] },
+    家庭主要成员: { sections: ['family'] },
+    照片: null,
     '学生团体、社会实践或工作经历': { sections: ['campus', 'social_practice', 'internship', 'work'] },
     奖励荣誉: { sections: ['awards'] },
     语言能力: { sections: ['language'] },

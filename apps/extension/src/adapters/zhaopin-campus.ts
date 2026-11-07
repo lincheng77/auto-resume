@@ -43,6 +43,15 @@ export interface SectionMapping {
 export const SECTION_MAP: Record<string, SectionMapping | null> = {
   个人信息: { sections: ['basics', 'intention'] },
   学习经历: { sections: ['education'] },
+  // 2026-11-07 真站校准（监控中心 cid=10146014）：同平台不同公司模板的分区名不同
+  // （平台模板接口 alias_caption=学习经历 / caption=教育经历，各家再自定义）。
+  教育背景: { sections: ['education'] },
+  教育经历: { sections: ['education'] },
+  全日制教育: { sections: ['education'] },
+  在职教育: { sections: ['education'] },
+  工作简历: { sections: ['work', 'internship'] },
+  家庭主要成员: { sections: ['family'] },
+  照片: null, // 图片上传，转人工（不支持）
   '学生团体、社会实践或工作经历': {
     sections: ['campus', 'social_practice', 'internship', 'work'],
   },
@@ -156,16 +165,17 @@ function matchesSectionName(text: string, sectionName: string): boolean {
  *  TODO(P4.1 真站)：真站选择器（分区列表容器/项 class）待主会话真站验证后固化，当前用
  *  nav/ul/aside 的 li/a 文本启发，并要求同时命中两个分区名降低误判。 */
 export function hasSectionListEvidence(doc: Document): boolean {
-  const required = ['个人信息', '学习经历'];
-  const seen = new Set<string>();
+  // 2026-11-07 校准：教育分区名各公司模板不同（学习经历/教育背景/教育经历），任一命中即算
+  const eduAliases = ['学习经历', '教育背景', '教育经历'];
+  let hasEdu = false;
+  let hasBasics = false;
   doc.querySelectorAll(SECTION_ITEM_SELECTOR).forEach((raw) => {
     if (!isVisible(raw)) return;
     const text = raw.textContent ?? '';
-    for (const name of required) {
-      if (matchesSectionName(text, name)) seen.add(name);
-    }
+    if (matchesSectionName(text, '个人信息')) hasBasics = true;
+    if (eduAliases.some((a) => matchesSectionName(text, a))) hasEdu = true;
   });
-  return required.every((name) => seen.has(name));
+  return hasBasics && hasEdu;
 }
 
 /** detect：路径前缀 + 分区列表结构证据（不可仅凭域名，docs §1） */
