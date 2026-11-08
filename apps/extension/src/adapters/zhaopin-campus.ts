@@ -242,7 +242,14 @@ export function getActiveSectionName(doc: Document): string | null {
       ACTIVE_CLASS_RE.test(child.getAttribute('class') ?? ''),
     );
     if (!ACTIVE_CLASS_RE.test(selfClass) && !childActive) continue;
-    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const text = (el.textContent ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      // 2026-11-08 真站校准（CC120896810）：激活项文本带装饰——必填星号前缀「* 家庭关系 未完成」，
+      // 需剥掉星号与完成态后缀才能过 lookupSection（否则引导前提恒失败）。
+      .replace(STAR_RE, '')
+      .replace(/(未完成|已完成|✓|√)/g, '')
+      .trim();
     if (!text) continue;
     return text;
   }
