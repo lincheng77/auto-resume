@@ -59,6 +59,12 @@ export const SECTION_MAP: Record<string, SectionMapping | null> = {
   在职教育: { sections: ['education'] },
   工作简历: { sections: ['work', 'internship'] },
   家庭主要成员: { sections: ['family'] },
+  // 2026-11-08 真站校准（CC120896810 模板）：第三家公司的分区别名批次
+  家庭关系: { sections: ['family'] },
+  求职意向: { sections: ['intention'] },
+  '实习/工作经历': { sections: ['internship', 'work'] },
+  自我评价: { sections: ['basics'] },
+  '技能/爱好': { sections: ['skills'] },
   照片: null, // 图片上传，转人工（不支持）
   '学生团体、社会实践或工作经历': {
     sections: ['campus', 'social_practice', 'internship', 'work'],

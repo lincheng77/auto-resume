@@ -588,7 +588,7 @@ check('分区名带空白可命中', sectionNames(zhaopin.lookupSection('个人 
 
 // SECTION_MAP 全量快照：新键/键序变化必须显式更新本用例
 // （2026-11-07 新增：监控中心模板分区别名——教育背景/教育经历/全日制教育/在职教育/
-//  工作简历/家庭主要成员/照片，见 zhaopin-campus.ts 校准注释）
+//  工作简历/家庭主要成员/照片；2026-11-08 新增：CC120896810 模板——家庭关系/求职意向/实习工作经历/自我评价/技能爱好）
 eq(
   'SECTION_MAP 全量快照',
   zhaopin.SECTION_MAP,
@@ -601,6 +601,11 @@ eq(
     在职教育: { sections: ['education'] },
     工作简历: { sections: ['work', 'internship'] },
     家庭主要成员: { sections: ['family'] },
+    家庭关系: { sections: ['family'] },
+    求职意向: { sections: ['intention'] },
+    '实习/工作经历': { sections: ['internship', 'work'] },
+    自我评价: { sections: ['basics'] },
+    '技能/爱好': { sections: ['skills'] },
     照片: null,
     '学生团体、社会实践或工作经历': { sections: ['campus', 'social_practice', 'internship', 'work'] },
     奖励荣誉: { sections: ['awards'] },
