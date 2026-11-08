@@ -20,6 +20,10 @@
 // 文本「添加」兜底（空分区入口无 button 语义，主会话批准；原只读定位语义已升级为 T16/T16b 点击
 // 流水线定位）；saveForm 提交按钮语义扩展——编辑已有条目=「保 存」，新增条目表单的提交按钮=
 // 「添 加」（查找顺序：保 存 → 添 加，点「添 加」后的退出判定与「保 存」相同）。
+// T18（2026-11-08 分区上下文匹配）：parse 在 parseGenericForm 之后按右侧导航激活分区
+// （getActiveSectionName + lookupSection）给 section 为空的字段补 field.section——仅单候选
+// 分区标注、不覆盖既有 section；协议 groups[].section_candidates 由此非空，后端 section_scope
+// 组内消解（P2.3）得以限定区段（家庭关系分区「工作单位/职位」不再串到 work.*）。
 //
 // 红线（adapter-zhaopin-campus.md §2/§6 + architecture.md 安全边界）：
 // - 本适配器绝不点击「保 存」「预览」「立即投递」——保存由用户确认，投递/预览永不点击；
@@ -502,9 +506,40 @@ export async function readCardMissing(): Promise<Set<string>> {
   return missing;
 }
 
-/** 解析当前分区编辑态表单：content 已在编辑态时复用 generic 解析（任务书），本适配器不做结构例外 */
+/**
+ * T18 分区上下文标注（2026-11-08 CC120896810 实测）：generic 解析的 field.section 只认
+ * fieldset legend / 重复组标题（generic.ts §2.2/§2.6），智联编辑态 .el-form 无这些结构 →
+ * section 恒空 → 协议 groups[].section_candidates 空 → 后端 section_scope 组内消解无从生效
+ * （「家庭关系」分区实测：「工作单位」撞 work.company_name 别名、「职位」匹配 work.position
+ * → 组投票 work → 绑定下拉只出 work 记录、串数据风险）。适配器本就知道当前分区
+ * （getActiveSectionName 右侧导航激活项），据此补标注：
+ * - 仅单候选分区标注（SECTION_MAP mapping.sections.length === 1：家庭关系→family、
+ *   教育经历→education、自我评价→basics）；多候选（个人信息→basics+intention、
+ *   工作简历→work+internship）不标——区段歧义留给既有组投票（P2.3）消解；
+ *   null（附件/应聘者申明，不支持）与未知分区（undefined）都不标；
+ * - 只标 section 为空的字段：fieldset legend / 重复组标题等既有 section 优先，不覆盖；
+ * - form_revision 不受影响：computeFormRevision 只哈希 locator+label+type（generic.ts §1），
+ *   field.section 不参与——同一页面两次 parse revision 一致（drivers-unit T18 用例断言），
+ *   staleness 判定（协议 §4）不受本标注影响。
+ */
+function annotateActiveSection(doc: Document, summary: ParseSummary): ParseSummary {
+  const active = getActiveSectionName(doc);
+  if (!active) return summary;
+  const mapping = lookupSection(active);
+  if (!mapping || mapping.sections.length !== 1) return summary;
+  const section = mapping.sections[0];
+  for (const field of summary.fields) {
+    if (!field.section) field.section = section;
+  }
+  return summary;
+}
+
+/** 解析当前分区编辑态表单：content 已在编辑态时复用 generic 解析（任务书），本适配器不做结构例外；
+ *  T18：解析后按右侧导航激活分区给 section 为空的字段补标注（见 annotateActiveSection） */
 export function parse(ctx?: Document): ParseSummary {
-  return parseGenericForm(ctx ?? document, { visibilityCheck: true });
+  const doc = ctx ?? document;
+  const summary = parseGenericForm(doc, { visibilityCheck: true });
+  return annotateActiveSection(doc, summary);
 }
 
 /**

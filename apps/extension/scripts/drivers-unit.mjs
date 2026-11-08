@@ -25,6 +25,9 @@
 //                        「添加」icon-box 入口命中、返回外层 .icon-box 热区、button 类优先次序）
 //   - zhaopin-campus.ts  saveForm 提交按钮语义（B，jsdom DOM 流程：编辑已有=「保 存」优先、
 //                        新增条目表单提交=「添 加」次之、DIV.icon-box 不命中、两者皆无报错文案不变）
+//   - zhaopin-campus.ts  parse 分区上下文标注（T18，jsdom：激活「家庭关系」→ 空 section 字段补
+//                        family、fieldset legend 既有 section 不覆盖、多候选（个人信息）/无激活项
+//                        不标注、form_revision 不含 section）
 // DOM 交互部分（openPanelSelect / fillAutocomplete / fillDateInput / fillRegionCascade / enterEdit /
 // probeFieldCapabilities 的开弹层流程等）是依赖真实浏览器事件时序与布局的薄壳，按任务书不做 DOM 单测，
 // 由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations /
@@ -932,6 +935,77 @@ globalThis.document = domDocument; // saveForm 内部引用裸 document，node �
   domDocument.body.removeChild(rootE);
 }
 globalThis.document = realDocument; // 用例自清理，不污染后续用例环境
+
+// ---------------------------------------------------------------------------
+// 10) T18 分区上下文标注（adapter.parse 后处理，annotateActiveSection）：右侧导航激活分区
+//     单候选（家庭关系→family）时给 section 为空的字段补 field.section，协议 groups[]
+//     .section_candidates 由此非空（后端 section_scope 组内消解的前提）；覆盖（任务书）：
+//     无 section 字段 + 激活项「家庭关系」→ family 标注；已有 section（fieldset legend）不覆盖；
+//     多候选（个人信息→basics+intention）不标注；无激活项不标注；
+//     form_revision 不含 section（adapter.parse 与 generic 原始解析 revision 一致）
+//     （getClientRects 可见性桩沿用第 8 节——jsdom 无布局，parse/getActiveSectionName 需可见性通过）
+// ---------------------------------------------------------------------------
+{
+  /** T18 用例脚手架：nav（激活项文本，null=无激活项）+ 家庭关系式编辑表单（亲属姓名/关系/工作单位/职位，
+   *  withFieldset 时「工作单位」包进 fieldset+legend 模拟既有 section） */
+  const buildT18 = (rootId, activeText, withFieldset) => {
+    const root = domDocument.createElement('div');
+    root.id = rootId;
+    const navHtml =
+      activeText === null
+        ? '<ul><li>个人信息</li><li>家庭关系</li></ul>'
+        : `<ul><li>个人信息</li><li class="active">${activeText}</li></ul>`;
+    const unitHtml = withFieldset
+      ? `<fieldset id="${rootId}-fs"><legend>家庭备注块</legend><div class="el-form-item"><label for="${rootId}-unit">工作单位</label><input id="${rootId}-unit" type="text" /></div></fieldset>`
+      : `<div class="el-form-item"><label for="${rootId}-unit">工作单位</label><input id="${rootId}-unit" type="text" /></div>`;
+    root.innerHTML = `${navHtml}
+    <form class="el-form">
+      <div class="el-form-item"><label for="${rootId}-name">亲属姓名</label><input id="${rootId}-name" type="text" /></div>
+      <div class="el-form-item"><label for="${rootId}-relation">关系</label><input id="${rootId}-relation" type="text" /></div>
+      ${unitHtml}
+      <div class="el-form-item"><label for="${rootId}-position">职位</label><input id="${rootId}-position" type="text" /></div>
+    </form>`;
+    domDocument.body.appendChild(root);
+    return root;
+  };
+  const t18Sections = (summary) => summary.fields.map((f) => f.section ?? null);
+  const t18Field = (summary, id) => summary.fields.find((f) => f.locator.selector === `#${id}`);
+
+  // A) 激活项「家庭关系」（真站装饰文本：必填星号前缀 + 未完成后缀）→ 4 字段全标 family
+  const rootA = buildT18('t18-root-a', '* 家庭关系 未完成', false);
+  const sA = zhaopin.parse(domDocument);
+  eq('T18 激活「家庭关系」→ 4 字段 section 全标 family', t18Sections(sA), ['family', 'family', 'family', 'family']);
+  check(
+    'T18 同 .el-form 字段共享 groupId=g-form-1（组 section_candidates 将为唯一 [family]）',
+    sA.fields.every((f) => f.groupId === 'g-form-1'),
+  );
+  eq(
+    'T18 form_revision 不受标注影响（adapter.parse ≡ generic 原始解析的 revision）',
+    sA.formRevision,
+    generic.parseGenericForm(domDocument, { visibilityCheck: true }).formRevision,
+  );
+  domDocument.body.removeChild(rootA);
+
+  // B) 已有 section 优先：「工作单位」在 fieldset（legend=家庭备注块）→ 保留 legend section 不覆盖
+  const rootB = buildT18('t18-root-b', '家庭关系', true);
+  const sB = zhaopin.parse(domDocument);
+  eq('T18 fieldset legend 既有 section 不被覆盖', t18Field(sB, 't18-root-b-unit')?.section ?? null, '家庭备注块');
+  eq('T18 其余无 section 字段仍标注 family', t18Sections(sB), ['family', 'family', '家庭备注块', 'family']);
+  domDocument.body.removeChild(rootB);
+
+  // C) 多候选（个人信息→basics+intention）不标注
+  const rootC = buildT18('t18-root-c', '个人信息', false);
+  const sC = zhaopin.parse(domDocument);
+  eq('T18 多候选分区（个人信息）不标注（section 保持为空）', t18Sections(sC), [null, null, null, null]);
+  domDocument.body.removeChild(rootC);
+
+  // D) 无激活项不标注
+  const rootD = buildT18('t18-root-d', null, false);
+  const sD = zhaopin.parse(domDocument);
+  eq('T18 无激活分区项不标注（section 保持为空）', t18Sections(sD), [null, null, null, null]);
+  domDocument.body.removeChild(rootD);
+}
+
 // 可见性桩恢复（getClientRects 桩仅本批用例需要）
 if (typeof origGetClientRects === 'function') {
   elementProto.getClientRects = origGetClientRects;
@@ -948,6 +1022,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');
