@@ -241,7 +241,7 @@ async function guideEmptySectionAdd(): Promise<void> {
   // 需独立取一次（AR_LIST_RECORDS，主会话直执 2026-11-08）
   if (!records.value.length) {
     const res = await requestBackground({ type: 'AR_LIST_RECORDS' });
-    if (res.ok && 'records' in res) records.value = res.records;
+    if (res.ok && 'records' in res && Array.isArray(res.records)) records.value = res.records;
   }
   if (!records.value.some((r) => mapping.sections.includes(r.section))) return;
   const btn = findAddEntryButton(document);
