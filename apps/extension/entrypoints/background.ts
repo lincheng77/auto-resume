@@ -91,6 +91,8 @@ async function route(msg: BackgroundRequest, sender?: unknown): Promise<Backgrou
       return await handleListProfiles();
     case 'AR_SELECT_PROFILE':
       return await handleSelectProfile((msg.payload as { profileId: string }).profileId);
+    case 'AR_LIST_RECORDS':
+      return await handleListRecords();
     case 'AR_FILL':
       return await handleFill(msg.payload as FillCommand);
     case 'AR_SAVE_PAGE':
@@ -228,6 +230,25 @@ async function handleSelectProfile(profileId: string): Promise<BackgroundRespons
     }
     await browser.storage.local.set({ [PROFILE_KEY]: profileId });
     return { ok: true, profiles, profileId };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) {
+      return { ok: false, error: '扩展令牌已失效，请重新连接', code: 'AUTH_EXPIRED' };
+    }
+    throw e;
+  }
+}
+
+/** T16b：当前档案全部记录摘要（空分区引导前置——records 原本只在 resolve 成功后填充，
+ *  扩展重载/新会话引导时 resolve 尚未发生，需独立取一次；主会话直执 2026-11-08） */
+async function handleListRecords(): Promise<BackgroundResponse> {
+  const token = await getToken();
+  if (!token) {
+    return { ok: false, error: '尚未连接资料中心，请先在面板中连接', code: 'NOT_CONNECTED' };
+  }
+  try {
+    const profileId = await ensureProfileId(token);
+    const records = await fetchRecordSummaries(token, profileId);
+    return { ok: true, records };
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
       return { ok: false, error: '扩展令牌已失效，请重新连接', code: 'AUTH_EXPIRED' };

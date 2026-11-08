@@ -144,7 +144,8 @@ export type BackgroundRequest =
   | { type: 'AR_RESOLVE'; summary: ParseSummary; bindings?: Record<string, string> } // 组 resolve 请求；bindings = groupId → recordId（二次 resolve）
   | { type: 'AR_SAVE_FIELD'; payload: SaveFieldPayload } // 现场补录存资料（P2.3）
   | { type: 'AR_LIST_PROFILES' } // 面板档案切换：列出档案 + 当前记住的选择
-  | { type: 'AR_SELECT_PROFILE'; payload: { profileId: string } }; // 面板切换档案并记住
+  | { type: 'AR_SELECT_PROFILE'; payload: { profileId: string } } // 面板切换档案并记住
+  | { type: 'AR_LIST_RECORDS' }; // T16b：空分区引导前取当前档案记录摘要（不依赖 resolve 时序）
 
 export type BackgroundResponse =
   | { ok: true; summary: ParseSummary; items?: ReportItem[] } // AR_PARSE_*
@@ -159,6 +160,7 @@ export type BackgroundResponse =
   | { ok: true; items: ReportItem[]; report?: ReportAck } // AR_FILL
   | { ok: true; revision: number } // AR_SAVE_FIELD
   | { ok: true; profiles: ProfileBrief[]; profileId: string | null } // AR_LIST_PROFILES / AR_SELECT_PROFILE
+  | { ok: true; records: RecordSummary[] } // AR_LIST_RECORDS（T16b 引导前置）
   | { ok: true; saved: true } // AR_SAVE_PAGE（P4.4：自动点页面「保 存」成功）
   | { ok: false; error: string; code?: string };
 

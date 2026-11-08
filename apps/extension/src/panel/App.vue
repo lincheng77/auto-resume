@@ -237,6 +237,12 @@ async function guideEmptySectionAdd(): Promise<void> {
   const mapping = lookupSection(name);
   if (!mapping) return; // null=已知不支持分区（附件/申明等）、undefined=未知分区：均不引导
   if (mapping.sections.some((s) => emptySectionOpened.value[s])) return;
+  // records 原本只在 resolve 成功后填充——扩展重载/新会话的引导发生在 resolve 前，
+  // 需独立取一次（AR_LIST_RECORDS，主会话直执 2026-11-08）
+  if (!records.value.length) {
+    const res = await requestBackground({ type: 'AR_LIST_RECORDS' });
+    if (res.ok && 'records' in res) records.value = res.records;
+  }
   if (!records.value.some((r) => mapping.sections.includes(r.section))) return;
   const btn = findAddEntryButton(document);
   if (!btn) return;
