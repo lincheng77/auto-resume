@@ -29,6 +29,18 @@ confidence="medium"——"section_scope" 不是协议枚举，调用方（pipeli
 归一化=medium）。去重口径：同文本多来源只算一层（选项文本与页面 label 相同则不入列），
 层内按 key 去重（防多查询命中同 key 被计成假歧义）；options 为空或控件非 panel 系时
 无兜底批，行为与 T8 之前完全一致。
+
+T14/T17（2026-11-08，前缀槽位家族）：记录式数据被页面摊平成「前缀+基字段」的固定字段
+（教育两槽：第一学历|最高学历 × 学校/专业/学历/毕业时间/开始时间；家庭角色槽：
+父亲|母亲|配偶|子女 × 姓名/政治面貌/工作单位及职务/年龄），目录/档案是记录式，用统一的
+SLOT_TABLE 有序规则表抽象对上：每条 = (label 前缀正则[归一化后匹配], 基字段 key, 槽 id)，
+label 前缀后剩余部分经 normalize_text 与该规则基字段的剩余词集比对。命中时 match_field
+返回内部标记：field_key = 基字段 key + ":slot:" + 槽 id（走 section_scope/page_option
+先例，不是协议 key），match_method="slot"（同样不是协议枚举）——pipeline 拆出基字段
+key、映射协议枚举 "alias"，并从槽记录取值（见 pipeline._slot_record/_slot_raw）。匹配
+优先级：label 精确层之后、别名层之前——普通 label 完全相等的目录字段优先（如页面真有
+label 恰为「学校名称」的重复组字段走既有组绑定路径）；前缀命中且剩余词对得上才按槽
+处理（不再与普通别名竞争），剩余对不上（含只有前缀无剩余）落回普通匹配。
 """
 import re
 import unicodedata
@@ -180,6 +192,79 @@ def _via_page_option(field, hits: list[tuple[str, str]]) -> bool:
     return any(text in option_set for _key, text in hits)
 
 
+# ---------------------------------------------------------------------------
+# T14/T17 槽位表（SLOT_TABLE）：前缀槽位形态的统一抽象（教育两槽 + 家庭角色槽）。
+# 规则匹配：label 归一化后按表序找「前缀命中且剩余词对得上该规则基字段」的规则；
+# 命中返回 field_key = 基字段 key + ":slot:" + 槽 id（内部标记，pipeline 拆解）。
+# ---------------------------------------------------------------------------
+
+_SLOT_EDU_BASES = (
+    "education.school_name", "education.major", "education.education_level",
+    "education.end_date", "education.start_date",
+)
+_SLOT_FAMILY_BASES = (
+    "family.member_name", "family.political_status", "family.employer", "family.birth_date",
+)
+
+# 基字段 key → 可接受的「前缀后剩余词」原串（比对前经 normalize_text；目录 label/别名
+# 去掉「成员/学校名称」等整词差异后与真站实测词合并显式维护——family 目录 label 带
+# 「成员」前缀而真站剩余词不带，纯 label/别名比对对不上，故按任务书映射显式列出）。
+_SLOT_REMAINDERS: dict[str, tuple[str, ...]] = {
+    "education.school_name": ("学校", "学校名称", "院校", "毕业院校"),
+    "education.major": ("专业", "专业名称"),
+    "education.education_level": ("学历",),
+    "education.end_date": ("毕业时间", "结束时间"),
+    "education.start_date": ("入学时间", "开始时间"),
+    "family.member_name": ("姓名", "成员姓名"),
+    "family.political_status": ("政治面貌", "成员政治面貌"),
+    "family.employer": ("工作单位及职务", "工作单位", "成员工作单位"),
+    "family.birth_date": ("年龄", "成员年龄"),
+}
+_SLOT_REMAINDER_NORM = {
+    key: frozenset(normalize_text(w) for w in words) for key, words in _SLOT_REMAINDERS.items()
+}
+
+
+def _build_slot_table() -> list[tuple[re.Pattern, str, str]]:
+    """有序规则表（教育两槽在前、家庭角色槽在后；同前缀内基字段按目录顺序）。
+
+    前缀正则按归一化后 label 匹配；同位置前缀互斥（父亲/母/配偶/子女……首字不同），
+    表序即确定性优先序。
+    """
+    table: list[tuple[re.Pattern, str, str]] = []
+    for pattern, slot, bases in (
+        (r"^(第一学历|初始学历)", "edu_first", _SLOT_EDU_BASES),
+        (r"^最高学历", "edu_highest", _SLOT_EDU_BASES),
+        (r"^(父亲|父)", "f_父亲", _SLOT_FAMILY_BASES),
+        (r"^(母亲|母)", "f_母亲", _SLOT_FAMILY_BASES),
+        (r"^(配偶|爱人)", "f_配偶", _SLOT_FAMILY_BASES),
+        (r"^(子女|孩子)", "f_子女", _SLOT_FAMILY_BASES),
+    ):
+        rx = re.compile(pattern)
+        for base in bases:
+            table.append((rx, base, slot))
+    return table
+
+
+SLOT_TABLE: list[tuple[re.Pattern, str, str]] = _build_slot_table()
+
+
+def _slot_hit(label: str) -> tuple[str, str] | None:
+    """前缀槽位匹配：返回 (带槽标记的 field_key, 命中文本=label) 或 None。
+
+    只剩前缀（剩余为空）或剩余词对不上任何基字段 → None（落回普通匹配，如实
+    missing/别名竞争，不猜）；前缀互斥保证至多一条规则完整命中，表序即结果。
+    """
+    nlabel = normalize_text(label)
+    if not nlabel:
+        return None
+    for rx, base, slot in SLOT_TABLE:
+        m = rx.match(nlabel)
+        if m and nlabel[m.end():] in _SLOT_REMAINDER_NORM.get(base, ()):
+            return f"{base}:slot:{slot}", label
+    return None
+
+
 def _text_tiers(
     queries: list[str], catalog: dict, extra_aliases: dict[str, list[str]] | None
 ) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -254,6 +339,9 @@ def _tiers(
     页面选项 label 三层在后兜底——字段名证据恒优先于选项值证据，选项文本只在 label
     各层均未命中时参与。命中文本 = 产生该命中的查询串，供 match_field 判定命中是否
     来自页面选项；label 批（单查询）与 T8 之前的取值一致。
+    T14/T17：页面 label 精确层未中时插入槽位层（kind="slot"，单候选）——前缀命中且
+    剩余词对得上 SLOT_TABLE 基字段才按槽处理，不再与普通别名竞争；未中则原样落回
+    label 批的 aliases/归一化层（行为与槽位引入前一致）。
     """
     tiers: list[tuple[str, list[tuple[str, str]]]] = []
 
@@ -266,10 +354,19 @@ def _tiers(
     if key_hits:
         tiers.append(("key", key_hits[:1]))
 
-    # 2-4. 页面 label 的三层文本比对
+    # 2-4. 页面 label 的三层文本比对（T14/T17：label 精确未中时先试槽位层，再落别名层）
     label = (field.label or "").strip()
     if label:
-        tiers.extend(_text_tiers([label], catalog, extra_aliases))
+        label_tiers = _text_tiers([label], catalog, extra_aliases)
+        if label_tiers and label_tiers[0][0] == "label":
+            # 普通 label 完全相等的目录字段优先（如「学校名称」重复组字段走既有组绑定路径）
+            tiers.extend(label_tiers)
+        else:
+            slot = _slot_hit(label)
+            if slot is not None:
+                tiers.append(("slot", [slot]))  # 前缀命中即按槽处理，不与普通别名竞争
+            else:
+                tiers.extend(label_tiers)  # 槽未命中：普通 aliases/归一化层照旧竞争
 
     # 5-7. 页面选项 label 的三层文本比对（T8 兜底批，仅 panel 系控件且 options 非空）
     option_queries = _option_queries(field)
@@ -331,9 +428,11 @@ def match_field(
     维持原判定。None 时行为完全不变（向后兼容）。
 
     返回 (field_key | None, match_method, confidence)：
-    - 命中唯一：("education.school_name", "exact_key"|"alias"|"section_scope"|"page_option", "high"|"medium")
+    - 命中唯一：("education.school_name", "exact_key"|"alias"|"section_scope"|"page_option"|"slot", "high"|"medium")
       （"section_scope"/"page_option" 为内部标记，不是协议枚举，调用方须映射为 "alias"
-      后再入响应；page_option = 经页面选项文本命中，见模块 docstring T8 段）
+      后再入响应；page_option = 经页面选项文本命中，见模块 docstring T8 段；
+      "slot" 同为内部标记：field_key 以「基字段 key:slot:槽 id」带出槽标记，调用方拆出
+      基字段 key、映射 "alias" 并按槽记录取值，见模块 docstring T14/T17 段）
     - 歧义（同层多候选且 scope 过滤无果）：(None, "ambiguous", "")
     - 未命中：(None, "", "")
     """
@@ -351,6 +450,10 @@ def match_field(
     key = hits[0][0]
     if kind == "key":
         return key, "exact_key", "high"
+    if kind == "slot":
+        # T14/T17 槽位命中：确定性（前缀 + 剩余词双精确），confidence=high；
+        # 槽标记随 field_key 带出（协议响应由 pipeline 拆解还原为基字段 key）
+        return key, "slot", "high"
     if kind in ("label", "alias"):
         if _via_page_option(field, hits):
             return key, "page_option", "high"

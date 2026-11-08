@@ -21,6 +21,16 @@ T8（2026-11-03）：match_field 的页面选项命中返回内部标记 page_op
 options 文本并入匹配层所致），本模块映射为协议枚举 alias 并在 reason 注明「页面选项」
 来源；映射预演（资料值 vs 页面选项归一化精确相等）由 converting 对 enum/dict_ref 的
 既有选项匹配承担，不等即 missing，不做模糊猜测。
+T14/T17（2026-11-08，前缀槽位家族）：match_field 的 SLOT_TABLE 命中返回内部标记
+match_method="slot"、field_key 以「基字段 key:slot:槽 id」带出（教育两槽 edu_first/
+edu_highest、家庭角色槽 f_父亲/f_母亲/f_配偶/f_子女）。本模块拆出基字段 key、映射
+协议枚举 alias，值从槽记录选取（_slot_record：edu_first=最早的非高中教育记录 /
+edu_highest=层次最高 / f_角色=family.relation 精确等于该角色），槽字段不再走组绑定/
+默认记录（值只来自槽记录，source.record_id=槽记录 id）。槽值特例：family.employer
+组合「单位 职务」；family.birth_date（剩余词「年龄」）派生周岁整数
+（deriving.derive_age_from_birthdate），跳过 date 类型转换直出 number。槽记录不存在
+→ missing，reason 注明「无该角色记录」等，如实不编造；其余槽值按基字段类型走既有
+convert_value（converting 不动）。
 """
 import json
 from datetime import date, timedelta
@@ -46,6 +56,7 @@ from app.security import utcnow
 from app.services.aliases import effective_aliases
 from app.services.resolver import converting, deriving, matching
 from app.services.resolver.deriving import derive as derive_value
+from app.services.resolver.deriving import derive_age_from_birthdate
 from app.services.resolver.matching import normalize_text
 
 SESSION_TTL_SECONDS = 15 * 60  # 方案有效期
@@ -283,6 +294,93 @@ def _suggest_group_bindings(
     return bindings
 
 
+# ---------------------------------------------------------------------------
+# T14/T17 前缀槽位（matching.SLOT_TABLE 命中后的值侧）：槽 → 槽记录 → 槽值
+# ---------------------------------------------------------------------------
+
+# 槽 id → 人读名（reason 用）
+_SLOT_NAMES = {
+    "edu_first": "第一学历",
+    "edu_highest": "最高学历",
+    "f_父亲": "父亲",
+    "f_母亲": "母亲",
+    "f_配偶": "配偶",
+    "f_子女": "子女",
+}
+
+# 家庭角色槽 → family.relation 可接受的精确值（任务书：精确等于；子/女与目录枚举的
+# 儿子/女儿同归「子女」槽，均不作模糊外溢）
+_SLOT_ROLE_RELATIONS = {
+    "f_父亲": ("父亲",),
+    "f_母亲": ("母亲",),
+    "f_配偶": ("配偶",),
+    "f_子女": ("子女", "子", "女", "儿子", "女儿"),
+}
+
+# 槽位学历排序的同义折叠（排序表本体复用 deriving._LEVEL_ORDER，目录枚举值为准：
+# 博士研究生>硕士研究生>本科>大专>中专/中技>高中）
+_SLOT_LEVEL_FOLDS = {"大学本科": "本科", "中技": "中专"}
+
+
+def _slot_record(slot_id: str, records: list[ResumeRecord]) -> ResumeRecord | None:
+    """槽位 → 槽记录（确定性）；无匹配记录返回 None（调用方如实 missing，不编造）。
+
+    edu_first：education 记录中 start_date 最早且层次非「高中」（缺层次无法排除的留在
+    候选内；候选为空回退全部教育记录，就取 start_date 最早）；
+    edu_highest：education.education_level 层次最高（同层次取 sort_order 第一条）；
+    f_角色：family.relation 精确等于该角色（多条取 sort_order 第一条）。
+    """
+    section = "family" if slot_id.startswith("f_") else "education"
+    pool = [r for r in records if r.section == section]
+    if not pool:
+        return None
+
+    def _level(r: ResumeRecord) -> int:
+        level = (r.content_json or {}).get("education.education_level") or ""
+        return deriving._LEVEL_ORDER.get(_SLOT_LEVEL_FOLDS.get(level, level), 0)
+
+    def _sort(r: ResumeRecord) -> int:
+        return r.sort_order or 0
+
+    if slot_id == "edu_first":
+        candidates = [
+            r for r in pool if (r.content_json or {}).get("education.education_level") != "高中"
+        ] or pool  # 全为「高中」回退：无法按层次区分时就取 start_date 最早
+        return min(
+            candidates,
+            key=lambda r: (
+                _parse_iso_date(str((r.content_json or {}).get("education.start_date") or "")) or date.max,
+                _sort(r),
+            ),
+        )
+    if slot_id == "edu_highest":
+        return max(pool, key=lambda r: (_level(r), -_sort(r)))
+    relations = _SLOT_ROLE_RELATIONS.get(slot_id, ())
+    for r in sorted(pool, key=_sort):
+        if (r.content_json or {}).get("family.relation") in relations:
+            return r
+    return None
+
+
+def _slot_raw(slot_id: str, base_key: str, record: ResumeRecord):
+    """槽记录上的取值：常规基字段直读；两个任务书特例如下。返回 None → 调用方按 missing。
+
+    - 工作单位及职务（基字段 family.employer）：值 = "单位 职务"；一方缺用一方，都缺 → None。
+    - 年龄（基字段 family.birth_date，仅剩余词「年龄」会落到该基字段）：值 = birth_date
+      到今天的周岁整数（deriving.derive_age_from_birthdate）；出生日期缺失/无法解析 → None。
+    """
+    content = record.content_json or {}
+    if base_key == "family.employer":
+        employer = str(content.get("family.employer") or "").strip()
+        position = str(content.get("family.position") or "").strip()
+        if employer and position:
+            return f"{employer} {position}"
+        return employer or position or None
+    if base_key == "family.birth_date":
+        return derive_age_from_birthdate(content.get("family.birth_date"))
+    return content.get(base_key)
+
+
 def _build_result(
     field: ResolveField,
     catalog: dict,
@@ -312,6 +410,15 @@ def _build_result(
     # → 映射回协议枚举 alias，reason 注明「页面选项」来源（docs/pipeline-spec.md §5）
     if method == "page_option":
         context_reason = "页面选项命中：控件枚举选项文本与目录字段匹配（归一化后精确相等）"
+        method = "alias"
+    # T14/T17：槽位命中（内部标记随 field_key 以「基字段 key:slot:槽 id」带出）→ 拆出
+    # 基字段 key、映射回协议枚举 alias，reason 注明槽位来源；值随后从槽记录选取
+    slot_id = ""
+    if method == "slot":
+        key, slot_id = key.split(":slot:", 1)
+        context_reason = (
+            f"槽位匹配：标签「{label}」按槽「{_SLOT_NAMES.get(slot_id, slot_id)}」取 {key}"
+        )
         method = "alias"
 
     if method == "ambiguous":
@@ -348,13 +455,30 @@ def _build_result(
     catalog_type = catalog_field.get("type") or "string"
 
     # 3. 取值：组内有用户确认的绑定记录时整组从该记录取值（§4.3.4 禁止跨记录拼接）；
-    #    无绑定才走确定性默认记录（education=毕业且层次最高，其余=sort_order 第一条）
+    #    无绑定才走确定性默认记录（education=毕业且层次最高，其余=sort_order 第一条）。
+    #    T14/T17 槽位字段例外：直接取槽记录（组绑定机制天然跳过——值只来自槽记录，
+    #    不跨记录拼接）；槽记录不存在 → missing，如实注明（不编造）
     record: ResumeRecord | None = None
     if section not in PROFILE_JSON_SECTIONS:
-        bound_record = bound.get(field.group_id) if field.group_id else None
-        record = bound_record if bound_record is not None else _default_record(section, records)
+        if slot_id:
+            record = _slot_record(slot_id, records)
+            if record is None:
+                miss_note = "无该角色记录" if slot_id.startswith("f_") else "无教育记录"
+                return ResolveResultItem(
+                    field_id=field.field_id,
+                    status="missing",
+                    reason=f"标签「{label}」命中槽位 {key}，但资料中{miss_note}，无法按槽取值",
+                    missing_field_key=key,
+                    prompt_to_profile=True,
+                )
+        else:
+            bound_record = bound.get(field.group_id) if field.group_id else None
+            record = bound_record if bound_record is not None else _default_record(section, records)
 
-    raw = _raw_value(profile, record, section, name)
+    if slot_id:
+        raw = _slot_raw(slot_id, key, record)
+    else:
+        raw = _raw_value(profile, record, section, name)
 
     # 4. 派生优先（有已实现处理器且有依据才派生，否则回落原始值）
     derivation = catalog_field.get("derivation")
@@ -375,8 +499,12 @@ def _build_result(
             prompt_to_profile=True,
         )
 
-    # 5. 转换
-    ok, value_or_reason = converting.convert_value(key, catalog_field, field.control, raw)
+    # 5. 转换（T14/T17 年龄槽除外：raw 已是周岁整数，基字段 date 类型转换不适用，
+    #    直出 number；其余槽值按基字段类型走既有 convert_value，converting 不动）
+    if slot_id and key == "family.birth_date":
+        ok, value_or_reason = True, raw
+    else:
+        ok, value_or_reason = converting.convert_value(key, catalog_field, field.control, raw)
     if not ok:
         return ResolveResultItem(
             field_id=field.field_id,

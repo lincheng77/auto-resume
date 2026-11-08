@@ -1,7 +1,8 @@
 """派生规则：目录里 derivation 标识对应的已实现处理器（不存任意表达式）。
 
 P2.2 实现（任务书范围）：
-- basics.age ← basics.birth_date（derive_age_from_birthdate）
+- basics.age ← basics.birth_date（derive_age_from_birthdate；T14/T17 起为独立纯函数，
+  同一逻辑供 pipeline 槽位「年龄」复用）
 - *.date_range ← 记录 start_date/end_date 拼接（derive_range_from_start_end）
 - basics.highest_education / graduate_school / graduate_major
   ← 教育记录中 最高学历层次 且 状态=毕业（derive_highest_education /
@@ -67,14 +68,23 @@ def _as_int(value) -> int | None:
     return int(s) if s.isdigit() else None
 
 
+def derive_age_from_birthdate(birth, today: date | None = None) -> int | None:
+    """出生日期 → 周岁整数（T14/T17 抽出的纯函数，basics.age 派生同一逻辑）。
+
+    birth 接受 date/ISO 字符串；无法解析/缺省返回 None（调用方按 missing 处理，不编造）。
+    today 参数供离线单测固定时钟；缺省用当天日期。
+    """
+    d = _parse_date(birth)
+    if d is None:
+        return None
+    ref = today or date.today()
+    return ref.year - d.year - ((ref.month, ref.day) < (d.month, d.day))
+
+
 def derive(field_key: str, profile, records: list[ResumeRecord]):
     """按 field_key 派生值；无依据返回 None（调用方按 missing 处理，不编造）。"""
     if field_key == "basics.age":
-        birth = _parse_date(_basics(profile).get("basics.birth_date"))
-        if birth is None:
-            return None
-        today = date.today()
-        return today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
+        return derive_age_from_birthdate(_basics(profile).get("basics.birth_date"))
 
     if field_key.endswith(".date_range"):
         if not records:

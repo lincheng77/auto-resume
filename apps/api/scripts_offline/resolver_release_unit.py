@@ -9,7 +9,13 @@ T8 ③ 页面选项映射（matching 兜底批）：options 非空时选项 labe
      label 归一化后相等→page_option（pipeline 映射 alias + reason 注明「页面选项」）；
      资料值与选项不等→missing（不做模糊猜测）；同文本多来源/重复项/同 key 多查询
      去重不产生假歧义；选项噪声不改写 label 命中（label 三层恒优先）；
-T8 ④ options 空或非 panel 系控件（原生 select/radio）行为与现状完全一致（回归）。
+T8 ④ options 空或非 panel 系控件（原生 select/radio）行为与现状完全一致（回归）；
+T14/T17（Part H）：SLOT_TABLE 前缀槽位家族——教育两槽（第一学历/最高学历 × 学校/专业/
+     学历/毕业时间/开始时间）+ 家庭角色槽（父亲/母亲/配偶/子女 × 姓名/政治面貌/
+     工作单位及职务/年龄）：槽标记匹配、槽记录选取（edu_first 最早非高中/edu_highest
+     层次最高/角色精确等于）、年龄周岁派生、单位职务组合值、无该角色记录如实 missing、
+     label 精确优先与剩余词对不上落回普通匹配、端到端协议形态（record_id=槽记录、
+     match_method=alias）。
 
 运行：`python apps/api/scripts_offline/resolver_release_unit.py`（本地无 pydantic/fastapi/
 sqlalchemy/argon2 时逐项打桩——纯函数与 _build_result 不触 ORM 不建引擎；装有依赖的
@@ -552,6 +558,236 @@ check("G32 学制端到端 resolved（number→选项「4年」）",
 check("G33 is_fresh_graduate 含年份 alias「本教育阶段是否为2027年应届毕业生」命中",
       matching.match_field(make_field("g33", "本教育阶段是否为2027年应届毕业生", "select"), REAL),
       ("education.is_fresh_graduate", "alias", "high"))
+
+
+# ---------- Part H：T14/T17 槽位家族（SLOT_TABLE 教育两槽 + 家庭角色槽，2026-11-08） ----------
+# 覆盖：H0 匹配层槽标记（field_key=基字段 key:slot:槽 id / method=slot / high）+
+#       derive_age_from_birthdate 纯函数（含 basics.age 重构回归）；
+# H1 教育槽端到端：槽记录选取（edu_first=最早非高中 / edu_highest=层次最高 /
+#       高中排除与全高中回退 / 并列取 sort_order 第一 / 无日期不抢占）；
+# H2 家庭槽端到端：姓名 / 年龄周岁（固定 today 打桩 + 管道当日口径）/
+#       无该角色记录 missing / 单位职务组合值（双方/仅一方/都空）；
+# H3 优先级：label 恰为「学校名称」走既有路径；前缀命中但剩余为空或对不上 → 落回普通匹配；
+# H4 端到端协议形态：source.record_id=槽记录 id、match_method=协议枚举 alias。
+from datetime import date as _date
+
+_EDU_FIRST_H = types.SimpleNamespace(
+    id="rec-edu-first", profile_id="p1", section="education", sort_order=0,
+    content_json={
+        "education.school_name": "郑州轻工业大学",
+        "education.major": "计算机科学与技术",
+        "education.education_level": "本科",
+        "education.education_status": "毕业",
+        "education.start_date": "2017-09-01",
+        "education.end_date": "2021-06-30",
+    },
+)
+_EDU_HIGHEST_H = types.SimpleNamespace(
+    id="rec-edu-highest", profile_id="p1", section="education", sort_order=1,
+    content_json={
+        "education.school_name": "信息工程大学",
+        "education.major": "软件工程",
+        "education.education_level": "硕士研究生",
+        "education.education_status": "毕业",
+        "education.start_date": "2024-09-01",
+        "education.end_date": "2027-06-30",
+    },
+)
+_SENIOR_HIGH_H = types.SimpleNamespace(
+    id="rec-edu-high", profile_id="p1", section="education", sort_order=0,
+    content_json={
+        "education.school_name": "周口市第一高级中学",
+        "education.education_level": "高中",
+        "education.education_status": "毕业",
+        "education.start_date": "2014-09-01",
+        "education.end_date": "2017-06-30",
+    },
+)
+_EDU_TIE_H = types.SimpleNamespace(
+    id="rec-edu-tie", profile_id="p1", section="education", sort_order=0,
+    content_json={"education.school_name": "并列硕士", "education.education_level": "硕士研究生",
+                  "education.start_date": "2024-09-01"},
+)
+_EDU_NODATE_H = types.SimpleNamespace(
+    id="rec-edu-nodate", profile_id="p1", section="education", sort_order=0,
+    content_json={"education.school_name": "无日期大学", "education.education_level": "本科"},
+)
+_FATHER_H = types.SimpleNamespace(
+    id="rec-fam-father", profile_id="p1", section="family", sort_order=0,
+    content_json={
+        "family.relation": "父亲",
+        "family.member_name": "王小明",
+        "family.birth_date": "1968-03-15",
+        "family.employer": "国网河南电力",
+        "family.position": "工程师",
+    },
+)
+_MOTHER_H = types.SimpleNamespace(
+    id="rec-fam-mother", profile_id="p1", section="family", sort_order=1,
+    content_json={
+        "family.relation": "母亲",
+        "family.member_name": "李秀华",
+        "family.birth_date": "1970-02-28",
+    },
+)
+_CHILD_H = types.SimpleNamespace(
+    id="rec-fam-child", profile_id="p1", section="family", sort_order=2,
+    content_json={
+        "family.relation": "女儿",
+        "family.member_name": "王小小",
+        "family.employer": "腾讯科技",
+        "family.position": "产品经理",
+    },
+)
+_SON_H = types.SimpleNamespace(
+    id="rec-fam-son", profile_id="p1", section="family", sort_order=0,
+    content_json={"family.relation": "子", "family.member_name": "王小二"},
+)
+H_EDU = [_EDU_FIRST_H, _EDU_HIGHEST_H]
+H_FAMILY = [_FATHER_H, _MOTHER_H, _CHILD_H]
+
+# H 批 1：匹配层槽标记（槽标记随 field_key 以「基字段 key:slot:槽 id」带出）
+check("H0 SLOT_TABLE 规模（教育 2×5 + 家庭 4×4）", len(matching.SLOT_TABLE), 26)
+check("H0 SLOT_TABLE 教育槽在前（首条=edu_first×school_name）",
+      matching.SLOT_TABLE[0][1:], ("education.school_name", "edu_first"))
+check("H0 第一学历学校 → 槽 edu_first×school_name",
+      matching.match_field(make_field("h0a", "第一学历学校", "text"), REAL),
+      ("education.school_name:slot:edu_first", "slot", "high"))
+check("H0 最高学历学校 → 槽 edu_highest×school_name",
+      matching.match_field(make_field("h0b", "最高学历学校", "text"), REAL),
+      ("education.school_name:slot:edu_highest", "slot", "high"))
+check("H0 初始学历专业 → 槽 edu_first×major",
+      matching.match_field(make_field("h0c", "初始学历专业", "text"), REAL),
+      ("education.major:slot:edu_first", "slot", "high"))
+check("H0 父亲姓名 → 槽 f_父亲×member_name",
+      matching.match_field(make_field("h0d", "父亲姓名", "text"), REAL),
+      ("family.member_name:slot:f_父亲", "slot", "high"))
+check("H0 母亲年龄 → 槽 f_母亲×birth_date",
+      matching.match_field(make_field("h0e", "母亲年龄", "text"), REAL),
+      ("family.birth_date:slot:f_母亲", "slot", "high"))
+check("H0 配偶政治面貌 → 槽 f_配偶×political_status",
+      matching.match_field(make_field("h0f", "配偶政治面貌", "text"), REAL),
+      ("family.political_status:slot:f_配偶", "slot", "high"))
+check("H0 孩子工作单位及职务 → 槽 f_子女×employer",
+      matching.match_field(make_field("h0g", "孩子工作单位及职务", "text"), REAL),
+      ("family.employer:slot:f_子女", "slot", "high"))
+
+# H 批 2：derive_age_from_birthdate 纯函数（basics.age 重构回归）
+check("H0 derive_age_from_birthdate 固定 today（1970-02-28 @2026-11-08 → 56）",
+      _dv.derive_age_from_birthdate("1970-02-28", _date(2026, 11, 8)), 56)
+check("H0 derive_age_from_birthdate 缺省 → None（不编造）",
+      _dv.derive_age_from_birthdate(None), None)
+_TODAY_H = _date.today()
+check("H0 basics.age 派生回归（纯函数重构后行为不变）",
+      _dv.derive("basics.age", PROFILE_MAIN, []),
+      _TODAY_H.year - 1998 - ((_TODAY_H.month, _TODAY_H.day) < (5, 1)))
+
+# H 批 3：教育槽端到端（H1）
+h1a = _build(make_field("h1a", "第一学历学校", "text"), REAL, records=H_EDU)
+check("H1 第一学历学校 → 本科记录（2017 最早非高中）",
+      (h1a.status, h1a.source.field_key, h1a.source.record_id, h1a.value.type, h1a.value.value),
+      ("resolved", "education.school_name", "rec-edu-first", "string", "郑州轻工业大学"))
+h1b = _build(make_field("h1b", "最高学历学校", "text"), REAL, records=H_EDU)
+check("H1 最高学历学校 → 硕士记录",
+      (h1b.status, h1b.source.record_id, h1b.value.type, h1b.value.value),
+      ("resolved", "rec-edu-highest", "string", "信息工程大学"))
+h1c = _build(make_field("h1c", "最高学历毕业时间", "text"), REAL, records=H_EDU)
+check("H1 最高学历毕业时间 → 硕士记录 2027-06-30（date）",
+      (h1c.status, h1c.source.field_key, h1c.source.record_id, h1c.value.type, h1c.value.value),
+      ("resolved", "education.end_date", "rec-edu-highest", "date", "2027-06-30"))
+h1d = _build(make_field("h1d", "第一学历毕业时间", "text"), REAL, records=H_EDU)
+check("H1 第一学历毕业时间 → 本科记录 2021-06-30（date）",
+      (h1d.status, h1d.source.record_id, h1d.value.type, h1d.value.value),
+      ("resolved", "rec-edu-first", "date", "2021-06-30"))
+h1e = _build(make_field("h1e", "第一学历专业", "text"), REAL, records=H_EDU)
+check("H1 第一学历专业 → 本科记录专业",
+      (h1e.status, h1e.source.record_id, h1e.value.value),
+      ("resolved", "rec-edu-first", "计算机科学与技术"))
+h1f = _build(make_field("h1f", "最高学历学历", "text"), REAL, records=H_EDU)
+check("H1 最高学历学历 → 枚举直通 硕士研究生",
+      (h1f.status, h1f.source.field_key, h1f.value.value),
+      ("resolved", "education.education_level", "硕士研究生"))
+h1g = _build(make_field("h1g", "第一学历学校", "text"), REAL,
+             records=[_SENIOR_HIGH_H, _EDU_FIRST_H, _EDU_HIGHEST_H])
+check("H1 高中记录被排除（否则 2014 高中 start 最早会误中）",
+      (h1g.status, h1g.source.record_id, h1g.value.value),
+      ("resolved", "rec-edu-first", "郑州轻工业大学"))
+h1h = _build(make_field("h1h", "第一学历学校", "text"), REAL, records=[_SENIOR_HIGH_H])
+check("H1 全为高中回退：就取 start_date 最早",
+      (h1h.status, h1h.source.record_id, h1h.value.value),
+      ("resolved", "rec-edu-high", "周口市第一高级中学"))
+check("H1 edu_highest 层次并列取 sort_order 第一条",
+      pipeline._slot_record("edu_highest", [_EDU_HIGHEST_H, _EDU_TIE_H]).id, "rec-edu-tie")
+check("H1 edu_first 无 start_date 记录不抢占（视为最晚）",
+      pipeline._slot_record("edu_first", [_EDU_NODATE_H, _EDU_FIRST_H]).id, "rec-edu-first")
+
+# H 批 4：家庭槽端到端（H2）
+h2a = _build(make_field("h2a", "父亲姓名", "text"), REAL, records=H_FAMILY)
+check("H2 父亲姓名 → 父亲记录 member_name",
+      (h2a.status, h2a.source.field_key, h2a.source.record_id, h2a.value.type, h2a.value.value),
+      ("resolved", "family.member_name", "rec-fam-father", "string", "王小明"))
+_EXPECT_MOTHER_AGE = _TODAY_H.year - 1970 - ((_TODAY_H.month, _TODAY_H.day) < (2, 28))
+h2b = _build(make_field("h2b", "母亲年龄", "text"), REAL, records=H_FAMILY)
+check("H2 母亲年龄 → birth_date 1970-02-28 周岁整数（number 直出，不走 date 转换）",
+      (h2b.status, h2b.source.field_key, h2b.source.record_id, h2b.value.type, h2b.value.value),
+      ("resolved", "family.birth_date", "rec-fam-mother", "number", _EXPECT_MOTHER_AGE))
+h2c = _build(make_field("h2c", "配偶政治面貌", "text"), REAL, records=H_FAMILY)
+check("H2 配偶政治面貌无配偶记录 → missing",
+      (h2c.status, h2c.missing_field_key), ("missing", "family.political_status"))
+check("H2 missing reason 注明「无该角色记录」（诚实报告）",
+      "无该角色记录" in (h2c.reason or ""), True)
+h2d = _build(make_field("h2d", "子女工作单位及职务", "text"), REAL, records=H_FAMILY)
+check("H2 子女工作单位及职务 → 女儿记录 单位+职务组合",
+      (h2d.status, h2d.source.record_id, h2d.value.type, h2d.value.value),
+      ("resolved", "rec-fam-child", "string", "腾讯科技 产品经理"))
+check("H2 组合值单元：双方有值 →「单位 职务」",
+      pipeline._slot_raw("f_子女", "family.employer", _CHILD_H), "腾讯科技 产品经理")
+check("H2 组合值单元：仅单位",
+      pipeline._slot_raw("f_子女", "family.employer",
+                         types.SimpleNamespace(section="family", sort_order=0,
+                                               content_json={"family.employer": "只有单位"})),
+      "只有单位")
+check("H2 组合值单元：仅职务",
+      pipeline._slot_raw("f_子女", "family.employer",
+                         types.SimpleNamespace(section="family", sort_order=0,
+                                               content_json={"family.position": "只有职务"})),
+      "只有职务")
+check("H2 组合值单元：都空 → None（如实 missing）",
+      pipeline._slot_raw("f_子女", "family.employer",
+                         types.SimpleNamespace(section="family", sort_order=0, content_json={})),
+      None)
+check("H2 角色折叠单元：relation=子 → 子女槽（并列取 sort_order 第一）",
+      pipeline._slot_record("f_子女", [_SON_H, _CHILD_H]).id, "rec-fam-son")
+check("H2 角色精确单元：relation=兄弟 不入任何角色槽",
+      pipeline._slot_record("f_父亲", H_FAMILY + [types.SimpleNamespace(
+          id="rec-fam-bro", profile_id="p1", section="family", sort_order=4,
+          content_json={"family.relation": "兄弟"})]).id, "rec-fam-father")
+
+# H 批 5：优先级（H3）
+check("H3 label 恰为「学校名称」不进槽（匹配结果与既有路径一致）",
+      matching.match_field(make_field("h3a", "学校名称", "text"), REAL),
+      matching.match_field(base_field("学校名称"), REAL))
+check("H3 「学校名称」走既有 alias/high",
+      matching.match_field(make_field("h3a", "学校名称", "text"), REAL),
+      ("education.school_name", "alias", "high"))
+h3a = _build(make_field("h3a", "学校名称", "search_select"), REAL, records=H_EDU)
+check("H3 「学校名称」端到端走默认记录路径（毕业且层次最高 → 硕士，非槽选取）",
+      (h3a.status, h3a.source.match_method, h3a.source.record_id),
+      ("resolved", "alias", "rec-edu-highest"))
+check("H3 「第一学历」只有前缀剩余为空 → 落回普通匹配（未命中）",
+      matching.match_field(make_field("h3b", "第一学历", "text"), REAL), (None, "", ""))
+h3c = _build(make_field("h3c", "第一学历", "text"), REAL, records=H_EDU)
+check("H3 「第一学历」端到端 missing（不编造槽值）", h3c.status, "missing")
+check("H3 「第一学历春游心得」剩余对不上基字段 → 落回普通匹配（未命中）",
+      matching.match_field(make_field("h3d", "第一学历春游心得", "text"), REAL), (None, "", ""))
+
+# H 批 6：端到端协议形态（H4）
+h4 = _build(make_field("h4", "最高学历学校", "text"), REAL, records=H_EDU)
+check("H4 source.record_id=槽记录 id", h4.source.record_id, "rec-edu-highest")
+check("H4 match_method=协议枚举 alias（slot 内部标记已映射）", h4.source.match_method, "alias")
+check("H4 field_key=协议干净基字段 key（槽标记已拆出）", h4.source.field_key, "education.school_name")
+check("H4 confidence=high 且不需人工确认", (h4.confidence, h4.requires_confirmation), ("high", False))
+check("H4 reason 注明槽位来源", "槽位匹配" in (h4.source.reason or ""), True)
 
 
 # ---------- 汇总 ----------
