@@ -19,6 +19,12 @@
 //                重复组 g{n}-{i} 优先于表单组；form_revision 不含 groupId）
 //   - zhaopin-campus.ts  分区映射（SECTION_MAP / lookupSection / normalizeSectionName）
 //   - zhaopin-campus.ts  学习经历行标签映射（EDU_ROW_ALIASES 快照，P4.3 仅常量+注释）
+//   - zhaopin-campus.ts  getActiveSectionName 激活分区名识别（T16b，jsdom：项自身/子元素 class
+//                        含 active/selected/is-active 判激活；可见性过滤对齐 findSectionItems）
+//   - zhaopin-campus.ts  findAddEntryButton icon-box 兜底（T16b，主会话批准 2026-11-08：空分区
+//                        「添加」icon-box 入口命中、返回外层 .icon-box 热区、button 类优先次序）
+//   - zhaopin-campus.ts  saveForm 提交按钮语义（B，jsdom DOM 流程：编辑已有=「保 存」优先、
+//                        新增条目表单提交=「添 加」次之、DIV.icon-box 不命中、两者皆无报错文案不变）
 // DOM 交互部分（openPanelSelect / fillAutocomplete / fillDateInput / fillRegionCascade / enterEdit /
 // probeFieldCapabilities 的开弹层流程等）是依赖真实浏览器事件时序与布局的薄壳，按任务书不做 DOM 单测，
 // 由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations /
@@ -757,6 +763,178 @@ domDocument.body.removeChild(anchorRoot);
 delete globalThis.HTMLInputElement; // 用例自清理，不污染后续用例环境
 
 // ---------------------------------------------------------------------------
+// 8) T16b getActiveSectionName 激活分区名识别（jsdom：激活判定=分区项自身/子元素 class 含
+//    active/selected/is-active；选择器与可见性过滤对齐 findSectionItems——jsdom 无布局，
+//    按 section 7 先例补 getClientRects 可见性桩）
+// ---------------------------------------------------------------------------
+
+const elementProto = dom.window.Element.prototype;
+const origGetClientRects = elementProto.getClientRects;
+elementProto.getClientRects = function () {
+  return [{}];
+};
+{
+  const navRoot = domDocument.createElement('div');
+  navRoot.id = 't16b-nav-root';
+  navRoot.innerHTML = `
+  <ul>
+    <li id="t16b-li-basics">个人信息</li>
+    <li id="t16b-li-work" class="active">工作简历</li>
+  </ul>`;
+  domDocument.body.appendChild(navRoot);
+  eq('getActiveSectionName 激活项文本（li.active）', zhaopin.getActiveSectionName(domDocument), '工作简历');
+
+  // 激活判定含子元素 class（is-active 挂内层链接/路由高亮场景）
+  const workLi = domDocument.getElementById('t16b-li-work');
+  workLi.removeAttribute('class');
+  workLi.innerHTML = '<span class="nav-link is-active">工作简历</span>';
+  eq('getActiveSectionName 激活判定含子元素 class（is-active）', zhaopin.getActiveSectionName(domDocument), '工作简历');
+  // selected 变体（Element Plus 选中态）
+  workLi.querySelector('.nav-link').setAttribute('class', 'nav-link selected');
+  eq('getActiveSectionName selected 变体', zhaopin.getActiveSectionName(domDocument), '工作简历');
+  // 无激活项 → null
+  workLi.querySelector('.nav-link').setAttribute('class', 'nav-link');
+  eq('getActiveSectionName 无激活项 → null', zhaopin.getActiveSectionName(domDocument), null);
+  // 激活项不可见 → null（可见性过滤对齐 findSectionItems）
+  workLi.querySelector('.nav-link').setAttribute('class', 'nav-link is-active');
+  elementProto.getClientRects = origGetClientRects; // 恢复 jsdom 默认空实现（不可见）
+  eq('getActiveSectionName 激活项不可见 → null', zhaopin.getActiveSectionName(domDocument), null);
+  elementProto.getClientRects = function () {
+    return [{}];
+  };
+  // 文本空白折叠后返回（进一步归一化交给 lookupSection/normalizeSectionName）
+  workLi.querySelector('.nav-link').innerHTML = '工作 简历';
+  eq('getActiveSectionName 文本含空白折叠后返回（归一化交给 lookupSection）', zhaopin.getActiveSectionName(domDocument), '工作 简历');
+  domDocument.body.removeChild(navRoot);
+}
+
+// ---------------------------------------------------------------------------
+// 9) saveForm 提交按钮语义（B：编辑已有条目=「保 存」优先，新增条目表单提交按钮=「添 加」次之；
+//    DIV.icon-box 天然不命中（不误点分区头部添加图标）；两者皆无维持现有报错文案；
+//    点「添 加」后的退出判定与「保 存」相同=轮询编辑表单退出。jsdom 直测 DOM 流程：
+//    可见性桩 + globalThis.document 切换 + 点击处理器同步移除表单模拟编辑态退出）
+// ---------------------------------------------------------------------------
+
+/** 断言 promise 拒绝且 message 匹配 re（异步版 throwsWith） */
+async function rejectsWith(promise, re) {
+  try {
+    await promise;
+    return false;
+  } catch (e) {
+    return re.test(e.message);
+  }
+}
+
+const realDocument = globalThis.document;
+globalThis.document = domDocument; // saveForm 内部引用裸 document，node 下切到 jsdom 文档
+{
+  // 用例 A：两者都在 → 优先「保 存」（编辑已有条目语义不变）
+  let clicked = '';
+  const rootA = domDocument.createElement('div');
+  rootA.id = 'saveform-test-root-a';
+  rootA.innerHTML = `
+  <div class="el-form" id="sf-form-a">
+    <div class="el-form-item"><label>公司名称</label><input id="sf-input-a" type="text" /></div>
+    <button type="button" id="sf-btn-save" class="el-button">保 存</button>
+    <button type="button" id="sf-btn-add" class="el-button">添 加</button>
+  </div>`;
+  domDocument.body.appendChild(rootA);
+  const formA = domDocument.getElementById('sf-form-a');
+  domDocument.getElementById('sf-btn-save').addEventListener('click', () => {
+    clicked = '保 存';
+    formA.remove(); // 模拟提交成功：编辑态退出（表单消失回只读卡片）
+  });
+  domDocument.getElementById('sf-btn-add').addEventListener('click', () => {
+    clicked = '添 加';
+    formA.remove();
+  });
+  await zhaopin.saveForm();
+  eq('saveForm 两者都在时优先点「保 存」（编辑已有条目语义不变）', clicked, '保 存');
+  domDocument.body.removeChild(rootA);
+
+  // 用例 B：仅「添 加」（新增条目表单）→ 点「添 加」且表单退出=保存成功信号同「保 存」；
+  // 同页 DIV.icon-box「添加」（分区头部添加图标）不得命中
+  clicked = '';
+  let iconClicked = false;
+  const rootB = domDocument.createElement('div');
+  rootB.id = 'saveform-test-root-b';
+  rootB.innerHTML = `
+  <div class="el-form" id="sf-form-b">
+    <div class="el-form-item"><label>公司名称</label><input id="sf-input-b" type="text" /></div>
+    <button type="button" id="sf-btn-add-b" class="el-button">添 加</button>
+  </div>
+  <div class="icon-box" id="sf-icon-add"><span class="icon-text">添加</span></div>`;
+  domDocument.body.appendChild(rootB);
+  const formB = domDocument.getElementById('sf-form-b');
+  domDocument.getElementById('sf-btn-add-b').addEventListener('click', () => {
+    clicked = '添 加';
+    formB.remove();
+  });
+  domDocument.getElementById('sf-icon-add').addEventListener('click', () => {
+    iconClicked = true;
+  });
+  await zhaopin.saveForm();
+  eq('saveForm 无「保 存」时点「添 加」（新增条目表单提交=添加），退出判定同「保 存」', clicked, '添 加');
+  check('saveForm 添加查找不命中 DIV.icon-box（不误点分区头部添加图标）', !iconClicked);
+  domDocument.body.removeChild(rootB);
+
+  // 用例 C：两者皆无 → 维持现有报错文案（不因尝试过「添 加」而改变）
+  const rootC = domDocument.createElement('div');
+  rootC.id = 'saveform-test-root-c';
+  rootC.innerHTML = `
+  <div class="el-form" id="sf-form-c">
+    <div class="el-form-item"><label>公司名称</label><input id="sf-input-c" type="text" /></div>
+  </div>`;
+  domDocument.body.appendChild(rootC);
+  check(
+    'saveForm 无保存/添加按钮：维持现有报错文案（未找到「保 存」按钮）',
+    await rejectsWith(zhaopin.saveForm(), /未找到「保 存」按钮/),
+  );
+  domDocument.body.removeChild(rootC);
+
+  // 用例 D（T16b 兜底，主会话批准 2026-11-08）：空分区 icon-box「添加」入口（DIV.icon-box >
+  // SPAN.icon-text，无 button 语义）→ 兜底命中并返回外层 .icon-box 完整热区
+  const rootD = domDocument.createElement('div');
+  rootD.id = 'addentry-test-root-d';
+  rootD.innerHTML = `<div class="icon-box" id="ae-icon"><span class="icon-text">添加</span></div>`;
+  domDocument.body.appendChild(rootD);
+  const iconHit = zhaopin.findAddEntryButton(domDocument);
+  eq('findAddEntryButton 兜底命中空分区 icon-box「添加」入口', iconHit?.id ?? null, 'ae-icon');
+  check(
+    'findAddEntryButton icon-box 兜底返回外层 .icon-box（热区，内含 .icon-text）',
+    !!iconHit && iconHit.classList.contains('icon-box') && !!iconHit.querySelector('.icon-text'),
+  );
+  let iconAddClicked = false;
+  iconHit?.addEventListener('click', () => {
+    iconAddClicked = true;
+  });
+  iconHit?.click();
+  check('findAddEntryButton 兜底返回元素可直接触发 click（T16b pointer 三连的目标）', iconAddClicked);
+  domDocument.body.removeChild(rootD);
+
+  // 用例 E：button 类「添加」与 icon-box「添加」并存 → 优先 button（icon-box 兜底次之）
+  const rootE = domDocument.createElement('div');
+  rootE.id = 'addentry-test-root-e';
+  rootE.innerHTML = `
+  <div class="icon-box" id="ae-icon-e"><span class="icon-text">添加</span></div>
+  <button type="button" id="ae-btn-e" class="el-button">添加</button>`;
+  domDocument.body.appendChild(rootE);
+  eq(
+    'findAddEntryButton 优先命中 button 类「添加」（icon-box 兜底次之）',
+    zhaopin.findAddEntryButton(domDocument)?.id ?? null,
+    'ae-btn-e',
+  );
+  domDocument.body.removeChild(rootE);
+}
+globalThis.document = realDocument; // 用例自清理，不污染后续用例环境
+// 可见性桩恢复（getClientRects 桩仅本批用例需要）
+if (typeof origGetClientRects === 'function') {
+  elementProto.getClientRects = origGetClientRects;
+} else {
+  delete elementProto.getClientRects;
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -765,6 +943,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

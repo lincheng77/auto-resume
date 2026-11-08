@@ -15,6 +15,11 @@
 // T16（用户决策 2026-11-08 放开事故#10「插件不点添加」红线）：恢复 findAddEntryButton 导出
 // （新语义：点击动作仅由插件流水线在条目缺口时执行，见函数注释）；点击编排位于面板 App.vue
 // autoAddMissingEntries（补足差额后自动重新解析+重新匹配，单分区上限 5、每分区只补一次）。
+// T16b/B（2026-11-08 新站 E2E 收尾）：getActiveSectionName 读右侧分区列表激活项文本（空分区
+// 引导用，面板编排见 App.vue guideEmptySectionAdd）；findAddEntryButton 增加 .icon-box/.icon-text
+// 文本「添加」兜底（空分区入口无 button 语义，主会话批准；原只读定位语义已升级为 T16/T16b 点击
+// 流水线定位）；saveForm 提交按钮语义扩展——编辑已有条目=「保 存」，新增条目表单的提交按钮=
+// 「添 加」（查找顺序：保 存 → 添 加，点「添 加」后的退出判定与「保 存」相同）。
 //
 // 红线（adapter-zhaopin-campus.md §2/§6 + architecture.md 安全边界）：
 // - 本适配器绝不点击「保 存」「预览」「立即投递」——保存由用户确认，投递/预览永不点击；
@@ -213,6 +218,31 @@ export function findSectionItems(doc: Document): HTMLElement[] {
   return out;
 }
 
+/** 激活态 class 信号：分区项自身或其子元素 class 含 active/selected 之一
+ *  （is-active/router-link-active 等均含 active 子串； Element Plus 选中态用 selected/is-active） */
+const ACTIVE_CLASS_RE = /active|selected/i;
+
+/**
+ * T16b：右侧分区列表「当前激活项」的分区名文本（空记录分区引导用——解析 0 字段时据此
+ * 定位当前分区名，面板再经 lookupSection 得 section 候选，见 App.vue guideEmptySectionAdd）。
+ * 激活判定：分区项自身或其子元素的 class 含 active/selected/is-active（站点高亮惯例）；
+ * 选择器与可见性过滤对齐 findSectionItems（data-section 优先、已知分区名文本命中、getClientRects 可见）。
+ * 取不到（无激活项 / 激活项不可见 / 文本为空）返回 null。纯 DOM 读取，不点击、不改页面状态。
+ */
+export function getActiveSectionName(doc: Document): string | null {
+  for (const el of findSectionItems(doc)) {
+    const selfClass = el.getAttribute('class') ?? '';
+    const childActive = Array.from(el.querySelectorAll('[class]')).some((child) =>
+      ACTIVE_CLASS_RE.test(child.getAttribute('class') ?? ''),
+    );
+    if (!ACTIVE_CLASS_RE.test(selfClass) && !childActive) continue;
+    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    return text;
+  }
+  return null;
+}
+
 /** 点右侧第 index 个分区项（0 起）。分区切换完成信号待真站验证后补等待（夹具为同步切换）。 */
 export async function enterSection(index: number): Promise<void> {
   const items = findSectionItems(document);
@@ -387,11 +417,16 @@ export async function exitEditCancel(): Promise<void> {
 }
 
 /**
- * 「添加」按钮（学习经历等多条目分区，笔记 §6：重复条目新增按钮文本=「添加」）。
- * 文本精确匹配 /^添加$/（NFKC 归一化后，容忍按钮内空白）；返回第一个可见且未禁用的按钮元素。
- * 供 T16 自动补条目使用，点击动作仅由插件流水线在条目缺口时执行（面板 autoAddMissingEntries）
- * ——依据用户决策 2026-11-08 放开事故#10「插件不点添加」红线，仅用于补足「页面条目 < 资料记录」
- * 差额；「保 存」「取 消」「预览」「立即投递」仍绝不点击（红线不变）。
+ * 「添加」入口（学习经历等多条目分区，笔记 §6：重复条目新增按钮文本=「添加」）。
+ * 文本精确匹配 /^添加$/（NFKC 归一化后，容忍按钮内空白）；查找顺序：
+ * ①可见且未禁用的 button/a/[role=button]/.el-button（编辑态表单内的补条目按钮，T16 用）；
+ * ②可见 .icon-box/.icon-text 兜底（T16b 用，主会话批准 2026-11-08：空记录分区只有「添加」
+ *   icon-box 入口、无 button 语义——与「编辑」入口同构 DIV.icon-box > SPAN.icon-text，
+ *   兜底手法与 findClickableByText 同构，命中 SPAN.icon-text 时返回外层 .icon-box 完整热区）。
+ * 返回第一个可见命中元素。供 T16/T16b 点击流水线定位使用，点击动作仅由插件流水线执行
+ * （面板 App.vue：T16 autoAddMissingEntries 补条目差额、T16b guideEmptySectionAdd 空分区
+ * 开首表单）——依据用户决策 2026-11-08 放开事故#10「插件不点添加」红线；
+ * 「保 存」「取 消」「预览」「立即投递」仍绝不点击（红线不变）。
  */
 export function findAddEntryButton(doc: Document): HTMLElement | null {
   const addRe = /^添加$/;
@@ -399,6 +434,15 @@ export function findAddEntryButton(doc: Document): HTMLElement | null {
   for (const el of Array.from(nodes)) {
     if (!isVisible(el) || el.hasAttribute('disabled')) continue;
     if (addRe.test((el.textContent ?? '').normalize('NFKC').trim())) return el;
+  }
+  const iconNodes = doc.querySelectorAll<HTMLElement>('.icon-box, .icon-text');
+  for (const el of Array.from(iconNodes)) {
+    if (!isVisible(el)) continue;
+    if (!addRe.test((el.textContent ?? '').normalize('NFKC').trim())) continue;
+    if (el.classList.contains('icon-text') && el.parentElement?.classList.contains('icon-box')) {
+      return el.parentElement;
+    }
+    return el;
   }
   return null;
 }
@@ -451,24 +495,48 @@ export function parse(ctx?: Document): ParseSummary {
 }
 
 /**
- * P4.4：点「保 存」提交编辑态（用户决策 2026-11-02：填充全部成功后自动保存；投递/预览仍绝不点击）。
- * 前置：调用方（面板）已确认本次填充 failed=0 且 stale=0；保存成功的真站信号 = 编辑表单退出回只读卡片。
+ * 新增条目表单的提交按钮查找（B：2026-11-08 新站实测语义）：可见「添 加」（/^添\s*加$/，
+ * NFKC 归一化后容忍按钮内空白），query 范围与 findAddEntryButton 一致（button/a/[role=button]/.el-button）
+ * ——DIV.icon-box 天然不命中，不会误点分区头部的添加图标。返回第一个可见且未禁用的命中元素。
+ */
+function findAddSubmitButton(doc: Document): HTMLElement | null {
+  const addRe = /^添\s*加$/;
+  const nodes = doc.querySelectorAll<HTMLElement>('button, a, [role="button"], .el-button');
+  for (const el of Array.from(nodes)) {
+    if (!isVisible(el) || el.hasAttribute('disabled')) continue;
+    if (addRe.test((el.textContent ?? '').normalize('NFKC').trim())) return el;
+  }
+  return null;
+}
+
+/**
+ * P4.4：提交编辑态（用户决策 2026-11-02：填充全部成功后自动保存；投递/预览仍绝不点击）。
+ * B 提交按钮语义（2026-11-08 新站实测）：编辑已有条目的提交按钮=「保 存」；
+ * 新增条目表单的提交按钮=「添 加」（用户点添加开表单 / T16b-T16 自动开后由流水线提交）——
+ * 查找顺序：①可见「保 存」②可见「添 加」；两者都无 → 维持现有报错文案（转人工）。
+ * 点「添 加」后的退出判定与「保 存」相同：轮询编辑态退出（编辑表单消失回只读卡片）。
+ * 前置：调用方（面板）已确认本次填充 failed=0 且 stale=0。
  */
 export async function saveForm(): Promise<void> {
   // E2E 实测：isEditing()=「无编辑按钮且有表单」在编辑态下仍可能因页面残留"编辑"字样误判，
-  // 此处只以「可见编辑表单存在」为前置（保存按钮找不到时报错转人工）。
+  // 此处只以「可见编辑表单存在」为前置（提交按钮找不到时报错转人工）。
   if (!hasEditForm(document)) {
     throw new Error('[zhaopin] 当前不在编辑态（无可见 .el-form），无需保存');
   }
-  const btn = findClickableByText(document, '保存');
+  let btn = findClickableByText(document, '保存');
+  let label = '保 存';
+  if (!btn) {
+    btn = findAddSubmitButton(document);
+    label = '添 加';
+  }
   if (!btn) {
     throw new Error('[zhaopin] 未找到「保 存」按钮（/^保\\s*存$/）');
   }
-  btn.click(); // 保存=提交编辑态回只读（用户已确认的既定行为），投递/预览仍绝不点击
+  btn.click(); // 保存/添加=提交编辑态回只读（用户已确认的既定行为），投递/预览仍绝不点击
   const closed = await pollUntil(() => (hasEditForm(document) ? null : true), PANEL_TIMEOUT_MS);
   if (!closed) {
-    // 表单未退出：多为站点侧校验未过（有必填缺失），交给用户手动处理
-    throw new Error('[zhaopin] 点击「保 存」后编辑态未退出——可能有必填项未填或校验未过，请手动检查后保存');
+    // 表单未退出：多为站点侧校验未过（有必填缺失），交给面板 T12 自动续填/用户手动处理
+    throw new Error(`[zhaopin] 点击「${label}」后编辑态未退出——可能有必填项未填或校验未过，请手动检查后保存`);
   }
 }
 

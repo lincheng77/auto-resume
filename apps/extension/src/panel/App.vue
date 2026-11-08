@@ -13,11 +13,16 @@
 // 未补过 → 自动点页面「添加」补足差额（用户决策 2026-11-08 放开事故#10「插件不点添加」红线，
 // 仅此一处分条目补足；「保 存」「取 消」「预览」「立即投递」仍绝不点击）→ 全部点完后
 // 复用 load(true)+startResolve 重新解析+重新匹配，二轮结果照常展示。
-// 未授权态只显示授权引导，不透出功能。全程无自动提交。
+// T16b：空记录分区只有「添加」入口、无「编辑」→ 2.0 卡死场景的引导——面板打开自动解析后
+// 0 字段且无报错 → 读右侧激活分区名→lookupSection 得 section 候选→该区段档案有记录且页面
+// 有「添加」入口 → 自动点一次「添加」开首表单后重走解析+匹配（护栏同 T16：每分区只引导一次）。
+// T12：保存失败（编辑态未退出）且页面出现校验红字 → 新出现的条件必填往往档案已有值
+// （如 work.start_date）→ 自动续填一轮再存；轮次上限 2、缺失/歧义需用户输入即停（绝不虚构）。
+// 未授权态只显示授权引导，不透出功能。全程无自动提交（投递/预览永不点击）。
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { requestBackground, requestParse } from '../messaging';
-import { findAddEntryButton } from '../adapters/zhaopin-campus';
+import { findAddEntryButton, getActiveSectionName, isEditing, lookupSection } from '../adapters/zhaopin-campus';
 import { valueToInputString } from '../fill/executor';
 import { clearFieldMarks, setMarks } from '../parser/marks';
 import { beginStep, failStep, finishStep, pipeline, resetPipeline, type StepId } from './progress';
@@ -77,6 +82,17 @@ const marksOn = ref(true);
 const autoAddedDone = ref<Record<string, boolean>>({});
 /** T16 自动补条目进行中（防重入：补条目轮内的二次 resolve 不再触发新一轮补条目） */
 const autoAdding = ref(false);
+/** T16b 空分区引导：本会话已自动点过「添加」开首表单的分区候选（防重入，autoAddedDone 同款、
+ *  key=section）。与 autoAddedDone 分开记录：T16b 只负责开首表单（次数固定 1），后续缺口仍由
+ *  T16 二轮按 shortage 继续补，不能共用同一位（否则会挡住 T16 的续补）。 */
+const emptySectionOpened = ref<Record<string, boolean>>({});
+/** T16b 点「添加」开首表单后的稳定等待（新表单控件懒挂载，任务书指定 1200ms） */
+const EMPTY_SECTION_SETTLE_MS = 1200;
+/** T12 自动续填轮次上限（护栏：防 fill→保存失败→续填 无限循环；单次大项最多 2 轮） */
+const AUTO_REFILL_MAX_ROUNDS = 2;
+/** T12 自动续填轮次（模块级计数，非响应式：面板单例生命周期内持久。
+ *  startResolve 前递增；成功保存/停止条件触发时不清零；大项切换/手动返回解析时复位） */
+let autoFillRounds = 0;
 
 const needAuth = computed(() => !authState.value?.connected);
 
@@ -141,6 +157,8 @@ async function onSwitchProfile(e: Event): Promise<void> {
   missingInput.value = {};
   missingSaveMode.value = {};
   autoAddedDone.value = {}; // T16：换档案 = 新记录集，条目缺口重新计算（本会话防循环位一并复位）
+  emptySectionOpened.value = {}; // T16b：换档案 = 新记录集，空分区引导防重入位一并复位
+  autoFillRounds = 0; // T12：换档案 = 新一轮，续填轮次复位
   pageSaveState.value = 'idle';
   pageSaveMsg.value = '';
   error.value = null;
@@ -163,15 +181,73 @@ async function load(run: boolean): Promise<void> {
 }
 
 /**
+ * 解析视图「重新解析」按钮：手动重开一轮 = 视为新大项，T12 自动续填轮次在此复位
+ * （大项切换后用户经此入口重新推进；自动续填链路直接调 load/startResolve，不经过本函数）。
+ */
+async function manualReparse(): Promise<void> {
+  autoFillRounds = 0;
+  await load(true);
+}
+
+/**
  * 面板打开自动推进（任务书 目标2，用户决策 2026-11-02「自动点编辑」）：已连接且解析结果为空
  * 或 0 字段（刷新后只读卡片态）→ 自动交互式解析（点编辑→解析→探查→标记）。
  * 防重入：loading 中不触发；已有可用解析结果（fieldCount>0）不循环触发；
  * 只在「面板从关闭到打开」（含刷新后首次打开）时被调用。
+ * T16b：自动解析完成后 0 字段且无报错 → 尝试空分区引导（guideEmptySectionAdd，
+ * 开首表单后重走解析+匹配）；任一前提不满足 → 维持现状（解析视图 0 字段+匹配按钮禁用提示）。
+ * 例外（主会话批准 2026-11-08）：报错为「未找到编辑按钮」（空分区的必然信号）时仍引导。
+ * T12：面板重开视为新一轮大项，自动续填轮次在此复位。
  */
 function maybeAutoAdvance(): void {
+  autoFillRounds = 0;
   if (needAuth.value || loading.value) return;
   if ((summary.value?.stats.fieldCount ?? 0) > 0) return;
-  void load(true);
+  void autoAdvanceAfterParse();
+}
+
+/** 自动推进链：load(true)（交互式解析）完成后按 T16b 判定是否空分区引导 */
+async function autoAdvanceAfterParse(): Promise<void> {
+  await load(true);
+  // T16b 触发条件（主会话批准修正 2026-11-08）：空分区无「编辑」时 enterEdit 抛「未找到编辑按钮」
+  // → load 报错置位是目标场景的必然信号，放行该特定错误签名仍进入引导；其余报错不引导维持现状。
+  if (error.value && !/未找到「编辑」按钮/.test(error.value)) return;
+  if ((summary.value?.stats.fieldCount ?? 0) > 0) return;
+  await guideEmptySectionAdd();
+}
+
+/**
+ * T16b 空分区引导（docs/implementation-plan.md T16b，2026-11-08 新站实测）：
+ * 空记录分区只有「添加」入口、无「编辑」→ enterEdit 抛「未找到编辑按钮」，2.0 卡死，
+ * 永远到不了 T16 补条目（其设计在 resolve 之后，resolve 又需先解析出字段——鸡生蛋）。引导链：
+ * ① getActiveSectionName 读右侧分区列表激活项文本 → lookupSection 得 section 候选
+ *   （面板与 content 同 bundle，直接 import zhaopin-campus——marks.ts 先例）；
+ * ② records 里该 section 有记录、且页面 findAddEntryButton 命中 → pointer 三连点「添加」
+ *   （复用 T16 的 tapAddButton 手法；次数固定 1：开首表单即可，后续缺口由 T16 二轮按 shortage 继续补）
+ *   → 等 1200ms 新表单挂载 → load(true)+startResolve 重走解析+匹配；
+ * ③ 任一前提不满足 → 维持现状（解析视图 0 字段+匹配按钮禁用提示）。
+ * 防重入：emptySectionOpened 按 section 候选记录（autoAddedDone 同款，key=section），每分区本会话只引导一次。
+ * 护栏：已在编辑态（isEditing，含懒挂载抓空的 0 字段场景）不引导——防误点表单内「添加」新增空条目。
+ */
+async function guideEmptySectionAdd(): Promise<void> {
+  if (needAuth.value || loading.value) return;
+  if (isEditing(document)) return;
+  const name = getActiveSectionName(document);
+  if (!name) return;
+  const mapping = lookupSection(name);
+  if (!mapping) return; // null=已知不支持分区（附件/申明等）、undefined=未知分区：均不引导
+  if (mapping.sections.some((s) => emptySectionOpened.value[s])) return;
+  if (!records.value.some((r) => mapping.sections.includes(r.section))) return;
+  const btn = findAddEntryButton(document);
+  if (!btn) return;
+  emptySectionOpened.value = {
+    ...emptySectionOpened.value,
+    ...Object.fromEntries(mapping.sections.map((s) => [s, true])),
+  };
+  tapAddButton(btn); // 次数固定 1（开首表单即可）；「添加」点击仅此场景+T16 补缺口（红线边界见 tapAddButton）
+  await sleep(EMPTY_SECTION_SETTLE_MS);
+  await load(true);
+  await startResolve();
 }
 
 function toggle(): void {
@@ -202,6 +278,7 @@ async function backToParse(): Promise<void> {
   bindings.value = {};
   bindingsDirty.value = false;
   pendingRematch.value = [];
+  autoFillRounds = 0; // T12：手动返回解析 = 新一轮，续填轮次复位
   await load(true);
 }
 
@@ -601,6 +678,43 @@ const grouped = computed(() => {
   };
 });
 
+/** 页面可见的 Element Plus 校验红字行数（.el-form-item__error；可见性过滤，隐藏行的红字不算） */
+function visibleFormErrorCount(): number {
+  let n = 0;
+  document.querySelectorAll('.el-form-item__error').forEach((el) => {
+    if (el.getClientRects().length > 0) n += 1;
+  });
+  return n;
+}
+
+/**
+ * T12 保存失败自动续填（闭环）：保存失败（编辑态未退出）且页面出现校验红字 → 多为条件级联
+ * 冒出的新必填（如选「签过合同」后出现的起止时间=work.start_date）——这类字段档案里往往已有值，
+ * 自动走一轮 load(true) → startResolve → 确认填充（confirmFill 内部按 2.4 触发条件自动 autoSavePage）。
+ * 全选可填项无需额外处理：applyResolve 默认勾选逻辑已是「空字段默认勾选」（新冒出的条件字段必为空）。
+ * 护栏（严格）：
+ * - 自动续填只消费「档案已有值」的新出现字段，绝不虚构——歧义/缺失>0（需用户输入/选择）即停；
+ * - fillCount=0（无可自动补填字段）即停；解析报错即停；
+ * - 轮次上限 AUTO_REFILL_MAX_ROUNDS（autoFillRounds 在 startResolve 前递增；成功保存/停止时
+ *   不清零，大项切换/手动返回解析时复位），防 fill→保存失败→续填 无限循环；
+ * - 页面无校验红字不触发（保存失败原因非缺失类，续填无意义）；
+ * - 任一停止条件触发 → 如实展示：保存状态条维持失败文案，方案视图（若已进入）展示缺失/歧义明细。
+ */
+async function autoRefillAfterSaveFailure(): Promise<void> {
+  if (needAuth.value || loading.value || resolving.value || filling.value) return;
+  if (visibleFormErrorCount() === 0) return;
+  if (autoFillRounds >= AUTO_REFILL_MAX_ROUNDS) return;
+  await load(true);
+  if (error.value) return;
+  autoFillRounds += 1; // 续填轮次在 startResolve 前递增
+  await startResolve();
+  if (error.value || !resolve.value) return;
+  // 前提：歧义=0 且缺失=0（需要用户输入的停止）且 fillCount>0（无可自动补填的停止）
+  if (grouped.value.ambiguous.length > 0 || grouped.value.missing.length > 0) return;
+  if (fillCount.value === 0) return;
+  await confirmFill();
+}
+
 /** P4.4：自动点页面「保 存」（仅平台适配器支持时；投递/预览仍绝不点击） */
 async function autoSavePage(): Promise<void> {
   pageSaveState.value = 'saving';
@@ -610,6 +724,8 @@ async function autoSavePage(): Promise<void> {
     if (!res.ok) {
       pageSaveState.value = /不支持/.test(res.error) ? 'unsupported' : 'failed';
       pageSaveMsg.value = res.error;
+      // T12 闭环：保存失败（编辑态未退出）且页面有校验红字 → 自动续填一轮再存（护栏见函数注释）
+      if (pageSaveState.value === 'failed') void autoRefillAfterSaveFailure();
       return;
     }
     pageSaveState.value = 'saved';
@@ -861,7 +977,7 @@ onMounted(() => {
             class="ar-btn"
             type="button"
             :disabled="loading || needAuth"
-            @click="load(true)"
+            @click="manualReparse"
           >
             {{ loading ? '解析中…' : '重新解析' }}
           </button>
