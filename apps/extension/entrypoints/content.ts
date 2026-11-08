@@ -48,10 +48,17 @@ export default defineContentScript({
         // 智联模式：「解析」动作 = 进入编辑态 → 解析编辑表单（adapter-zhaopin-campus.md §6.1）
         finishStep('sections');
         beginStep('enter-edit', '点击「编辑」进入编辑态…');
+        const visInputs = () =>
+          [...document.querySelectorAll('.el-form')]
+            .filter((f) => f.getBoundingClientRect().height > 0)
+            .reduce((a, f) => a + f.querySelectorAll('input,select,textarea').length, 0);
+        console.info(`[auto-resume][diag] enterEdit 前：可见 form 控件数=${visInputs()}`);
         try {
           await adapter.enterEdit();
+          console.info(`[auto-resume][diag] enterEdit 后：可见 form 控件数=${visInputs()}`);
         } catch (e) {
           failStep('enter-edit', e instanceof Error ? e.message : String(e));
+          console.warn(`[auto-resume][diag] enterEdit 失败：控件数=${visInputs()}`, e);
           throw e;
         }
         finishStep('enter-edit');
@@ -63,6 +70,9 @@ export default defineContentScript({
         beginStep('parse');
         try {
           summary = adapter.parse(document);
+          console.info(
+            `[auto-resume][diag] parse 完成：fields=${summary.fields.length} adapter=${adapter.id}`,
+          );
         } catch (e) {
           failStep('parse', e instanceof Error ? e.message : String(e));
           throw e;

@@ -11,7 +11,10 @@
 // P4.3 学习经历分区（笔记 §6/§7 + 任务书）：
 // - 补编辑态行标签映射常量 EDU_ROW_ALIASES（仅常量+注释；匹配走通用 resolver，本适配器不加新匹配路径）。
 // P4.4 复盘（用户决策 2026-11-02）：产品方向是「以表单为准」——插件按页面现有表单填，不拿资料
-// 条目数反过来要求用户改表单；原 findAddEntryButton/缺口提示链路整体移除，「添加」仍由用户手动点。
+// 条目数反过来要求用户改表单；原 findAddEntryButton/缺口提示链路整体移除。
+// T16（用户决策 2026-11-08 放开事故#10「插件不点添加」红线）：恢复 findAddEntryButton 导出
+// （新语义：点击动作仅由插件流水线在条目缺口时执行，见函数注释）；点击编排位于面板 App.vue
+// autoAddMissingEntries（补足差额后自动重新解析+重新匹配，单分区上限 5、每分区只补一次）。
 //
 // 红线（adapter-zhaopin-campus.md §2/§6 + architecture.md 安全边界）：
 // - 本适配器绝不点击「保 存」「预览」「立即投递」——保存由用户确认，投递/预览永不点击；
@@ -381,6 +384,23 @@ export async function exitEditCancel(): Promise<void> {
   if (!closed) {
     throw new Error(`[zhaopin] 点击「取 消」后编辑态未退出（等待 ${PANEL_TIMEOUT_MS}ms）`);
   }
+}
+
+/**
+ * 「添加」按钮（学习经历等多条目分区，笔记 §6：重复条目新增按钮文本=「添加」）。
+ * 文本精确匹配 /^添加$/（NFKC 归一化后，容忍按钮内空白）；返回第一个可见且未禁用的按钮元素。
+ * 供 T16 自动补条目使用，点击动作仅由插件流水线在条目缺口时执行（面板 autoAddMissingEntries）
+ * ——依据用户决策 2026-11-08 放开事故#10「插件不点添加」红线，仅用于补足「页面条目 < 资料记录」
+ * 差额；「保 存」「取 消」「预览」「立即投递」仍绝不点击（红线不变）。
+ */
+export function findAddEntryButton(doc: Document): HTMLElement | null {
+  const addRe = /^添加$/;
+  const nodes = doc.querySelectorAll<HTMLElement>('button, a, [role="button"], .el-button');
+  for (const el of Array.from(nodes)) {
+    if (!isVisible(el) || el.hasAttribute('disabled')) continue;
+    if (addRe.test((el.textContent ?? '').normalize('NFKC').trim())) return el;
+  }
+  return null;
 }
 
 interface CardRow {

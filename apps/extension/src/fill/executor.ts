@@ -12,6 +12,9 @@
 //       动态增删兄弟节点导致 nth-of-type 位置路径错位时按行标签找回同一行 input；panel 型
 //       字段的 blur+回读也用锚定定位后的同一行 input（native blurControl/readBackNative 只认
 //       裸 locator，错位时会「填 A 读 B」）；其余类型仍走 native（drivers/native.ts 不在改动范围）。
+// T11：date_panel 月份变体（constraints.month_only，.apply-form-date-now 包裹 /
+//       .el-date-editor--month）分派仍走 fillZhaopinDate，驱动内转月份直填路径（只收 YYYY-MM，
+//       drivers/panel.ts fillZhaopinMonthDate）；回读按 monthEquivalent「年月相等」判据（日忽略）。
 // 执行态语义（协议 §3）：filled=已写入且回读一致（verified 来自真实回读）；
 // skipped=策略性跳过；failed=尝试但失败；stale=执行时字段已从 DOM 消失。
 // P2.3：opts.adhocValues 为 missing 现场补录「仅本次」的值，命中字段直接填充并同样回读，
@@ -25,6 +28,7 @@ import {
   fillSCascader,
   fillZhaopinDate,
   locateInputAnchored,
+  monthEquivalent,
   openElSelect,
   regionEquivalent,
 } from '../drivers/panel';
@@ -59,11 +63,17 @@ function normText(s: string): string {
 /** 回读比较：文本相等，或枚举按 value/label 等价命中（如 bachelor == 本科）；
  *  P4.1 region_cascade 走地区段等价（「河南省/郑州市/郑州高新技术产业开发区」≈「河南-郑州-高新区」）；
  *  FIX-A date/date_panel 走日期数值等价（「1998-07-15」≈「1998/7/15」，容忍分隔符与补零差异，
- *  与 panel 驱动 fillZhaopinDate 的回读判定同一实现，避免真站显示 1998/7/15 时误报 verify_mismatch） */
+ *  与 panel 驱动 fillZhaopinDate 的回读判定同一实现，避免真站显示 1998/7/15 时误报 verify_mismatch）；
+ *  T11 month_only（月份选择器，constraints.month_only）走「年月相等」（monthEquivalent，日忽略）——
+ *  期望 YYYY-MM-DD / 页面保持 YYYY-MM 时按年月判定，不再因日差异误报。 */
 export function verifyReadBack(control: ControlInfo, expected: string, actual: string | null): boolean {
   if (actual === null || actual === undefined) return false;
   if (normText(expected) === normText(actual)) return true;
-  if (control.type === 'date' || control.type === 'date_panel') return dateEquivalent(expected, actual);
+  if (control.type === 'date' || control.type === 'date_panel') {
+    return control.constraints?.month_only === true
+      ? monthEquivalent(expected, actual)
+      : dateEquivalent(expected, actual);
+  }
   if (control.type === 'region_cascade' && regionEquivalent(expected, actual)) return true;
   return optionEquivalents(control, expected).some((e) => normText(e) === normText(actual));
 }

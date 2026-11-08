@@ -4,6 +4,8 @@
 //   - panel.ts   autocomplete 建议定位（bestSuggestion：精确>前缀>包含，P4.3 fillAutocomplete 纯函数内核）
 //   - panel.ts   地区路径拆段与等价（splitRegionPath / regionSegmentEquivalent / regionEquivalent）
 //   - panel.ts   日期数值等价（dateEquivalent，FIX-A：executor 回读与 fillZhaopinDate 共用）
+//   - panel.ts   月份等价与月份值归一（monthEquivalent / toMonthValue，T11：month_only 字段
+//                直填 YYYY-MM、回读按年月相等；.apply-form-date-now / .el-date-editor--month 变体）
 //   - panel.ts   执行期定位加固（locateInputAnchored，T10 行标签锚定重定位；jsdom 片段：
 //                锚定命中 label 带 */括注、locator 命中不走锚定、label 空/纯占位抛原错误、
 //                行内无可用 input 抛锚定回退失败）
@@ -13,6 +15,8 @@
 //                done=1,2,3 / total=3；失败降级也算「完成一个控件」）
 //   - marks.ts   可视化标记（P4.5 T1，「有配方」判定集 / 类型短名映射 / 无 .el-form-item 回退；
 //                jsdom 片段测 apply/clear 往返零残留与 setMarks 开关入口）
+//   - generic.ts 表单即组（T15：可见 .el-form → groupId=g-form-N 文档序 1 起；form 外字段不归组；
+//                重复组 g{n}-{i} 优先于表单组；form_revision 不含 groupId）
 //   - zhaopin-campus.ts  分区映射（SECTION_MAP / lookupSection / normalizeSectionName）
 //   - zhaopin-campus.ts  学习经历行标签映射（EDU_ROW_ALIASES 快照，P4.3 仅常量+注释）
 // DOM 交互部分（openPanelSelect / fillAutocomplete / fillDateInput / fillRegionCascade / enterEdit /
@@ -51,6 +55,7 @@ const panel = await build('src/drivers/panel.ts', 'panel.unit.mjs');
 const zhaopin = await build('src/adapters/zhaopin-campus.ts', 'zhaopin-campus.unit.mjs');
 const probe = await build('src/parser/probe.ts', 'probe.unit.mjs');
 const marks = await build('src/parser/marks.ts', 'marks.unit.mjs');
+const generic = await build('src/parser/generic.ts', 'generic.unit.mjs'); // T15 表单即组回归
 
 // jsdom 环境（仅用于 probe 纯提取函数的弹层片段构造；无布局，提取函数按结构过滤、不做可见性判定）
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -209,6 +214,30 @@ check('dateEquivalent 非日期文本不等价', !panel.dateEquivalent('1998年7
 check('dateEquivalent 空串不等价', !panel.dateEquivalent('', '1998-07-15'));
 check('dateEquivalent 月份越界(13月)不等价', !panel.dateEquivalent('1998-13-01', '1998-12-01'));
 check('dateEquivalent 日越界(32日)不等价', !panel.dateEquivalent('1998-07-32', '1998-07-15'));
+
+// ---------------------------------------------------------------------------
+// 4a) 月份等价 + 月份值归一（T11：month_only 字段（.apply-form-date-now / .el-date-editor--month）
+//     直填 YYYY-MM，回读按「年月相等」判据；drivers/panel.ts fillZhaopinMonthDate 共用）
+// ---------------------------------------------------------------------------
+
+check('monthEquivalent 2021-07-01 ≈ 2021-07（日忽略）', panel.monthEquivalent('2021-07-01', '2021-07'));
+check('monthEquivalent 对称：2021-07 ≈ 2021-07-01', panel.monthEquivalent('2021-07', '2021-07-01'));
+check('monthEquivalent 年月日中文格式（日忽略）', panel.monthEquivalent('2021年7月15日', '2021-07'));
+check('monthEquivalent 斜杠/点分隔（补零差异容忍）', panel.monthEquivalent('2021/7', '2021.07'));
+check('monthEquivalent 完全相等', panel.monthEquivalent('2021-07', '2021-07'));
+check('monthEquivalent 月份不同不等价（2021-07 ≠ 2021-08）', !panel.monthEquivalent('2021-07', '2021-08'));
+check('monthEquivalent 年份不同不等价', !panel.monthEquivalent('2020-07', '2021-07'));
+check('monthEquivalent 非法串 false', !panel.monthEquivalent('abc', '2021-07'));
+check('monthEquivalent 空串 false', !panel.monthEquivalent('', '2021-07'));
+check('monthEquivalent 月越界(13月) false', !panel.monthEquivalent('2021-13-01', '2021-07'));
+check('monthEquivalent 非年月文本 false', !panel.monthEquivalent('1998年7月15日', '1999-01'));
+
+eq('toMonthValue YYYY-MM-DD 截断为 YYYY-MM', panel.toMonthValue('2019-09-01'), '2019-09');
+eq('toMonthValue 已是 YYYY-MM 原样', panel.toMonthValue('2021-07'), '2021-07');
+eq('toMonthValue 单位数月补零（2021-7-1 → 2021-07）', panel.toMonthValue('2021-7-1'), '2021-07');
+eq('toMonthValue 首尾空白容忍', panel.toMonthValue(' 2020-02-29 '), '2020-02');
+eq('toMonthValue 无法解析原样返回（不伪造值）', panel.toMonthValue('abc'), 'abc');
+eq('toMonthValue 空串容错返回空串', panel.toMonthValue(undefined ?? ''), '');
 
 // ---------------------------------------------------------------------------
 // 4b) 能力探针纯提取函数（P4.5 probe.ts：jsdom 弹层片段 → 选项清单。
@@ -462,6 +491,69 @@ eq('收尾后页面零残留', markResidue(), { classes: 0, attrs: 0, style: 0 }
 domDocument.body.removeChild(marksRoot);
 
 // ---------------------------------------------------------------------------
+// 4d) T15 表单即组（generic 解析器）：可见 .el-form 一个组（groupId=g-form-N，文档序 1 起），
+//     同 form 内字段共享；.el-form 外字段不归组；重复组（g{n}-{i}，条目级）优先于表单组；
+//     groupId 不参与 form_revision 哈希（jsdom 无布局，visibilityCheck:false 全文档解析）
+// ---------------------------------------------------------------------------
+
+// A) 基本规则：两个 .el-form → g-form-1/g-form-2；form 外字段 groupId 缺省
+const t15Root = domDocument.createElement('div');
+t15Root.id = 't15-root';
+t15Root.innerHTML = `
+<form class="el-form" id="t15-form-a">
+  <div class="el-form-item"><label for="t15-a-school">学校名称</label><input id="t15-a-school" type="text" /></div>
+  <div class="el-form-item"><label for="t15-a-start">入学时间</label><input id="t15-a-start" type="text" /></div>
+</form>
+<form class="el-form" id="t15-form-b">
+  <div class="el-form-item"><label for="t15-b-company">公司名称</label><input id="t15-b-company" type="text" /></div>
+</form>
+<div><input id="t15-outside" type="text" aria-label="表单外字段" /></div>`;
+domDocument.body.appendChild(t15Root);
+const t15Summary = generic.parseGenericForm(domDocument, { visibilityCheck: false });
+const t15Field = (id) => t15Summary.fields.find((f) => f.locator.selector === `#${id}`);
+eq('T15 表单 A 字段 groupId = g-form-1', t15Field('t15-a-school')?.groupId ?? null, 'g-form-1');
+eq('T15 表单 A 同组字段共享 groupId', t15Field('t15-a-start')?.groupId ?? null, 'g-form-1');
+eq('T15 表单 B 字段 groupId = g-form-2（文档序编号）', t15Field('t15-b-company')?.groupId ?? null, 'g-form-2');
+eq('T15 .el-form 外字段不归组（groupId 缺省）', t15Field('t15-outside')?.groupId ?? null, null);
+eq('T15 groupCount = 不同 groupId 个数（2 个表单组）', t15Summary.stats.groupCount, 2);
+domDocument.body.removeChild(t15Root);
+
+// B) 优先级：同构条目重复组（g1-1/g1-2）优先——同一 .el-form 内的两条同构条目不再叠加表单组
+const t15RepRoot = domDocument.createElement('div');
+t15RepRoot.id = 't15-rep-root';
+t15RepRoot.innerHTML = `
+<form class="el-form" id="t15-form-r">
+  <div class="entry"><input id="t15-r1-school" type="text" aria-label="学校一" /><input id="t15-r1-start" type="text" aria-label="入学一" /></div>
+  <div class="entry"><input id="t15-r2-school" type="text" aria-label="学校二" /><input id="t15-r2-start" type="text" aria-label="入学二" /></div>
+</form>`;
+domDocument.body.appendChild(t15RepRoot);
+const t15Rep = generic.parseGenericForm(domDocument, { visibilityCheck: false });
+const t15RepField = (id) => t15Rep.fields.find((f) => f.locator.selector === `#${id}`);
+eq('T15 同构条目 1 走重复组 g1-1（优先于表单组）', t15RepField('t15-r1-school')?.groupId ?? null, 'g1-1');
+eq('T15 同构条目 2 走重复组 g1-2（优先于表单组）', t15RepField('t15-r2-school')?.groupId ?? null, 'g1-2');
+eq('T15 重复组优先时 groupCount = 2（无 g-form 叠加）', t15Rep.stats.groupCount, 2);
+domDocument.body.removeChild(t15RepRoot);
+
+// C) form_revision 不含 groupId：同一字段（同 locator/label/type）带组/不带组两次解析 revision 相同
+const t15RevA = domDocument.createElement('div');
+t15RevA.id = 't15-rev-a';
+t15RevA.innerHTML = `<form class="el-form"><input id="t15-rev-x" type="text" aria-label="字段X" /></form>`;
+domDocument.body.appendChild(t15RevA);
+const t15WithGroup = generic.parseGenericForm(domDocument, { visibilityCheck: false });
+domDocument.body.removeChild(t15RevA);
+const t15RevB = domDocument.createElement('div');
+t15RevB.id = 't15-rev-b';
+t15RevB.innerHTML = `<input id="t15-rev-x" type="text" aria-label="字段X" />`;
+domDocument.body.appendChild(t15RevB);
+const t15NoGroup = generic.parseGenericForm(domDocument, { visibilityCheck: false });
+domDocument.body.removeChild(t15RevB);
+check(
+  'T15 对照前提成立：带组解析产出 g-form-1、不带组解析 groupId 缺省',
+  t15WithGroup.fields[0]?.groupId === 'g-form-1' && (t15NoGroup.fields[0]?.groupId ?? null) === null,
+);
+eq('T15 form_revision 不含 groupId（两次解析 revision 相同）', t15WithGroup.formRevision, t15NoGroup.formRevision);
+
+// ---------------------------------------------------------------------------
 // 5) SECTION_MAP 分区映射（zhaopin-campus 适配器）
 // ---------------------------------------------------------------------------
 
@@ -673,6 +765,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / probe 选项提取 / marks 可视化标记 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

@@ -9,10 +9,15 @@
 //     （AR_SAVE_FIELD 成功后并入待重新匹配）。
 // → ③报告：filled/skipped/failed/stale 逐项 + 原因 + 来源（资料/派生/本次输入），完成后后台上报。
 // P4.1：解析视图附适配器回传的「页面显示未填」标注（summary.missingOnPage，智联只读卡片 -- 信号）。
+// T16：applyResolve 后按分区算「页面解析组数 vs 资料记录数」条目缺口，缺口>0 且该分区本会话
+// 未补过 → 自动点页面「添加」补足差额（用户决策 2026-11-08 放开事故#10「插件不点添加」红线，
+// 仅此一处分条目补足；「保 存」「取 消」「预览」「立即投递」仍绝不点击）→ 全部点完后
+// 复用 load(true)+startResolve 重新解析+重新匹配，二轮结果照常展示。
 // 未授权态只显示授权引导，不透出功能。全程无自动提交。
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { requestBackground, requestParse } from '../messaging';
+import { findAddEntryButton } from '../adapters/zhaopin-campus';
 import { valueToInputString } from '../fill/executor';
 import { clearFieldMarks, setMarks } from '../parser/marks';
 import { beginStep, failStep, finishStep, pipeline, resetPipeline, type StepId } from './progress';
@@ -68,6 +73,10 @@ const records = ref<RecordSummary[]>([]);
 /** P4.5 页面可视化标记显示态（pipeline-spec §4.3 生命周期：面板提供「显示/隐藏标记」开关；
  *  面板与 content 同一 JS 上下文（mountPanel 同 bundle），直接调 marks.ts 不走消息链路） */
 const marksOn = ref(true);
+/** T16 自动补条目：本会话已补过的分区（防循环——每分区整轮只自动补一次，补过不再触发） */
+const autoAddedDone = ref<Record<string, boolean>>({});
+/** T16 自动补条目进行中（防重入：补条目轮内的二次 resolve 不再触发新一轮补条目） */
+const autoAdding = ref(false);
 
 const needAuth = computed(() => !authState.value?.connected);
 
@@ -131,6 +140,7 @@ async function onSwitchProfile(e: Event): Promise<void> {
   pendingRematch.value = [];
   missingInput.value = {};
   missingSaveMode.value = {};
+  autoAddedDone.value = {}; // T16：换档案 = 新记录集，条目缺口重新计算（本会话防循环位一并复位）
   pageSaveState.value = 'idle';
   pageSaveMsg.value = '';
   error.value = null;
@@ -261,6 +271,9 @@ function applyResolve(res: { resolve: FillResolveResponse; profileId: string; re
     if (bindings.value[gid] === undefined) bindings.value[gid] = '';
   }
   view.value = 'plan';
+  // T16：应用完匹配结果后计算条目缺口（页面组数 < 资料记录数）并自动补条目
+  //（护栏见 autoAddMissingEntries：单分区上限 5、每分区本会话只补一次、入口缺失即停）
+  void autoAddMissingEntries();
 }
 
 async function startResolve(): Promise<void> {
@@ -381,6 +394,109 @@ function groupSectionOf(gid: string): string | null {
     if (rec) return rec.section;
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// T16 自动补条目（docs/pipeline-spec.md §9，用户决策 2026-11-08 放开事故#10 红线）：
+// 页面条目少于资料记录（资料 N 条 > 页面 M 组）→ 自动点「添加」补足差额后重新解析+重新匹配。
+// 红线边界：点击「添加」仅用于补足条目差额；「保 存」「取 消」「预览」「立即投递」仍绝不点击。
+// ---------------------------------------------------------------------------
+
+/** T16 单分区缺口上限（护栏：条目缺口异常大时不无限刷「添加」） */
+const AUTO_ADD_CAP_PER_SECTION = 5;
+/** T16 每次点「添加」后的稳定等待（真站新条目控件逐个懒挂载，2026-11-07 校准） */
+const AUTO_ADD_SETTLE_MS = 800;
+/** T16 单记录区段（非条目列表）：不参与补条目（与 groupSectionOf 投票排除集一致） */
+const NON_ENTRY_SECTIONS = new Set(['basics', 'intention']);
+
+/** 单分区条目缺口：have=页面解析组数 / need=资料记录数 / gap=本轮补条数（封顶上限） */
+interface SectionShortage {
+  section: string;
+  have: number;
+  need: number;
+  gap: number;
+}
+
+/**
+ * 条目缺口计算（applyResolve 后读取）：资料侧 = records 摘要按 section 计数；
+ * 页面侧 = groupOrder 各组经 groupSectionOf 同款 field_key 前缀投票归属 section 后计数
+ * （education/work 等记录区段成立；投票无据的组不计）。口径护栏：
+ * - basics/intention 单记录区段不参与（无「添加」语义）；
+ * - 页面组数 0 的区段不参与（组归属无投票依据，盲点「添加」有误点他区段入口的风险）。
+ */
+const sectionShortages = computed<SectionShortage[]>(() => {
+  if (!resolve.value) return [];
+  const needBySection = new Map<string, number>();
+  for (const r of records.value) {
+    needBySection.set(r.section, (needBySection.get(r.section) ?? 0) + 1);
+  }
+  const haveBySection = new Map<string, number>();
+  for (const gid of groupOrder.value) {
+    const sec = groupSectionOf(gid);
+    if (!sec) continue;
+    haveBySection.set(sec, (haveBySection.get(sec) ?? 0) + 1);
+  }
+  const out: SectionShortage[] = [];
+  for (const [section, need] of needBySection) {
+    if (NON_ENTRY_SECTIONS.has(section)) continue;
+    const have = haveBySection.get(section) ?? 0;
+    if (have === 0) continue;
+    if (need > have) {
+      out.push({ section, have, need, gap: Math.min(need - have, AUTO_ADD_CAP_PER_SECTION) });
+    }
+  }
+  return out.sort((a, b) => a.section.localeCompare(b.section));
+});
+
+/** pointer 三连点击「添加」（与适配器 enterEdit 同手法：pointerdown/pointerup + click——
+ *  2026-11-07 真站校准裸 .click() 不触发，需完整 pointer 手势） */
+function tapAddButton(btn: HTMLElement): void {
+  const r = btn.getBoundingClientRect();
+  const px = r.x + Math.min(10, r.width / 2);
+  const py = r.y + Math.min(10, r.height / 2);
+  btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, clientX: px, clientY: py }));
+  btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, clientX: px, clientY: py }));
+  btn.click(); // 仅「添加」入口（补足条目差额，用户决策 2026-11-08）；保存/取消/投递类按钮不在本路径
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * T16 自动补条目（applyResolve 后触发）：对每个有缺口且本会话未补过的分区，循环 gap 次
+ * { 定位「添加」→ pointer 三连点击 → 等 800ms }；全部点完后复用既有链路
+ * load(true)（交互式重新解析：点编辑→解析→探查→标记）+ startResolve()（重新匹配）→
+ * 二轮结果照常展示（applyResolve 再次触发本函数时已被 autoAddedDone 拦住，不会循环）。
+ * 护栏：单分区缺口上限 5；「添加」入口找不到 → 停止并提示手动补条目；每分区本会话只补一次
+ * （autoAddedDone 置位先于点击：成败都只补这一轮）。
+ */
+async function autoAddMissingEntries(): Promise<void> {
+  if (autoAdding.value || needAuth.value) return;
+  const pending = sectionShortages.value.filter((s) => !autoAddedDone.value[s.section]);
+  if (!pending.length) return;
+  autoAdding.value = true;
+  let added = 0;
+  try {
+    for (const s of pending) {
+      autoAddedDone.value = { ...autoAddedDone.value, [s.section]: true };
+      for (let i = 0; i < s.gap; i += 1) {
+        const btn = findAddEntryButton(document);
+        if (!btn) {
+          error.value = '未找到添加入口，请手动补条目';
+          return;
+        }
+        tapAddButton(btn);
+        added += 1;
+        await sleep(AUTO_ADD_SETTLE_MS); // 等新条目挂载稳定再点下一次
+      }
+    }
+  } finally {
+    autoAdding.value = false;
+  }
+  if (!added) return;
+  await load(true); // 交互式重新解析（重新识别新增条目的 .el-form 组）
+  await startResolve(); // 重新匹配 → applyResolve → 二轮结果照常展示
 }
 
 const bindingRows = computed<BindingRow[]>(() => {

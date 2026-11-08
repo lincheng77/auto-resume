@@ -1,6 +1,6 @@
 {
   "fixture": "zhaopin-like",
-  "description": "智联网申风格夹具（P4.2 真站校准结构 + P4.3 学习经历分区 + P4.5 能力探针弹层复用，全部合成数据）：右侧分区列表 + 左侧只读卡片（-- 缺失信号）+ 编辑态 Element Plus / s-cascader 真实类名表单（el-select×3 / s-cascader×1 / el-date-editor×1 / 普通 input×4；学习经历分区 = 学校名称 autocomplete + 日期×2 + 下拉×2 + 文本×2 + 「添加」按钮）。政治面貌下拉含一项 disabled 选项（探针/驱动枚举均过滤）。「保 存」「取 消」「添加」只由用户点击。",
+  "description": "智联网申风格夹具（P4.2 真站校准结构 + P4.3 学习经历分区 + P4.5 能力探针弹层复用，全部合成数据）：右侧分区列表 + 左侧只读卡片（-- 缺失信号）+ 编辑态 Element Plus / s-cascader 真实类名表单（el-select×3 / s-cascader×1 / el-date-editor×1 / 普通 input×4；学习经历分区 = 学校名称 autocomplete + 日期×2 + 下拉×2 + 文本×2 + 「添加」按钮）。政治面貌下拉含一项 disabled 选项（探针/驱动枚举均过滤）。「保 存」「取 消」只由用户点击；「添加」由 T16 条目缺口流水线自动点击（用户决策 2026-11-08 放开事故#10 红线，仅用于补足条目差额）。",
   "urlPath": "/fixtures/forms/zhaopin-like/",
   "notes": [
     "页面加载时 history.replaceState 到 /scrd/resume?fixture=zhaopin-like —— 适配器 detect 要求路径前缀 /scrd/resume（docs/adapter-zhaopin-campus.md §1），因此解析摘要 url 显示为 /scrd/resume 而非 /fixtures/ 路径",
@@ -16,7 +16,9 @@
     "P4.3 学习经历第二分区视图：SECTIONS[学习经历].implemented=true；编辑态 = #edu-form（.el-form）内 #edu-entries 的 .edu-entry 同构条目组（首次进入该分区编辑态时懒构建 1 条——同真站打开分区才渲染表单，页面加载态 #edu-entries 为空、全文档解析不受影响；用户点「添加」可追加）+「添加」按钮（#edu-add-btn，文本 /^添加$/，只由用户点击）",
     "P4.3 学习经历行集（任务书指定子集，input id 后缀 -N）：学校名称=search_select（.el-autocomplete > .el-input.el-input--suffix > input，placeholder「请填写学校全称」）、入学时间/毕业时间=date_panel（受控回滚 → 面板路径）、学历/学位=panel_select（readonly 触发 el-select 弹层）、院系/研究方向=text；笔记 §6 其余行未入夹具——学制时间/受教育类型/是否有补考情况见适配器 EDU_ROW_ALIASES 注释，应届生超长标签=application 级不映射，专业疑似 search_select 待真站实测确认",
     "P4.3 学校名称 autocomplete 模拟远程：键入（input 事件）后 600ms 弹出 .el-autocomplete-suggestion.el-popper（含 apply-autocomplete 前缀，笔记 §6），建议项 li.el-autocomplete-suggestion__item×5（郑州大学/郑州轻工业大学/郑州财经学院/郑州航空工业管理学院/郑州师范学院，按「包含键入文本」远程过滤，无命中不出面板）；点建议项 input.value=建议文本并关面板",
-    "P4.3 学习经历只读卡片 EDU_CARD_ROWS：学校名称/学历/学位/院系/研究方向 五项值为 --（缺失信号）；保存（用户手动）把 edu_* 输入按 name 前缀回填对应卡片行"
+    "P4.3 学习经历只读卡片 EDU_CARD_ROWS：学校名称/学历/学位/院系/研究方向 五项值为 --（缺失信号）；保存（用户手动）把 edu_* 输入按 name 前缀回填对应卡片行",
+    "T15 表单即组：编辑态每个可见 .el-form 一个组（groupId=g-form-{序号}，文档序从 1 开始），同一 form 内字段共享 groupId；不属于任何 .el-form 的字段不归组。本夹具个人信息分区（#edit-form）与学习经历分区（#edu-form）各只有一张 .el-form → 编辑态解析 groupCount 均为 1（此前恒 0）。groupId 不参与 form_revision 哈希（只含 locator/label/type）。优先级：同构条目重复组（g{n}-{i}，见 parserExpectationsEduSectionAfterAdd）优先于表单组",
+    "T16 自动补条目：面板在「页面解析组数 < 资料记录数」且该分区本会话未补过时，自动点「添加」（#edu-add-btn）补足差额后重新解析+重新匹配（用户决策 2026-11-08 放开事故#10「插件不点添加」红线；单分区缺口上限 5；入口缺失提示手动补条目）"
   ],
   "pageExpectations": {
     "detect": {
@@ -55,7 +57,8 @@
   "parserExpectations": {
     "state": "编辑态（个人信息分区）",
     "fieldCount": 9,
-    "groupCount": 0,
+    "groupCount": 1,
+    "groupCountNote": "T15 表单即组：编辑态唯一可见 .el-form（#edit-form）→ 9 个字段共享 groupId=g-form-1（此前无 .el-form 归组时恒 0）",
     "requiredCount": 2,
     "prefilledCount": 2,
     "typeCounts": {
@@ -77,7 +80,8 @@
         "prefilled": true,
         "current_value": "张三",
         "locator": "#field-name",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0002",
@@ -88,6 +92,7 @@
         "current_value": null,
         "locator": "#field-gender",
         "labelSource": "label-for",
+        "groupId": "g-form-1",
         "note": "placeholder=「男」（真站陷阱）但 value 为空 → current_value=null"
       },
       {
@@ -97,7 +102,8 @@
         "required": false,
         "prefilled": false,
         "locator": "#field-ethnicity",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0004",
@@ -106,7 +112,8 @@
         "required": false,
         "prefilled": false,
         "locator": "#field-political",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0005",
@@ -117,7 +124,8 @@
         "requiredSource": "aria-required + 红星（EP is-required 星号走 CSS ::before 时解析器不可见，真站必填置信以实际 DOM 为准）",
         "prefilled": false,
         "locator": "#field-native-place",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0006",
@@ -126,7 +134,8 @@
         "required": false,
         "prefilled": false,
         "locator": "#field-birthdate",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0007",
@@ -135,7 +144,8 @@
         "required": false,
         "prefilled": false,
         "locator": "#field-idcard",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0008",
@@ -145,7 +155,8 @@
         "prefilled": true,
         "current_value": "13800000000",
         "locator": "#field-phone",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0009",
@@ -154,14 +165,16 @@
         "required": false,
         "prefilled": false,
         "locator": "#field-email",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       }
     ]
   },
   "parserExpectationsEduSection": {
     "state": "编辑态（学习经历分区，初始 1 条教育经历条目）",
     "fieldCount": 7,
-    "groupCount": 0,
+    "groupCount": 1,
+    "groupCountNote": "T15 表单即组：单条目时无同构重复组（重复组发现要求 ≥2 条目），7 个字段全部属于唯一可见 .el-form（#edu-form）→ 共享 groupId=g-form-1；面板绑定区据此出现该组绑定下拉（field_key 前缀投票 education.* → section=education）",
     "requiredCount": 3,
     "prefilledCount": 0,
     "typeCounts": {
@@ -182,6 +195,7 @@
         "current_value": null,
         "locator": "#field-edu-school-1",
         "labelSource": "label-for",
+        "groupId": "g-form-1",
         "note": "P4.3 search_select：input 上溯 .el-autocomplete（> .el-input--suffix）识别为 autocomplete，fill/executor 分派 fillAutocomplete（键入→.el-autocomplete-suggestion→bestSuggestion→点选）"
       },
       {
@@ -192,7 +206,8 @@
         "requiredConfidence": "high",
         "prefilled": false,
         "locator": "#field-edu-start-1",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0003",
@@ -202,7 +217,8 @@
         "requiredConfidence": "high",
         "prefilled": false,
         "locator": "#field-edu-end-1",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0004",
@@ -211,7 +227,8 @@
         "required": false,
         "prefilled": false,
         "locator": "#field-edu-level-1",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0005",
@@ -220,7 +237,8 @@
         "required": false,
         "prefilled": false,
         "locator": "#field-edu-degree-1",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0006",
@@ -229,7 +247,8 @@
         "required": false,
         "prefilled": false,
         "locator": "#field-edu-dept-1",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       },
       {
         "fieldId": "f_0007",
@@ -238,7 +257,8 @@
         "required": false,
         "prefilled": false,
         "locator": "#field-edu-research-1",
-        "labelSource": "label-for"
+        "labelSource": "label-for",
+        "groupId": "g-form-1"
       }
     ]
   },
@@ -246,7 +266,7 @@
     "state": "编辑态（学习经历分区，用户手动点一次「添加」后 = 2 条同构条目）",
     "fieldCount": 14,
     "groupCount": 2,
-    "groupCountNote": "stats.groupCount 语义 = 不同 groupId 值个数（每个条目项一个 g{组序}-{项序}，参照 native-basic：1 个重复组 3 项 → groupCount 3）；此处 2 条目 → g1-1/g1-2 → groupCount 2",
+    "groupCountNote": "stats.groupCount 语义 = 不同 groupId 值个数；此处 2 条目 → 同构条目重复组 g1-1/g1-2 → groupCount 2。T15 优先级：重复组（条目级，每条目对应一条资料记录）优先于表单组——两条目仍在同一 #edu-form 内，但字段已归 g1-1/g1-2，不再叠加 g-form-1（drivers-unit.mjs 4d-B 断言覆盖该优先级规则）",
     "requiredCount": 6,
     "prefilledCount": 0,
     "typeCounts": {
@@ -454,7 +474,7 @@
     },
     "redLines": [
       "插件/驱动绝不点击「保 存」「取 消」「预览」「立即投递」；保存由用户手动确认",
-      "插件/驱动绝不点击「添加」；新增教育经历条目由用户手动决定（用户决策 2026-11-02：缺口提示链路整体移除，findAddEntryButton 已删，代码中无定位/点击「添加」的任何路径）",
+      "「添加」点击口径（2026-11-08 用户决策放开事故#10 红线）：仅 T16 条目缺口流水线可点击——页面组数 < 资料记录数时补足差额（单分区上限 5、每分区本会话只补一次、入口缺失即停并提示手动补条目）；fillZhaopinDate 等填充驱动仍绝不触碰「添加」",
       "dispatchPointer 只作用于弹层选项（el-select 选项 / s-cascader 选项与第三级选择按钮）、autocomplete 建议项与日期面板日格；行 input、翻页箭头、body 空白走内部手势不经 dispatchPointer"
     ]
   }

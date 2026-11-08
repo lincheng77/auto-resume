@@ -31,7 +31,7 @@
 // regionEquivalent/dateEquivalent 等）导出供 scripts/drivers-unit.mjs 做 node 直跑单测；DOM 部分由主
 // 会话在 tests/fixtures/forms/zhaopin-like/（Element Plus / s-cascader 真实类名夹具）上验证。
 
-import type { FieldLocator, LabelSource } from '../parser/types';
+import type { ControlInfo, FieldLocator, LabelSource } from '../parser/types';
 
 // ---------------------------------------------------------------------------
 // 纯函数：文本归一化与匹配（单测覆盖）
@@ -160,6 +160,53 @@ export function dateEquivalent(a: string, b: string): boolean {
   return pa.year === pb.year && pa.month === pb.month && pa.day === pb.day;
 }
 
+interface MonthYM {
+  year: number;
+  month: number;
+}
+
+/** 解析「年月」文本：YYYY-MM / YYYY-M / YYYY/MM / YYYY.M / YYYY年M月（日段可有可无，忽略） */
+function parseMonthText(value: string): MonthYM | null {
+  const m = (value ?? '').trim().match(/^(\d{4})\s*[年/\-.]\s*(\d{1,2})(?:\s*月)?.*$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  if (!(year >= 1 && month >= 1 && month <= 12)) return null;
+  return { year, month };
+}
+
+/**
+ * T11 月份值归一（任务书导出纯函数，drivers-unit 单测覆盖）：月份选择器（.apply-form-date-now
+ * 包裹 / .el-date-editor--month）只收 YYYY-MM——
+ * - YYYY-MM-DD → 截断为前 7 位语义的 YYYY-MM（容忍单位数月补零：2019-9-1 → 2019-09）；
+ * - 已是 YYYY-MM → 原样返回；
+ * - 其余（无法解析）原样返回，不伪造值（诚实交给回读判定）。
+ * fillZhaopinMonthDate（month_only 字段直填）使用。
+ */
+export function toMonthValue(value: string): string {
+  const v = (value ?? '').trim();
+  if (/^\d{4}-\d{2}$/.test(v)) return v; // 已是 YYYY-MM：原样
+  const m = v.match(/^(\d{4})-(\d{1,2})(?:\D|$)/);
+  if (m) {
+    const month = Number(m[2]);
+    if (month >= 1 && month <= 12) return `${m[1]}-${String(month).padStart(2, '0')}`;
+  }
+  return v.slice(0, 7); // 任务书兜底：按前 7 位截断
+}
+
+/**
+ * T11 月份等价（任务书导出纯函数）：两串各解析「年月」后按年月数值比较，日忽略——
+ * 「2021-07-01」≈「2021-07」；任一侧解析失败（含月 1-12 越界）返回 false。
+ * fillZhaopinMonthDate 直填回读与 executor.verifyReadBack（month_only 字段）共用
+ * （executor→panel 单向依赖，与 dateEquivalent 同模式）。
+ */
+export function monthEquivalent(a: string, b: string): boolean {
+  const pa = parseMonthText(a);
+  const pb = parseMonthText(b);
+  if (!pa || !pb) return false;
+  return pa.year === pb.year && pa.month === pb.month;
+}
+
 // ---------------------------------------------------------------------------
 // DOM 基础设施：等待 / 可见性 / 定位 / 点击手势
 // ---------------------------------------------------------------------------
@@ -223,13 +270,17 @@ function firstVisible(selector: string): HTMLElement | null {
 
 /** 执行期定位入参（任务书 T10）：locator 为主定位；label/labelSource 为行标签回退锚。
  *  ParsedField 结构兼容（fill/executor 直接传整个字段）；裸 FieldLocator 亦可（此时无锚，
- *  行为 = 原定位失败即抛错，entrypoints/content.ts 的 __AR_DEBUG__ 旧调用不受影响）。 */
+ *  行为 = 原定位失败即抛错，entrypoints/content.ts 的 __AR_DEBUG__ 旧调用不受影响）。
+ *  T11：control 为可选——date_panel 字段的 constraints.month_only 决定月份直填路径
+ *  （fillZhaopinDate）；executor 传整个 ParsedField 时自动带上，裸锚入参退回日填路径。 */
 export interface PanelLocateAnchor {
   locator: FieldLocator;
   /** 行标签文本（解析期 label），锚定回退的匹配目标 */
   label?: string;
   /** 标签来源（解析期 labelSource），仅用于失败上下文展示 */
   labelSource?: LabelSource;
+  /** 字段 control（T11：date_panel + constraints.month_only → 月份 YYYY-MM 直填） */
+  control?: ControlInfo;
 }
 
 /** 行标签归一化（对齐 adapters/zhaopin-campus findRowInputByLabel 的 normalizeFormLabelText：
@@ -686,6 +737,11 @@ function readPickerHeader(panel: HTMLElement): DateYMD | null {
  * （双箭头=年、单箭头=月）翻页 → 点日格（.el-date-table td.available）→ 断言行 input 值。
  */
 export async function fillZhaopinDate(input: PanelLocateAnchor, value: string): Promise<boolean> {
+  // T11 月份变体（pipeline-spec §5.2 month 变体行）：month_only 字段只收 YYYY-MM，
+  // 走月份直填路径（无日格面板兜底，见 fillZhaopinMonthDate 注释）
+  if (input.control?.constraints?.month_only === true) {
+    return fillZhaopinMonthDate(input, value);
+  }
   const target = parseDateText(value);
   if (!target) {
     throw new Error(`[panel] 日期无法解析为年月日（期望 YYYY-MM-DD，收到「${value ?? ''}」，input ${input.locator.selector}）`);
@@ -726,6 +782,40 @@ export async function fillZhaopinDate(input: PanelLocateAnchor, value: string): 
   await clickPickerDay(target.day);
   await waitForDateValue(input, target);
   return true;
+}
+
+/**
+ * T11 月份日期变体直填（pipeline-spec §5.2「month 变体」行：.apply-form-date-now 包裹 +
+ * .el-date-editor--month 只收 YYYY-MM，直填 YYYY-MM-DD 被页面回滚）：
+ * 值归一为 YYYY-MM（toMonthValue）→ 原型 setter 键入 + Enter + blur → 短窗口回读按「年月相等」
+ * （monthEquivalent，日忽略）确认稳定。
+ * month 变体无日格面板兜底路径（月面板 .el-month-table 月格与日格结构不同，T11 范围仅直填）；
+ * 直填被回滚/未稳定时诚实 throw，executor catch 转 failed（reason 透传）。
+ */
+async function fillZhaopinMonthDate(input: PanelLocateAnchor, value: string): Promise<boolean> {
+  const monthValue = toMonthValue(value);
+  const inputEl = locateInputAnchored(input, document);
+  setNativeValue(inputEl, monthValue);
+  dispatchEnter(inputEl); // 组件内确认（非表单提交，同日填路径红线约束）
+  inputEl.blur();
+  const stable = await pollUntil(() => {
+    try {
+      const v = locateInputAnchored(input, document).value ?? '';
+      return monthEquivalent(v, monthValue) || null;
+    } catch {
+      return null;
+    }
+  }, DATE_DIRECT_FILL_MS);
+  if (stable) return true;
+  let now = '';
+  try {
+    now = locateInputAnchored(input, document).value ?? '';
+  } catch {
+    // 保持空串用于报错上下文
+  }
+  throw new Error(
+    `[panel] 月份直填后目标行值未保持 YYYY-MM（期望「${monthValue}」，等待 ${DATE_DIRECT_FILL_MS}ms，当前「${now}」；month 变体无面板兜底路径，input ${input.locator.selector}）`,
+  );
 }
 
 /** 翻页到目标年月：每轮重读头部（DOM 重绘旧引用作废）→ 点年/月箭头各按差值次数 */

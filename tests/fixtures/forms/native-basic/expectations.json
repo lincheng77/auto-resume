@@ -7,7 +7,8 @@
     "type=radio 的性别与 checkbox 的技能各归并为一个字段，options 为成员枚举",
     "requiredConfidence=high 表示 required/aria-required 属性；low 表示红星/类名启发式",
     "fillExpectations 的 resolve/expect 基于合成档案「张三-测试」（basics 姓名/性别/手机/邮箱/出生日期 + 一条已毕业教育记录，见 P2.2 验收脚本）",
-    "fill 期望默认策略：只填空字段（skipNonEmpty=true）、已有值不覆盖；勾选覆盖时预期变为 filled"
+    "fill 期望默认策略：只填空字段（skipNonEmpty=true）、已有值不覆盖；勾选覆盖时预期变为 filled",
+    "T15 回归口径：本夹具无 .el-form → 表单即组规则不产生 g-form-* 组，groupCount=3 全部来自重复组 g1-1/g1-2/g1-3（scripts/parser-smoke.mjs 全量比对通过即回归通过）"
   ],
   "bindingsExpectations": {
     "profile": "张三-测试",

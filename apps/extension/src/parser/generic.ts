@@ -8,6 +8,8 @@
 // 4. 选项枚举：select 的 option 列表；radio/checkbox 组的公用祖先文本作为组标签
 // 5. 必填判定：required / aria-required（高置信）；红星 / required 类名（低置信）
 // 6. 分组发现：同结构兄弟容器（相似字段块）→ 重复组
+// 7. T15 表单即组：可见 .el-form 一个组（g-form-N，文档序 1 起）；重复组（规则 6，条目级）优先，
+//    form 外字段不归组；groupId 不参与 form_revision 哈希（只含 locator/label/type）
 //
 // 红线（architecture.md 安全边界）：
 // - 不读取 password / hidden / 按钮类控件；不读取 disabled；不读取疑似验证码字段
@@ -80,7 +82,8 @@ export function parseGenericForm(doc: Document, options: ParseOptions = {}): Par
   const controls = collectControls(doc, visibilityCheck);
   const units = buildUnits(controls);
   const repeatMap = findRepeatGroups(doc);
-  const fields = units.map((unit, index) => buildField(doc, unit, index, repeatMap));
+  const formGroups = buildFormGroups(doc, visibilityCheck); // T15：可见 .el-form 即组
+  const fields = units.map((unit, index) => buildField(doc, unit, index, repeatMap, formGroups));
   const stats = computeStats(fields);
   const formRevision = computeFormRevision(fields);
 
@@ -188,6 +191,25 @@ export function detectCustomControlType(input: HTMLInputElement): ControlType | 
   if (t === 'date' || t === 'time' || t === 'month' || t === 'datetime-local') return 'date_panel';
   if (t === 'text' || t === '') return 'panel_select';
   return null; // radio/checkbox/file 等不走自定义控件启发
+}
+
+/**
+ * T11 月份日期变体判定（docs/pipeline-spec.md §5.2 控件矩阵「month 变体」行）：
+ * - input 的最近祖先含 .apply-form-date-now 包裹（真站合同起止时间等月份选择器），或
+ * - 其 .el-date-editor 带 --month 修饰类（Element Plus month 变体 el-date-editor--month）。
+ * 命中时 control.type 仍为 date_panel，仅新增 control.constraints.month_only = true
+ * （fill/回读按年月等价处理，drivers/panel.ts fillZhaopinMonthDate/monthEquivalent）。
+ */
+function isMonthOnlyDate(el: Element): boolean {
+  if (closestMatches(el, '.apply-form-date-now')) return true;
+  try {
+    const editor = el.closest('.el-date-editor');
+    if (!editor) return false;
+    const cls = typeof (editor as HTMLElement).className === 'string' ? (editor as HTMLElement).className : '';
+    return /(?:^|\s)\S*--month(?:\s|$)/.test(cls);
+  } catch {
+    return false;
+  }
 }
 
 function inputControlType(input: HTMLInputElement): ControlType {
@@ -724,6 +746,37 @@ function ancestorRepeatInfo(
   return {};
 }
 
+// ---------------------------------------------------------------------------
+// T15 表单即组（docs/pipeline-spec.md：智联「添加/编辑」打开的多张 .el-form 做记录绑定）：
+// 每个可见 .el-form 一个组（groupId = g-form-{序号}，文档序从 1 开始），同一 form 内的字段共享；
+// 不属于任何 .el-form 的字段（原生页面）不归组（groupId 缺省）。
+// 优先级：同构条目的重复组（g{n}-{i}，条目级绑定粒度）优先于表单组——条目组语义更细，
+// 已有条目组的字段不再叠加表单组（zhaopin-like 夹具「添加」后仍为 g1-1/g1-2）。
+// groupId 不参与 form_revision 哈希（computeFormRevision 只取 locator/label/type）。
+// ---------------------------------------------------------------------------
+
+/** 可见 .el-form → g-form-N（visibilityCheck 开启时不可见表单不占序号） */
+function buildFormGroups(doc: Document, visibilityCheck: boolean): Map<Element, string> {
+  const map = new Map<Element, string>();
+  let n = 0;
+  doc.querySelectorAll('.el-form').forEach((form) => {
+    if (visibilityCheck && typeof form.getClientRects === 'function' && form.getClientRects().length === 0) return;
+    n += 1;
+    map.set(form, `g-form-${n}`);
+  });
+  return map;
+}
+
+/** 字段所属可见 .el-form 的组 id；不在任何（可见）.el-form 内 → undefined（不归组） */
+function ancestorFormGroup(el: Element, formGroups: Map<Element, string>): string | undefined {
+  try {
+    const form = el.closest('.el-form');
+    return form ? formGroups.get(form) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** fieldset legend → section 候选（§2.2） */
 function fieldsetSection(el: Element, label: string): string | undefined {
   let cur: Element | null = el.parentElement;
@@ -751,6 +804,7 @@ function buildField(
   unit: ControlUnit,
   index: number,
   repeatMap: Map<Element, { groupId: string; section?: string }>,
+  formGroups: Map<Element, string>,
 ): ParsedField {
   let label = '';
   let labelSource: LabelSource = 'none';
@@ -797,13 +851,20 @@ function buildField(
   }
   const constraints = extractConstraints(unit.el);
   if (constraints) control.constraints = constraints;
+  // T11：月份日期变体（date_panel 类型不变，仅加 month_only 约束标记，form_revision 不受影响——
+  // 哈希口径只有 locator/label/type）
+  if (unit.type === 'date_panel' && isMonthOnlyDate(unit.el)) {
+    control.constraints = { ...(control.constraints ?? {}), month_only: true };
+  }
 
   const repeat = ancestorRepeatInfo(unit.el, repeatMap);
   const section = repeat.section ?? fieldsetSection(unit.el, label);
+  // T15 表单即组：重复组（同构条目，条目级绑定）优先；无重复组的字段归入所属可见 .el-form
+  const groupId = repeat.groupId ?? ancestorFormGroup(unit.el, formGroups);
 
   return {
     fieldId: `f_${String(index + 1).padStart(4, '0')}`,
-    ...(repeat.groupId ? { groupId: repeat.groupId } : {}),
+    ...(groupId ? { groupId } : {}),
     label,
     keyCandidates: [], // P2.1 暂空；P2.2 由本地别名表 + 规则打分填充
     control,
@@ -871,6 +932,8 @@ function fnv1a64(input: string): string {
 }
 
 function computeFormRevision(fields: ParsedField[]): string {
+  // 核实结论（T15 任务书要求）：哈希口径只含 locator 签名 + label + type，不含 groupId——
+  // 表单即组（g-form-N）的出现/变化不改变 form_revision（协议 staleness 判定不受 T15 影响）
   const tokens = fields.map(
     (f) => `${f.locator.strategy}::${f.locator.selector}::${f.label}::${f.control.type}`,
   );
