@@ -1,0 +1,95 @@
+// T18c-① 页面身份预绑定（docs/implementation-plan.md T18c，2026-11-08 教育经历实测）：
+// 编辑态表单的组↔记录绑定此前由后端建议，但协议 §5 隐私红线不上传页面已有值
+//（CurrentValue 只传状态枚举），后端永远看不见「这张卡是哪条记录」——其建议只能来自
+// 组内已 resolved 值（未绑定时即确定性默认记录），恒命中默认记录自身（自我印证），
+// 多组场景还会把同一默认记录绑给每个新组（硕士卡被本科数据覆盖的根因，见 T18c-②）。
+// 页面真实身份值只在面板本地可得（ParsedField.current_value），记录标签经
+// AR_LIST_RECORDS / AR_RESOLVE 回传（RecordSummary.label）→ 身份识别必须在面板做：
+// 身份字段（学校名称/公司名称等）的页面值与同区段记录标签做归一化包含匹配，
+// 唯一命中 → 作为该组绑定（bindings[gid]=recordId）随首轮 AR_RESOLVE 回传
+//（groups[].bound_record_id 协议参数早已存在，无协议变更），依据文案入 identityBases
+// 供绑定区「建议依据」展示。
+// 隐私边界：本模块是纯函数，只在面板内存中比较页面值与记录标签；上报后端的只有
+// recordId（绑定向导所需），页面原值与记录匹配过程不出本模块、不上行。
+// 红线：不读密码框/验证码/隐藏域（调用方只传解析器产出的 ParsedField）；不做网络请求。
+
+import type { ParsedField } from '../parser/types';
+import type { RecordSummary } from '../messaging';
+
+/** 组↔记录身份建议：recordId=建议绑定的资料记录；basis=「建议依据」展示文案 */
+export interface IdentitySuggestion {
+  recordId: string;
+  basis: string;
+}
+
+/** 可识别「这段对应哪条记录」的身份字段名（label trim 后精确 ∈ 集合才算）。
+ *  教育（学校名称/毕业院校/院校）+ 工作/实习（公司名称/单位名称/公司全称/工作单位/供职单位）；
+ *  「学历」等非身份字段不入集（防学历层次值把组误绑到同名记录）。 */
+export const IDENTITY_LABELS: ReadonlySet<string> = new Set([
+  '学校名称',
+  '毕业院校',
+  '院校',
+  '公司名称',
+  '单位名称',
+  '公司全称',
+  '工作单位',
+  '供职单位',
+]);
+
+/** 身份文本归一化：NFKC（全半角）→ 去全部空白 → trim（大小写对中文无感，保持保守不折叠） */
+export function normalizeIdentityText(text: string): string {
+  return (text ?? '').normalize('NFKC').replace(/\s+/g, '').trim();
+}
+
+/**
+ * 组↔记录身份预绑定建议（纯函数）。
+ * - 按 groupId 分组（无 groupId 的字段跳过）；组 section = 组内字段 section（T18 标注）
+ *   非空值的唯一值——无标注或有多个区段值 → 该组跳过（宁缺毋滥，绝不盲绑）。
+ * - 身份字段 = 组内第一个 label(trim) ∈ IDENTITY_LABELS 且 current_value 非空非 null 的字段。
+ * - 匹配：normalize(页面值) 与 normalize(记录标签) 双向包含（任一包含另一即命中）；
+ *   页面值归一化后长度 < 4 不参与（防「无」「--」等占位文本误绑）。
+ * - 候选 = 该组 section 的全部资料记录；恰好 1 条命中 → 建议；0 或 ≥2 条 → 无建议
+ *   （保持未绑定，由用户在绑定下拉手选）。
+ */
+export function suggestIdentityBindings(
+  fields: ParsedField[],
+  records: RecordSummary[],
+): Record<string, IdentitySuggestion> {
+  const out: Record<string, IdentitySuggestion> = {};
+  const byGroup = new Map<string, ParsedField[]>();
+  for (const f of fields ?? []) {
+    if (!f.groupId) continue;
+    const members = byGroup.get(f.groupId) ?? [];
+    members.push(f);
+    byGroup.set(f.groupId, members);
+  }
+  for (const [gid, members] of byGroup) {
+    const sections = [
+      ...new Set(members.map((m) => (m.section ?? '').trim()).filter((s) => !!s)),
+    ];
+    if (sections.length !== 1) continue; // 无 T18 标注或多区段值：不做身份预绑定
+    const section = sections[0];
+    const identityField = members.find(
+      (m) =>
+        IDENTITY_LABELS.has((m.label ?? '').trim()) &&
+        m.current_value !== null &&
+        m.current_value !== undefined &&
+        m.current_value.trim() !== '',
+    );
+    if (!identityField) continue;
+    const pageValue = identityField.current_value ?? ''; // find 谓词已保证非空（防御 + TS 收窄）
+    const np = normalizeIdentityText(pageValue);
+    if (np.length < 4) continue; // 「无」「--」等短占位不参与（防误绑）
+    const hits = (records ?? []).filter((r) => {
+      if (r.section !== section) return false;
+      const nr = normalizeIdentityText(r.label ?? '');
+      return nr !== '' && (nr.includes(np) || np.includes(nr));
+    });
+    if (hits.length !== 1) continue; // 0 或多条命中：不猜，留空由用户手选
+    out[gid] = {
+      recordId: hits[0].id,
+      basis: `页面身份「${pageValue}」↔ 记录「${hits[0].label}」`,
+    };
+  }
+  return out;
+}

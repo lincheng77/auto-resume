@@ -37,6 +37,7 @@ import type {
   ResolveResultItem,
 } from '../messaging';
 import type { ParseSummary, ParsedField } from '../parser/types';
+import { suggestIdentityBindings } from './identityBinding';
 import { summaryToYaml } from './yaml';
 
 type View = 'parse' | 'plan' | 'report';
@@ -69,6 +70,11 @@ const missingSaveMode = ref<Record<string, 'once' | 'profile'>>({});
 const chosenCandidate = ref<Record<string, string>>({});
 /** 组绑定：groupId → recordId（'' = 未绑定，走后端默认记录） */
 const bindings = ref<Record<string, string>>({});
+/** T18c-①：面板本地身份预绑定的「建议依据」（groupId → 文案；后端建议恒空后的展示源） */
+const identityBases = ref<Record<string, string>>({});
+/** T18b-②：用户显式取消勾选的 field_id（本大项内持续有效——T12 自动续填轮不得
+ *  重新勾起并写入用户明确不要的字段，事故：勾掉「职位」后被自动续填轮写入） */
+const userUnchecked = ref<Record<string, boolean>>({});
 /** 用户改过绑定/有字段待重新匹配 → 需点「重新匹配」 */
 const bindingsDirty = ref(false);
 /** 待重新匹配的 field_id（ambiguous 已选 / missing 已存资料） */
@@ -152,6 +158,8 @@ async function onSwitchProfile(e: Event): Promise<void> {
   fillItems.value = [];
   reportStats.value = {};
   bindings.value = {};
+  identityBases.value = {}; // T18c-①：换档案 = 新记录集，身份建议依据一并复位
+  userUnchecked.value = {}; // T18b-②：换档案 = 新大项，用户显式取消勾选意图复位
   bindingsDirty.value = false;
   pendingRematch.value = [];
   missingInput.value = {};
@@ -186,6 +194,7 @@ async function load(run: boolean): Promise<void> {
  */
 async function manualReparse(): Promise<void> {
   autoFillRounds = 0;
+  userUnchecked.value = {}; // T18b-②：手动重开一轮 = 新大项（与 autoFillRounds 同生命周期）
   await load(true);
 }
 
@@ -201,6 +210,7 @@ async function manualReparse(): Promise<void> {
  */
 function maybeAutoAdvance(): void {
   autoFillRounds = 0;
+  userUnchecked.value = {}; // T18b-②：面板重开视为新一轮大项（与 autoFillRounds 同生命周期）
   if (needAuth.value || loading.value) return;
   if ((summary.value?.stats.fieldCount ?? 0) > 0) return;
   void autoAdvanceAfterParse();
@@ -282,6 +292,8 @@ async function backToParse(): Promise<void> {
   fillItems.value = [];
   error.value = null;
   bindings.value = {};
+  identityBases.value = {}; // T18c-①：新一轮从建议重建
+  userUnchecked.value = {}; // T18b-②：手动返回解析 = 新大项，用户显式取消勾选意图复位
   bindingsDirty.value = false;
   pendingRematch.value = [];
   autoFillRounds = 0; // T12：手动返回解析 = 新一轮，续填轮次复位
@@ -336,11 +348,18 @@ function applyResolve(res: { resolve: FillResolveResponse; profileId: string; re
   chosenCandidate.value = {};
   pendingRematch.value = [];
   bindingsDirty.value = false;
+  // T18c-①：身份建议依据复位后按当前 summary×records 重推导（与 startResolve 写入值一致，
+  // deterministic 纯函数；保证绑定区「建议依据」在响应应用后的本轮渲染持续可见；
+  // 后端 group_bindings 恒空（T18c-②），本地建议是唯一展示源）
+  identityBases.value = {};
+  const identity = suggestIdentityBindings(summary.value?.fields ?? [], records.value);
+  for (const [gid, s] of Object.entries(identity)) identityBases.value[gid] = s.basis;
   for (const item of res.resolve.results) {
     if (item.status !== 'resolved' || !item.value) continue;
     const field = fieldOf(item.field_id);
-    // 已有值默认保护（不勾选=跳过；勾选=覆盖），空字段默认填写
-    checked.value[item.field_id] = !(field?.current_value ?? '');
+    // 已有值默认保护（不勾选=跳过；勾选=覆盖），空字段默认填写；
+    // T18b-②：用户显式取消勾选的字段在本大项内不再默认勾起（防 T12 自动续填轮重写）
+    checked.value[item.field_id] = !userUnchecked.value[item.field_id] && !(field?.current_value ?? '');
   }
   for (const item of res.resolve.results) {
     if (item.status !== 'missing' || !item.missing_field_key) continue;
@@ -364,9 +383,27 @@ async function startResolve(): Promise<void> {
   resolving.value = true;
   error.value = null;
   bindings.value = {}; // 全新一轮：绑定从建议重新开始
+  identityBases.value = {}; // T18c-①：身份建议依据随之重建
   beginStep('think', '匹配中…'); // 2.2 思考（进度时间线，任务书 目标1）
   try {
-    const res = await requestBackground({ type: 'AR_RESOLVE', summary: summary.value });
+    // T18c-①：records 尚未拉取（扩展重载/新会话直进匹配）时先取一次记录摘要
+    //（guideEmptySectionAdd 同款写法与窄化；身份预绑定需要记录标签做本地匹配）
+    if (!records.value.length) {
+      const res = await requestBackground({ type: 'AR_LIST_RECORDS' });
+      if (res.ok && 'records' in res && Array.isArray(res.records)) records.value = res.records;
+    }
+    // T18c-① 页面身份预绑定：页面身份值只在面板本地可得（协议 §5 不上行），与同区段
+    // 记录标签唯一命中 → 写入 bindings 随首轮 resolve 回传（groups[].bound_record_id）
+    const identity = suggestIdentityBindings(summary.value.fields ?? [], records.value);
+    for (const [gid, s] of Object.entries(identity)) {
+      bindings.value[gid] = s.recordId;
+      identityBases.value[gid] = s.basis;
+    }
+    const res = await requestBackground({
+      type: 'AR_RESOLVE',
+      summary: summary.value,
+      bindings: Object.fromEntries(Object.entries(bindings.value).filter(([, v]) => v)),
+    });
     if (!res.ok) {
       failStep('think', res.error);
       if (!handleAuthError(res.code)) error.value = res.error;
@@ -586,7 +623,12 @@ const bindingRows = computed<BindingRow[]>(() => {
   const rows: BindingRow[] = [];
   const all = resolve.value?.group_bindings ?? [];
   groupOrder.value.forEach((gid, i) => {
-    const suggested = all.find((b) => b.group_id === gid) ?? null;
+    // 后端建议恒空（T18c-②）→ 本地身份预绑定建议（T18c-①）参与 head 排序与「建议依据」展示
+    const suggested =
+      all.find((b) => b.group_id === gid) ??
+      (identityBases.value[gid] && bindings.value[gid]
+        ? { group_id: gid, record_id: bindings.value[gid], match_basis: identityBases.value[gid] }
+        : null);
     const section = groupSectionOf(gid);
     if (!section && !suggested) return; // 非记录区段组（如基本信息组）不出现绑定下拉
     const inSection = section ? records.value.filter((r) => r.section === section) : [];
@@ -610,6 +652,13 @@ const needRematch = computed(() => bindingsDirty.value || pendingRematch.value.l
 
 function onBindingChange(): void {
   bindingsDirty.value = true;
+}
+
+/** T18b-②：resolved 勾选框变更 → 记录/解除用户显式取消勾选（本大项内持续有效） */
+function onResolvedCheck(fieldId: string, e: Event): void {
+  const on = (e.target as HTMLInputElement).checked;
+  if (on) delete userUnchecked.value[fieldId];
+  else userUnchecked.value[fieldId] = true;
 }
 
 function onChooseCandidate(fieldId: string): void {
@@ -743,7 +792,7 @@ async function autoSavePage(): Promise<void> {
 
 const selectedIds = computed<string[]>(() =>
   Object.entries(checked.value)
-    .filter(([, on]) => on)
+    .filter(([id, on]) => on && !userUnchecked.value[id]) // T18b-②：显式取消勾选的字段绝不入选
     .map(([id]) => id),
 );
 
@@ -800,7 +849,8 @@ async function confirmFill(): Promise<void> {
   const values: Record<string, FillValue> = {};
   for (const item of res0.results) {
     if (item.status !== 'resolved' || !item.value) continue;
-    if (!checked.value[item.field_id]) continue;
+    // T18b-②：勾选 + 非用户显式取消 才进入执行集合（values ⊆ selected 的面板侧保证）
+    if (!checked.value[item.field_id] || userUnchecked.value[item.field_id]) continue;
     // content script 只收到本次确认字段的值
     values[item.field_id] = { type: item.value.type, value: item.value.value };
   }
@@ -1140,7 +1190,7 @@ onMounted(() => {
           <!-- resolved：逐项可取消勾选；已有值勾选=覆盖 -->
           <div v-for="item in grouped.resolved" :key="item.field_id" class="ar-field ar-plan-item">
             <label class="ar-check">
-              <input v-model="checked[item.field_id]" type="checkbox" />
+              <input v-model="checked[item.field_id]" type="checkbox" @change="onResolvedCheck(item.field_id, $event)" />
               <span class="ar-label" :title="item.source?.field_key">
                 {{ fieldOf(item.field_id)?.label || '（未命名）' }}
                 <i v-if="fieldOf(item.field_id)?.current_value" class="ar-tag ar-tag-override">覆盖</i>

@@ -62,6 +62,7 @@ competitor-analysis / field-dictionary-draft——已于 2026-11-03 清理，内
 | T16b | 空分区引导（2026-11-08 新站实测）：仅有「添加」无「编辑」的空记录分区，插件 2.0 卡死（findClickableByText(编辑) 失败）。修法：交互式解析 0 字段时，取右侧导航高亮分区名→SECTION_MAP 得 section→该区段档案有记录且页面有「添加」→自动点添加开首表单再走解析；与 T16 共用护栏（cap/防重入）| 待开发 |
 | T18 | 分区上下文匹配（2026-11-08 新站实测）：家庭关系分区的「工作单位/职位」撞 work.company_name/work.position 别名 → 组被误投到 work、绑定下拉只出 work 记录（差点串数据，主会话拦截）。修法：adapter.parse 后处理——激活分区名经 lookupSection 得单 section 时，把该组无 section 字段标上此 section → 协议 groups[].section_candidates=['family'] → 既有 section_scope 消解自动把候选限定在 family.* | 待开发 |
 | T18b | scope 强约束 + 报告失真修复（2026-11-08 实测两缺陷）：①「职位」label 精确层唯一命中 work.position（family.position 走别名层，层级不同 scope 不介入）→ 串值填充。修法：组 section_candidates 唯一时，非该区段的命中一律降级/拒绝（强约束，而非仅同层歧义消解）②勾掉职位行后填充，页面 4 字段全有值但报告只报「已填 1」——执行器报告与实际写入不符，需排查（疑似覆盖/跳过判定时序）| 待开发 |
+| T18c | 页面身份预绑定（2026-11-08 教育经历实测）：编辑态表单的绑定建议自我印证——未绑定组 resolve 值来自默认记录（education 默认规则=毕业且层次最高，硕士在读被排除→默认=本科），建议又拿该值匹配记录→恒建议默认记录；硕士卡险被写成本科数据（学位学士/毕业 2021-06-30）。页面真实身份值（学校名称）按协议 §5 不传后端，后端无法识别 → 修法：①面板本地身份预绑定（ParsedField.current_value × AR_LIST_RECORDS 记录标签，归一化包含匹配唯一命中→作为 bindings 随首轮 resolve 下发，UI 显示「页面身份匹配」依据）②后端删除未绑定组建议（_suggest_group_bindings 恒空，消除自我印证与多组同绑默认记录陷阱）| 待开发 |
 
 验收 = pipeline-spec.md §4.5（个人信息+学习经历两大项：全标记、下拉 options 非空、地址有省清单、YAML 可导出、枚举不改值）。
 

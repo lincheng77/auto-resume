@@ -11,12 +11,21 @@ match_method 取值（协议枚举）：
 - alias：label/aliases 文本命中（精确或归一化；DB 别名命中同样记 alias）
 
 跨区段歧义（如「开始时间」同命中多区段 start_date）由 pipeline 结合组内上下文二次
-消解；FIX-B 起消解过滤下沉到本模块：match_field 的 section_scope 非 None 且首中同层
-多候选时，取各层候选 key 的并集按区段过滤（真实目录里「开始时间」的候选横跨 label 层
-social_practice/training 与 aliases 层 education/work/...，仅过滤首层会使组上下文
-消解对真实页面标签失效），唯一则返回内部标记 match_method="section_scope"、
-confidence="medium"——"section_scope" 不是协议枚举，调用方（pipeline）须映射为
-"alias" 后再入响应；过滤后仍多/空则维持原判定（ambiguous）。None 时行为完全不变。
+消解；FIX-B 起消解过滤下沉到本模块，T18b-①（2026-11-08）升级为强约束：match_field 的
+section_scope 非 None 时，先把所有层（label 精确/别名/槽位/页面选项）候选中
+区段 != section_scope 的命中全部剔除（槽位 key 以「基字段 key:slot:槽 id」带出，按基
+字段 key 的区段判定；key_candidates 层是用户显式选择，不剔除），再走既有分层择优——
+真实目录里「开始时间」的候选横跨 label 层 social_practice/training 与 aliases 层
+education/work/...，仅过滤首层会使组上下文消解对真实页面标签失效，且「职位」在 label
+层唯一命中 work.position、family.position 只在别名层的跨层串值必须被拒。剔除后：
+- 首中层未被剔除影响（层与命中集合原样）→ 原生命中照旧返回原 method/confidence；
+- 胜者因剔除改变（被剔除者本会在更早层胜出/首层歧义被过滤）→ 内部标记
+  match_method="section_scope"、confidence="medium"——"section_scope" 不是协议枚举，
+  调用方（pipeline）须映射为 "alias" 后再入响应；剔除后同层仍多 → 维持 ambiguous；
+- 剔除后无任何候选（原生有命中）→ 内部标记 match_method="section_scope_reject"
+  （同样不是协议枚举），pipeline 映射为 missing 并注明「区段外命中已拒」；原生本就
+  无命中则与无 scope 一致返回 (None, "", "")。
+section_scope 为 None 时行为完全不变。
 
 页面选项并入别名层（T8，2026-11-03，docs/pipeline-spec.md §5 映射预演）：panel 系控件
 （_PAGE_OPTION_CONTROL_TYPES，探针枚举 options 的来源，probe.ts）且 control.options
@@ -397,55 +406,37 @@ def collect_candidates(
     return [k for k, _text in hit[1]]
 
 
-def _pool_keys(tiers) -> list[str]:
-    """各层候选 key 的并集（按层序去重），供 section_scope 过滤。"""
-    out: list[str] = []
-    seen: set[str] = set()
-    for _kind, hits in tiers:
-        for key, _text in hits:
-            if key and key not in seen:
-                seen.add(key)
-                out.append(key)
+def _hit_section(key: str) -> str:
+    """命中 key 的区段：T14/T17 槽位 key（基字段 key:slot:槽 id）按基字段 key 判定。"""
+    base = key.split(":slot:", 1)[0]
+    return base.split(".", 1)[0]
+
+
+def _scoped_tiers(tiers, section_scope: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    """T18b-① 强约束：剔除各区层中区段 != section_scope 的命中（空层丢弃）。
+
+    key_candidates 层（kind="key"）不剔除——那是用户在 ambiguous 候选里的显式选择，
+    组上下文无权否决；其余层（label/alias/norm/slot/页面选项批）一律按区段过滤。
+    """
+    out: list[tuple[str, list[tuple[str, str]]]] = []
+    for kind, hits in tiers:
+        if kind == "key":
+            out.append((kind, list(hits)))
+            continue
+        kept = [(k, t) for k, t in hits if _hit_section(k) == section_scope]
+        if kept:
+            out.append((kind, kept))
     return out
 
 
-def match_field(
-    field,
-    catalog: dict,
-    extra_aliases: dict[str, list[str]] | None = None,
-    section_scope: str | None = None,
-) -> tuple[str | None, str, str]:
-    """匹配一个页面字段。
-
-    extra_aliases（P3.2）：DB 别名 key→aliases，与目录 aliases 同层精确匹配并参与
-    归一化比对；None 时行为与 P2 完全一致（向后兼容）。
-
-    section_scope（FIX-B）：组上下文区段（pipeline 按 section_candidates 唯一 > 组内
-    票选 > None 计算后传入）。仅当首中同层多候选（ambiguous）时生效：取各层候选 key
-    并集按 key.split('.')[0] == section_scope 过滤，唯一则命中——返回内部标记
-    "section_scope"/"medium"（调用方须映射为协议枚举 "alias"）；并集是首层的超集且
-    结果单调：不会改写首层唯一的命中，只在首层过滤无果时由后续层补足。过滤后仍多/空
-    维持原判定。None 时行为完全不变（向后兼容）。
-
-    返回 (field_key | None, match_method, confidence)：
-    - 命中唯一：("education.school_name", "exact_key"|"alias"|"section_scope"|"page_option"|"slot", "high"|"medium")
-      （"section_scope"/"page_option" 为内部标记，不是协议枚举，调用方须映射为 "alias"
-      后再入响应；page_option = 经页面选项文本命中，见模块 docstring T8 段；
-      "slot" 同为内部标记：field_key 以「基字段 key:slot:槽 id」带出槽标记，调用方拆出
-      基字段 key、映射 "alias" 并按槽记录取值，见模块 docstring T14/T17 段）
-    - 歧义（同层多候选且 scope 过滤无果）：(None, "ambiguous", "")
-    - 未命中：(None, "", "")
-    """
-    tiers = _tiers(field, catalog, extra_aliases)
+def _match_hit(tiers, field) -> tuple[str | None, str, str]:
+    """既有分层择优（首中层的原生判定）：scope=None 的原路径，也是 scoped 首中层
+    未被剔除影响时的复用路径（保证原 method/confidence 不变）。"""
     hit = _first_hit(tiers)
     if hit is None:
         return None, "", ""
     kind, hits = hit
     if len(hits) > 1:
-        if section_scope is not None:
-            in_scope = [k for k in _pool_keys(tiers) if k.split(".", 1)[0] == section_scope]
-            if len(in_scope) == 1:
-                return in_scope[0], "section_scope", "medium"
         return None, "ambiguous", ""
     key = hits[0][0]
     if kind == "key":
@@ -461,3 +452,54 @@ def match_field(
     if _via_page_option(field, hits):
         return key, "page_option", "medium"  # 页面选项归一化命中：规则等级降为 medium
     return key, "alias", "medium"  # 归一化命中：规则等级降为 medium
+
+
+def match_field(
+    field,
+    catalog: dict,
+    extra_aliases: dict[str, list[str]] | None = None,
+    section_scope: str | None = None,
+) -> tuple[str | None, str, str]:
+    """匹配一个页面字段。
+
+    extra_aliases（P3.2）：DB 别名 key→aliases，与目录 aliases 同层精确匹配并参与
+    归一化比对；None 时行为与 P2 完全一致（向后兼容）。
+
+    section_scope（FIX-B → T18b-① 强约束）：组上下文区段（pipeline 按
+    section_candidates 唯一 > 组内票选 > None 计算后传入）。非 None 时先把各文本层
+    （label/alias/norm/slot/页面选项批；key_candidates 层除外）中区段外的命中全部
+    剔除（槽位按基字段 key 的区段判定），再做既有分层择优：
+    - 首中层未被剔除影响 → 原生判定（原 method/confidence，走 _match_hit）；
+    - 胜者因剔除改变 → ("family.position", "section_scope", "medium") 形态的内部标记
+      （调用方须映射为协议枚举 "alias"）；剔除后同层仍多 → ambiguous；
+    - 剔除后无任何候选且原生有命中 → (None, "section_scope_reject", "")——内部标记，
+      pipeline 映射为 missing 并注明「区段外命中已拒（组区段=<scope>）」；
+    - 原生本就无命中 → (None, "", "")，与无 scope 一致。
+    None 时行为完全不变（向后兼容）。
+
+    返回 (field_key | None, match_method, confidence)：
+    - 命中唯一：("education.school_name", "exact_key"|"alias"|"section_scope"|"page_option"|"slot", "high"|"medium")
+      （"section_scope"/"page_option" 为内部标记，不是协议枚举，调用方须映射为 "alias"
+      后再入响应；page_option = 经页面选项文本命中，见模块 docstring T8 段；
+      "slot" 同为内部标记：field_key 以「基字段 key:slot:槽 id」带出槽标记，调用方拆出
+      基字段 key、映射 "alias" 并按槽记录取值，见模块 docstring T14/T17 段）
+    - 歧义（同层多候选且 scope 过滤无果）：(None, "ambiguous", "")
+    - 区段外全拒 / 未命中：(None, "section_scope_reject"|"", "")
+    """
+    tiers = _tiers(field, catalog, extra_aliases)
+    if section_scope is None:
+        return _match_hit(tiers, field)
+    # T18b-①：先剔除区段外命中，再做既有分层择优
+    base = _first_hit(tiers)
+    scoped = _scoped_tiers(tiers, section_scope)
+    hit = _first_hit(scoped)
+    if hit is None:
+        if base is None:
+            return None, "", ""  # 原生无命中：与无 scope 一致
+        return None, "section_scope_reject", ""  # 原生命中全在区段外：拒绝（missing 路径）
+    if base is not None and hit == base:
+        return _match_hit(tiers, field)  # 首中层未被剔除影响：原生 method/confidence 不变
+    kind, hits = hit
+    if len(hits) > 1:
+        return None, "ambiguous", ""  # 剔除后同层仍多：维持歧义
+    return hits[0][0], "section_scope", "medium"  # 胜者因剔除改变：组上下文消解

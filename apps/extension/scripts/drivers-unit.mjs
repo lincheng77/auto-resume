@@ -28,6 +28,9 @@
 //   - zhaopin-campus.ts  parse 分区上下文标注（T18，jsdom：激活「家庭关系」→ 空 section 字段补
 //                        family、fieldset legend 既有 section 不覆盖、多候选（个人信息）/无激活项
 //                        不标注、form_revision 不含 section）
+//   - fill/executor.ts  执行器报告一致性（T18b-②，jsdom：values ⊆ selected 契约下勾 3 漏 1
+//                        → 未勾字段不写入且 items 无该字段；全选 4 → 恰 4 条 filled；
+//                        values 误含未勾字段 → skipped 不写 DOM；消失字段 → stale 不丢项）
 // DOM 交互部分（openPanelSelect / fillAutocomplete / fillDateInput / fillRegionCascade / enterEdit /
 // probeFieldCapabilities 的开弹层流程等）是依赖真实浏览器事件时序与布局的薄壳，按任务书不做 DOM 单测，
 // 由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations /
@@ -65,6 +68,7 @@ const zhaopin = await build('src/adapters/zhaopin-campus.ts', 'zhaopin-campus.un
 const probe = await build('src/parser/probe.ts', 'probe.unit.mjs');
 const marks = await build('src/parser/marks.ts', 'marks.unit.mjs');
 const generic = await build('src/parser/generic.ts', 'generic.unit.mjs'); // T15 表单即组回归
+const executor = await build('src/fill/executor.ts', 'executor.unit.mjs'); // T18b-② 报告一致性
 
 // jsdom 环境（仅用于 probe 纯提取函数的弹层片段构造；无布局，提取函数按结构过滤、不做可见性判定）
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -1014,6 +1018,124 @@ if (typeof origGetClientRects === 'function') {
 }
 
 // ---------------------------------------------------------------------------
+// 11) T18b-② 执行器报告一致性（executeFill，2026-11-08 智联新站实测：勾 3 报 1 写 4）
+//     面板契约（App.vue confirmFill）：values ⊆ selected——values 只含勾选字段的值。
+//     执行器不变式：items 与「实际尝试写入的字段」一一对应（values 的每字段恰好一条
+//     filled/skipped/failed/stale）；selected 外字段：values 不含 → 不写入且无 item；
+//     values 误含未勾字段 → skipped「用户取消勾选」且不写 DOM（防御路径）。
+//     jsdom 直测 DOM 写入与 items 集合（text 控件走 native 驱动）。
+// ---------------------------------------------------------------------------
+{
+  // native 驱动用裸 document 与 instanceof/Event 判据：切到 jsdom 文档与 realm（用例自清理）
+  const execRealDocument = globalThis.document;
+  const execRealEvent = globalThis.Event; // node 内置 Event（undici）在 jsdom 元素上 dispatch 会抛
+  globalThis.document = domDocument;
+  globalThis.Event = dom.window.Event;
+  globalThis.HTMLInputElement = dom.window.HTMLInputElement;
+  globalThis.HTMLTextAreaElement = dom.window.HTMLTextAreaElement;
+  globalThis.HTMLSelectElement = dom.window.HTMLSelectElement;
+
+  const FILL_LABELS = ['称谓', '姓名', '工作单位', '职位'];
+  const buildFillDom = () => {
+    const root = domDocument.createElement('div');
+    root.id = 'fill-exec-root';
+    root.innerHTML = FILL_LABELS.map(
+      (l, i) =>
+        `<div class="el-form-item"><label for="fx-${i + 1}">${l}</label><input id="fx-${i + 1}" type="text" /></div>`,
+    ).join('');
+    domDocument.body.appendChild(root);
+    return root;
+  };
+  const execField = (i) => ({
+    fieldId: `f-fill-${i}`,
+    label: FILL_LABELS[i - 1],
+    keyCandidates: [],
+    control: { type: 'text', required: false },
+    locator: { strategy: 'css', selector: `#fx-${i}`, framePath: [] },
+    current_value: null,
+    labelSource: 'id',
+  });
+  const execDescriptors = () => [execField(1), execField(2), execField(3), execField(4)];
+  const execResult = (i, v) => ({ field_id: `f-fill-${i}`, status: 'resolved', value: { type: 'string', value: v } });
+  const baseOpts = (selected) => ({
+    skipNonEmpty: true,
+    selected: new Set(selected),
+    overrides: new Set(),
+    adhocValues: new Map(),
+  });
+
+  // A) 面板契约（values ⊆ selected）：勾 3 漏 1（「职位」未勾）→ 未勾字段不写入、items 无该字段
+  {
+    const root = buildFillDom();
+    const items = await executor.executeFill(
+      execDescriptors(),
+      [execResult(1, '父亲'), execResult(2, '王小明'), execResult(3, '国网河南电力')],
+      baseOpts(['f-fill-1', 'f-fill-2', 'f-fill-3']),
+    );
+    eq('T18b-② A 勾 3 → items 恰 3 条（与尝试写入一一对应）', items.length, 3);
+    eq('T18b-② A items = values（无未勾字段条目）', items.map((x) => x.field_id).sort(), [
+      'f-fill-1',
+      'f-fill-2',
+      'f-fill-3',
+    ]);
+    check('T18b-② A 3 条全部 filled（verified=真实回读）', items.every((x) => x.status === 'filled' && x.verified === true));
+    eq('T18b-② A 未勾字段「职位」未被写入', domDocument.getElementById('fx-4').value, '');
+    check('T18b-② A 勾选字段已写入', ['fx-1', 'fx-2', 'fx-3'].every((id) => domDocument.getElementById(id).value !== ''));
+    domDocument.body.removeChild(root);
+  }
+
+  // B) 4 字段全选 → 恰 4 条 items（每字段恰好一条 filled）
+  {
+    const root = buildFillDom();
+    const items = await executor.executeFill(
+      execDescriptors(),
+      [execResult(1, '父亲'), execResult(2, '王小明'), execResult(3, '国网河南电力'), execResult(4, 'Java全栈开发工程师')],
+      baseOpts(['f-fill-1', 'f-fill-2', 'f-fill-3', 'f-fill-4']),
+    );
+    eq('T18b-② B 全选 4 → items 恰 4 条', items.length, 4);
+    check('T18b-② B 4 条全部 filled', items.every((x) => x.status === 'filled' && x.verified === true));
+    eq('T18b-② B 第 4 字段已写入', domDocument.getElementById('fx-4').value, 'Java全栈开发工程师');
+    domDocument.body.removeChild(root);
+  }
+
+  // C) 防御：values 误含未勾字段（⊆ 契约被破坏时）→ skipped「用户取消勾选」且不写 DOM
+  {
+    const root = buildFillDom();
+    const items = await executor.executeFill(
+      execDescriptors(),
+      [execResult(1, '父亲'), execResult(4, 'Java全栈开发工程师')],
+      baseOpts(['f-fill-1']),
+    );
+    eq('T18b-② C items 恰 2 条（values 每字段恰好一条）', items.length, 2);
+    const f4 = items.find((x) => x.field_id === 'f-fill-4');
+    eq('T18b-② C 未勾字段 skipped 且原因=用户取消勾选', [f4?.status, f4?.reason], ['skipped', '用户取消勾选']);
+    eq('T18b-② C 未勾字段未被写入', domDocument.getElementById('fx-4').value, '');
+    domDocument.body.removeChild(root);
+  }
+
+  // D) stale：values 引用已从 DOM 消失的字段 → 恰一条 stale（报告完整性，不静默丢项）
+  {
+    const root = buildFillDom();
+    const items = await executor.executeFill(
+      execDescriptors(),
+      [execResult(1, '父亲'), execResult(5, '幽灵字段')],
+      baseOpts(['f-fill-1', 'f-fill-5']),
+    );
+    eq('T18b-② D items 恰 2 条', items.length, 2);
+    const f5 = items.find((x) => x.field_id === 'f-fill-5');
+    eq('T18b-② D 消失字段 → stale', f5?.status, 'stale');
+    domDocument.body.removeChild(root);
+  }
+
+  globalThis.document = execRealDocument;
+  if (execRealEvent === undefined) delete globalThis.Event;
+  else globalThis.Event = execRealEvent;
+  delete globalThis.HTMLInputElement;
+  delete globalThis.HTMLTextAreaElement;
+  delete globalThis.HTMLSelectElement;
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -1022,6 +1144,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

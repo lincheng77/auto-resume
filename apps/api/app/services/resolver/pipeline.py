@@ -6,17 +6,18 @@ P2.3 起支持组↔记录绑定（adapter-guide.md §4.3）：
 - 消费 req.groups[].bound_record_id：组内记录区段字段整组从绑定记录取值（禁止跨记录拼接）；
   绑定不存在/不属于该用户时忽略并回退确定性默认记录（education 取毕业且层次最高者，
   其余取 sort_order 第一条）。
-- group_bindings 建议算法：对未绑定组，用组内已 resolved 的学校/公司名
-  （education.school_name / work.company_name / internship.company_name）与资料各记录同名值
-  做"包含匹配"（精确一致加分更高）+ 组内 start/end 与记录区间重叠加分 + 学历层次一致加分；
-  组内没有已 resolved 的名称值时不给建议（返回空，由用户在面板手选）。
-  注：协议 §5 隐私边界不上传页面已有值，组内"已 resolved 的名称值"来自 resolver 对该组的
-  实际取值（未绑定时即默认记录），因此建议通常落在默认记录上，用户可在面板调整。
-跨区段歧义用组内上下文消解（FIX-B 下沉到匹配层）：先按两遍结构第一遍无 scope 匹配并
-统计组内区段投票，第二遍对组内字段以 section_scope 重判——scope 取值优先级：
-req.groups[].section_candidates 唯一 > 组内票选区段 > None；match_field 内部完成
-「歧义候选按区段过滤」并返回内部标记 section_scope（本模块映射为协议枚举 alias 并写
-消解原因），scope=None 的字段行为与原来完全一致。
+- group_bindings 建议恒为空数组（T18c-②，2026-11-08）：组↔记录绑定建议改由插件面板
+  本地完成（页面身份值 × 记录标签的归一化包含匹配，apps/extension/src/panel/
+  identityBinding.ts，随首轮 resolve 以 bindings 回传）。协议 §5 隐私边界不上传页面
+  已有值，后端对未绑定组无法识别"这段是哪条记录"，其建议只能来自组内已 resolved 值
+  （未绑定时即确定性默认记录）——恒命中默认记录自身（自我印证），多组场景还会把同一
+  默认记录重复绑给每个新组，故后端不再对未绑定组出建议；未绑定组的取值仍走默认记录。
+跨区段歧义用组内上下文消解（FIX-B 下沉到匹配层，T18b-① 升级为强约束）：先按两遍结构
+第一遍无 scope 匹配并统计组内区段投票，第二遍对组内字段以 section_scope 重判——scope
+取值优先级：req.groups[].section_candidates 唯一 > 组内票选区段 > None；match_field
+先剔除区段外命中再分层择优，返回内部标记 section_scope（本模块映射为协议枚举 alias
+并写消解原因）或 section_scope_reject（映射为 missing，reason 注明「区段外命中已拒」），
+scope=None 的字段行为与原来完全一致。
 T8（2026-11-03）：match_field 的页面选项命中返回内部标记 page_option（panel 系控件
 options 文本并入匹配层所致），本模块映射为协议枚举 alias 并在 reason 注明「页面选项」
 来源；映射预演（资料值 vs 页面选项归一化精确相等）由 converting 对 enum/dict_ref 的
@@ -57,7 +58,6 @@ from app.services.aliases import effective_aliases
 from app.services.resolver import converting, deriving, matching
 from app.services.resolver.deriving import derive as derive_value
 from app.services.resolver.deriving import derive_age_from_birthdate
-from app.services.resolver.matching import normalize_text
 
 SESSION_TTL_SECONDS = 15 * 60  # 方案有效期
 MAX_FIELDS = 300
@@ -67,13 +67,6 @@ MAX_BODY_BYTES = 256 * 1024
 
 # 非 record 区段（profile JSON 直存）：key 前缀 → profile 上的 JSON 列
 PROFILE_JSON_SECTIONS = {"basics", "intention"}
-
-# 组绑定建议用的"身份名称"字段：区段 → 组内可识别该组对应哪条记录的名称 key
-_NAME_KEYS = {
-    "education": "education.school_name",
-    "work": "work.company_name",
-    "internship": "internship.company_name",
-}
 
 
 def _value_out(catalog_type: str, value) -> ValueOut:
@@ -192,108 +185,6 @@ def _parse_iso_date(value: str) -> date | None:
         return None
 
 
-def _interval_overlap(group_start: str, group_end: str, rec_start: str, rec_end: str) -> bool:
-    """组内 start/end 与记录区间是否有交集（空值按无界处理；任一侧完全无时间信息则不加分）。"""
-    gs, ge = _parse_iso_date(group_start), _parse_iso_date(group_end)
-    rs, re_ = _parse_iso_date(rec_start), _parse_iso_date(rec_end)
-    if gs is None and ge is None:
-        return False
-    if rs is None and re_ is None:
-        return False
-    return (gs or date.min) <= (re_ or date.max) and (rs or date.min) <= (ge or date.max)
-
-
-def _group_section(group, group_votes: dict[str, str]) -> str | None:
-    """组的记录区段：优先组内投票，回退 section_candidates 中唯一的记录区段。"""
-    voted = group_votes.get(group.group_id)
-    if voted:
-        return voted
-    rec_sections = [s for s in group.section_candidates if s and s not in PROFILE_JSON_SECTIONS]
-    return rec_sections[0] if len(rec_sections) == 1 else None
-
-
-def _suggest_group_bindings(
-    req: FillResolveRequest,
-    records: list[ResumeRecord],
-    results: list[ResolveResultItem],
-    bound: dict[str, ResumeRecord],
-    group_votes: dict[str, str],
-) -> list[GroupBinding]:
-    """组↔记录绑定建议（P2.3）。已带有效绑定的组不再建议；无把握返回空由用户手选。"""
-    field_group = {f.field_id: f.group_id for f in req.fields}
-    bindings: list[GroupBinding] = []
-    for group in req.groups:
-        if group.group_id in bound:
-            continue  # 用户绑定权威（已消费），不再出建议
-        section = _group_section(group, group_votes)
-        name_key = _NAME_KEYS.get(section or "")
-        if not name_key:
-            continue
-        group_results = [
-            r
-            for r in results
-            if r.status == "resolved" and r.source is not None and r.value is not None
-            and field_group.get(r.field_id) == group.group_id
-        ]
-        # 组内已 resolved 的学校/公司名（未绑定时取值来自默认记录，见模块 docstring 注）
-        name_val = next(
-            (str(r.value.value).strip() for r in group_results if r.source.field_key == name_key), ""
-        )
-        if not name_val:
-            continue
-        start_val = next(
-            (str(r.value.value) for r in group_results if r.source.field_key == f"{section}.start_date"), ""
-        )
-        end_val = next(
-            (str(r.value.value) for r in group_results if r.source.field_key == f"{section}.end_date"), ""
-        )
-        # 学历层次：取组内 education_level 来源记录的原始值（resolved 值是枚举转换后的选项值）
-        level_val = None
-        level_result = next(
-            (r for r in group_results if r.source.field_key == "education.education_level" and r.source.record_id),
-            None,
-        )
-        if level_result is not None:
-            level_record = next((r for r in records if r.id == level_result.source.record_id), None)
-            if level_record is not None:
-                level_val = (level_record.content_json or {}).get("education.education_level")
-
-        best: tuple[int, ResumeRecord, list[str]] | None = None
-        for record in (r for r in records if r.section == section):
-            content = record.content_json or {}
-            score = 0
-            parts: list[str] = []
-            rec_name = str(content.get(name_key) or "").strip()
-            if rec_name:
-                if normalize_text(rec_name) == normalize_text(name_val):
-                    score += 12
-                    parts.append(f"名称「{name_val}」与记录一致")
-                elif normalize_text(name_val) in normalize_text(rec_name) or normalize_text(rec_name) in normalize_text(name_val):
-                    score += 10
-                    parts.append(f"名称「{name_val}」与记录「{rec_name}」包含匹配")
-            if _interval_overlap(
-                start_val, end_val,
-                str(content.get(f"{section}.start_date") or ""), str(content.get(f"{section}.end_date") or ""),
-            ):
-                score += 3
-                parts.append("时间线重叠")
-            if level_val and content.get("education.education_level") == level_val:
-                score += 2
-                parts.append(f"学历层次「{level_val}」一致")
-            if best is None or score > best[0]:
-                best = (score, record, parts)
-        if best is not None and best[0] > 0:
-            _score, record, parts = best
-            bindings.append(
-                GroupBinding(
-                    group_id=group.group_id,
-                    record_id=record.id,
-                    match_basis=f"{section}, index {group.index} ↔ " + "、".join(parts),
-                )
-            )
-    return bindings
-
-
 # ---------------------------------------------------------------------------
 # T14/T17 前缀槽位（matching.SLOT_TABLE 命中后的值侧）：槽 → 槽记录 → 槽值
 # ---------------------------------------------------------------------------
@@ -406,6 +297,13 @@ def _build_result(
     if method == "section_scope":
         context_reason = f"组内上下文消解：按组上下文区段 {scope} 唯一命中"
         method = "alias"
+    # T18b-①：强约束拒绝——区段外命中已被匹配层全部剔除（内部标记 → missing，如实注明）
+    if method == "section_scope_reject":
+        return ResolveResultItem(
+            field_id=field.field_id,
+            status="missing",
+            reason=f"区段外命中已拒（组区段={scope}）：标签「{label}」的匹配候选均不在该组区段内",
+        )
     # T8：页面选项命中（panel 系控件 options 文本作为额外别名候选）同为内部标记
     # → 映射回协议枚举 alias，reason 注明「页面选项」来源（docs/pipeline-spec.md §5）
     if method == "page_option":
@@ -572,7 +470,11 @@ def resolve_pipeline(db: Session, user: User, profile_id: str, req: FillResolveR
         _build_result(field, catalog, catalog_by_key, profile, records, group_scopes, bound, extra_aliases)
         for field in req.fields
     ]
-    group_bindings = _suggest_group_bindings(req, records, results, bound, group_votes)
+    # T18c-②（2026-11-08）：后端不再对未绑定组出绑定建议——协议 §5 不上传页面已有值，
+    # 后端建议只能命中确定性默认记录（自我印证），多组场景还会把同一默认记录绑给每个新组。
+    # 组↔记录绑定由插件面板本地完成（页面身份匹配），随 req.groups[].bound_record_id 回传。
+    # GroupBinding schema 类型保留（协议不变，前端兼容），值恒为空数组。
+    group_bindings: list[GroupBinding] = []
 
     truncated = sum(1 for f in req.fields if f.control.options_truncated)
     warnings = [f"{truncated} 个字段选项列表被截断"] if truncated else []

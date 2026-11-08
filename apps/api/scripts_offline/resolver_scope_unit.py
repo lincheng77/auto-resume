@@ -1,14 +1,22 @@
-"""FIX-B 离线单测（无 DB 依赖）：跨区段别名的组内上下文消解（section_scope）。
+"""FIX-B + T18b-①/T18c-② 离线单测（无 DB 依赖）：组内上下文区段强约束（section_scope）。
 
-任务书四场景：
+FIX-B 四场景（T18b-① 升级为强约束后的语义）：
 ① 组 section_candidates=[education] 时「开始时间」→ education.start_date resolved；
 ② 无组上下文时仍 ambiguous；
 ③ votes 生效路径（组内先有学校字段命中 education，再看开始时间）；
-④ scope 过滤后为空回退原判定（ambiguous）。
+④ scope 区段在候选中无命中 → 区段外命中全部剔除 → 无命中（missing 路径，
+   reason 注明「区段外命中已拒」——强约束语义，不再回退 ambiguous）。
 
-另覆盖：scope 对唯一命中无干扰 / 过滤后仍多回退 / section_candidates 优先级高于票选 /
-未声明 group 退回票选（与原 P2.3 行为对齐）/ 真实字段目录（apps/api/data/field-catalog.json）
-上的动机场景回归。
+另覆盖：section_candidates 优先级高于票选 / 未声明 group 退回票选（与原 P2.3 行为对齐）/
+真实字段目录（apps/api/data/field-catalog.json）上的动机场景回归。
+Part E（T18b-①+T18c-②，2026-11-08）：
+a. scope=family、label「职位」：label 层唯一命中 work.position 被剔除 → 别名层
+   family.position 胜出（section_scope/medium；端到端映射 alias、取值来自 family 记录）；
+b. scope=education、label「年级排名」教育区内无候选 → section_scope_reject → missing
+   且 reason 含「区段外命中已拒（组区段=education）」；
+c. 无 scope 时「职位」仍命中 work.position（回归保护）；
+d. pipeline 端到端（打桩 DB）：两个未绑定 education 组的 resolve 请求 → 响应
+   group_bindings == []（T18c-② 删除 _suggest_group_bindings 后恒空）。
 
 运行：`python apps/api/scripts_offline/resolver_scope_unit.py`（本地无 pydantic/fastapi/
 sqlalchemy/argon2 时逐项打桩——纯函数与 _build_result 不触 ORM 不建引擎；装有依赖的
@@ -74,6 +82,22 @@ except ModuleNotFoundError:
             def __init__(self, **kw):
                 for k, v in kw.items():
                     setattr(self, k, v)
+
+            def model_dump(self, mode="json", **_kw):
+                """Part E 端到端（resolve_pipeline 落库摘要）所需的最小 model_dump。"""
+
+                def conv(v):
+                    if isinstance(v, _M):
+                        return {k: conv(x) for k, x in vars(v).items()}
+                    if isinstance(v, (list, tuple)):
+                        return [conv(x) for x in v]
+                    if isinstance(v, dict):
+                        return {k: conv(x) for k, x in v.items()}
+                    if isinstance(v, (str, int, float, bool)) or v is None:
+                        return v
+                    return str(v)  # datetime 等
+
+                return conv(self)
 
         mod = types.ModuleType("app.schemas.fill")
         for n in (
@@ -201,25 +225,25 @@ check("A2 scope=education：命中 education.start_date（section_scope/medium�
       matching.match_field(make_field("f1", "开始时间"), MC_MAIN, None, "education"),
       ("education.start_date", "section_scope", "medium"))
 
-# A3 scope 对唯一命中无干扰（单候选不经过滤分支）
-check("A3 scope 不影响唯一命中",
+# A3 T18b-① 强约束：区段外唯一命中不再「无干扰」——剔除后区内无候选 → 拒绝（missing 路径）
+check("A3 强约束：scope=work 时「学校名称」区段外唯一命中被拒",
       matching.match_field(make_field("f1", "学校名称"), MC_MAIN, None, "work"),
-      ("education.school_name", "alias", "high"))
+      (None, "section_scope_reject", ""))
 
-# A4 ④ 匹配层：scope 区段在候选并集中无命中 → 维持原判定 ambiguous
-check("A4 scope 过滤后为空：回退 ambiguous",
+# A4 ④ 匹配层：scope 区段在候选并集中无命中 → 区段外全剔除 → 拒绝（不再回退 ambiguous）
+check("A4 强约束：scope=work 无区内候选 → section_scope_reject",
       matching.match_field(make_field("f1", "开始时间"), MC_NO_WORK_ALIAS, None, "work"),
-      (None, "ambiguous", ""))
+      (None, "section_scope_reject", ""))
 
 # A5 ④' scope 过滤后仍多（同区段两个候选）→ 维持原判定 ambiguous
 check("A5 scope 过滤后仍多：维持 ambiguous",
       matching.match_field(make_field("f1", "开始时间"), MC_MULTI_IN_SCOPE, None, "education"),
       (None, "ambiguous", ""))
 
-# A6 scope 区段不存在 → 维持原判定
-check("A6 scope 区段不在候选内：ambiguous",
+# A6 scope 区段不存在于候选 → 区段外全拒（T18b-① 强约束）
+check("A6 scope 区段不在候选内：section_scope_reject",
       matching.match_field(make_field("f1", "开始时间"), MC_MAIN, None, "basics"),
-      (None, "ambiguous", ""))
+      (None, "section_scope_reject", ""))
 
 # A7 collect_candidates 口径不变（首中同层全部候选，供 ambiguous 候选展示）
 check("A7 collect_candidates 向后兼容（首层候选）",
@@ -307,14 +331,14 @@ check("C3 ③ 开始时间经票选消解 resolved",
       ("resolved", "education.start_date", "medium"))
 check("C3 ③ scopes 来源为票选", scopes3, {"g1": "education"})
 
-# C4 ④ 端到端：scope=work 但候选并集中无 work → 回退 ambiguous 并列出候选
+# C4 ④ 端到端：scope=work 但候选并集中无 work → 区段外命中已拒 → missing（如实注明）
 scopes4 = pipeline._group_match_scopes(
     types.SimpleNamespace(groups=[_G("g1", ["work"])], fields=[f_start]), {}
 )
 item4 = _build(f_start, MC_NO_WORK_ALIAS, scopes4)
-check("C4 ④ scope 过滤为空回退 ambiguous（候选 3 个）",
-      (item4.status, len(item4.candidates)),
-      ("ambiguous", 3))
+check("C4 ④ 区段外全拒 → missing（无 missing_field_key，不误导补录）",
+      (item4.status, getattr(item4, "missing_field_key", None)), ("missing", None))
+check("C4 ④ reason 注明区段与拒绝语义", "区段外命中已拒（组区段=work）" in (item4.reason or ""), True)
 
 # C5 优先级：section_candidates 唯一 > 票选（票选 education，组声明 work）
 req5 = types.SimpleNamespace(groups=[_G("g1", ["work"])], fields=[f_school, f_start])
@@ -373,10 +397,10 @@ check("D4 真实目录 scope=training",
       matching.match_field(make_field("f1", "开始时间"), REAL, None, "training"),
       ("training.start_date", "section_scope", "medium"))
 
-# D5 scope 区段无候选 → ambiguous
-check("D5 真实目录 scope=basics：ambiguous",
+# D5 scope 区段无候选 → 区段外全拒（T18b-① 强约束）
+check("D5 真实目录 scope=basics：section_scope_reject",
       matching.match_field(make_field("f1", "开始时间"), REAL, None, "basics"),
-      (None, "ambiguous", ""))
+      (None, "section_scope_reject", ""))
 
 # D6 真实目录端到端 votes 路径（学校字段先命中教育区段）
 f_rschool = make_field("fr-school", "学校名称", "g1")
@@ -388,6 +412,186 @@ item_d = _build(f_rstart, REAL, scopes_d)
 check("D6 真实目录 votes 路径端到端 resolved",
       (votes_d, item_d.status, item_d.source.field_key, item_d.confidence),
       ({"g1": "education"}, "resolved", "education.start_date", "medium"))
+
+# ===========================================================================
+# Part E. T18b-① 跨层串值强约束 + T18c-② 未绑定组建议恒空（2026-11-08）
+# ===========================================================================
+
+# E 批用迷你目录：复刻真实目录的「职位」形态——work.position label=「职位」（label 精确
+# 层唯一命中），family.position 只在别名层（层级不同）；「年级排名」仅 work 区段有候选。
+MC_POS = {
+    "sections": [
+        {
+            "id": "work",
+            "fields": [
+                {"key": "work.position", "label": "职位", "aliases": ["职务", "岗位"]},
+                {"key": "work.grade_rank", "label": "年级排名"},
+            ],
+        },
+        {
+            "id": "family",
+            "fields": [
+                {"key": "family.position", "label": "成员职务", "aliases": ["职位"]},
+            ],
+        },
+    ]
+}
+
+# E-a 匹配层：scope=family 时 label 层的 work.position 被剔除 → 别名层 family.position 胜出
+check("E-a scope=family：「职位」跨层命中 family.position（section_scope/medium）",
+      matching.match_field(make_field("e-a", "职位", control_type="text"), MC_POS, None, "family"),
+      ("family.position", "section_scope", "medium"))
+
+# E-b 匹配层：scope=education、教育区内无「年级排名」候选 → 区段外全拒
+check("E-b scope=education：「年级排名」无区内候选 → section_scope_reject",
+      matching.match_field(make_field("e-b", "年级排名", control_type="text"), MC_POS, None, "education"),
+      (None, "section_scope_reject", ""))
+
+# E-c 无 scope 回归保护：「职位」仍命中 work.position（alias/high，行为不变）
+check("E-c 无 scope：「职位」仍命中 work.position",
+      matching.match_field(make_field("e-c", "职位", control_type="text"), MC_POS),
+      ("work.position", "alias", "high"))
+
+# E-a' 端到端：家族组「职位」取值来自 family 记录（不再串用 work 记录的值）
+_WORK_POS_REC = types.SimpleNamespace(
+    id="rec-work-pos", profile_id="p1", section="work", sort_order=0,
+    content_json={"work.position": "Java全栈开发工程师"},
+)
+_FAMILY_POS_REC = types.SimpleNamespace(
+    id="rec-family-pos", profile_id="p1", section="family", sort_order=0,
+    content_json={"family.position": "工程师"},
+)
+_pos_item = pipeline._build_result(
+    make_field("e-a2", "职位", group_id="g1", control_type="text"),
+    MC_POS, _by_key(MC_POS), PROFILE, [_WORK_POS_REC, _FAMILY_POS_REC],
+    {"g1": "family"}, {}, None,
+)
+check("E-a' 端到端 resolved family.position",
+      (_pos_item.status, _pos_item.source.field_key), ("resolved", "family.position"))
+check("E-a' match_method 映射协议枚举 alias、中置信",
+      (_pos_item.source.match_method, _pos_item.confidence), ("alias", "medium"))
+check("E-a' 值取自 family 记录（不串 work 值）",
+      (_pos_item.source.record_id, _pos_item.value.value), ("rec-family-pos", "工程师"))
+check("E-a' 消解原因写入", "组内上下文消解" in (_pos_item.source.reason or ""), True)
+
+# E-b' 端到端：missing 且 reason 注明「区段外命中已拒（组区段=education）」
+_rej_item = pipeline._build_result(
+    make_field("e-b2", "年级排名", group_id="g1", control_type="text"),
+    MC_POS, _by_key(MC_POS), PROFILE, [_WORK_POS_REC, _FAMILY_POS_REC],
+    {"g1": "education"}, {}, None,
+)
+check("E-b' 端到端 missing（无 missing_field_key）",
+      (_rej_item.status, getattr(_rej_item, "missing_field_key", None)), ("missing", None))
+check("E-b' reason 含「区段外命中已拒（组区段=education）」",
+      "区段外命中已拒（组区段=education）" in (_rej_item.reason or ""), True)
+
+# E-d pipeline 端到端（T18c-②）：两个未绑定 education 组的 resolve 请求 → group_bindings == []
+# 打桩 DB/目录/别名（真实 resolve_pipeline 逻辑，不触 ORM 不建引擎）。
+class _FakeSelect:
+    """sqlalchemy.select 链式桩：where/order_by 原样返回自身。"""
+
+    def where(self, *_a, **_k):
+        return self
+
+    def order_by(self, *_a, **_k):
+        return self
+
+
+class _FakeResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalar_one_or_none(self):
+        return None  # 无同 request_id 的历史会话
+
+    def scalars(self):
+        return types.SimpleNamespace(all=lambda: list(self._rows))
+
+
+class _FakeDB:
+    def __init__(self, profile, rows):
+        self._profile = profile
+        self._rows = rows
+
+    def get(self, model, pk):
+        return self._profile  # ResumeProfile 主键读取
+
+    def execute(self, _q):
+        return _FakeResult(self._rows)
+
+    def add(self, _obj):
+        return None
+
+    def commit(self):
+        return None
+
+
+class _FakeFillSession:
+    """FillSession ORM 桩：kwargs 直存并带固定 id（resolve_pipeline 落库后回填 session_id）。
+
+    类属性 request_id 供 `FillSession.request_id == req.request_id`（where 实参求值）读取。
+    """
+
+    request_id = ""
+
+    def __init__(self, **kw):
+        self.id = "sess-t18c"
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
+class _FakeResumeRecord:
+    """ResumeRecord ORM 桩：类属性供 where/order_by 实参求值读取。"""
+
+    profile_id = ""
+    section = ""
+    sort_order = 0
+
+
+_orig_load_catalog = pipeline.load_catalog
+_orig_aliases = pipeline.effective_aliases
+_orig_select = pipeline.select
+_orig_session = pipeline.FillSession
+_orig_record = pipeline.ResumeRecord
+pipeline.load_catalog = lambda: MC_MAIN
+pipeline.effective_aliases = lambda *_a, **_k: {}
+pipeline.select = lambda *_a, **_k: _FakeSelect()
+pipeline.FillSession = _FakeFillSession
+pipeline.ResumeRecord = _FakeResumeRecord
+try:
+    _req_edu = types.SimpleNamespace(
+        schema_version=1,
+        request_id="req-t18c-20261108",
+        profile_id="p1",
+        adapter=types.SimpleNamespace(id="generic", version="1"),
+        page=types.SimpleNamespace(host_hint="xiaoyuan.zhaopin.com", document_id="doc-1", form_revision="rev-1",
+                                   application_context=None),
+        groups=[
+            types.SimpleNamespace(group_id="g1", section_candidates=["education"], index=1,
+                                  bound_record_id=None, label_hint=None),
+            types.SimpleNamespace(group_id="g2", section_candidates=["education"], index=2,
+                                  bound_record_id=None, label_hint=None),
+        ],
+        fields=[
+            make_field("e-d-g1-school", "学校名称", "g1"),
+            make_field("e-d-g1-start", "入学时间", "g1"),
+            make_field("e-d-g2-school", "学校名称", "g2"),
+            make_field("e-d-g2-end", "毕业时间", "g2"),
+        ],
+    )
+    _res_edu = pipeline.resolve_pipeline(
+        _FakeDB(PROFILE, RECORDS), types.SimpleNamespace(id="u1"), "p1", _req_edu
+    )
+    check("E-d 响应 group_bindings == []（后端不再对未绑定组出建议）", _res_edu.group_bindings, [])
+    check("E-d 未绑定组字段照常按默认记录 resolved（4/4）",
+          [r.status for r in _res_edu.results], ["resolved", "resolved", "resolved", "resolved"])
+    check("E-d 建议 helper 已删除（防回归）", hasattr(pipeline, "_suggest_group_bindings"), False)
+finally:
+    pipeline.load_catalog = _orig_load_catalog
+    pipeline.effective_aliases = _orig_aliases
+    pipeline.select = _orig_select
+    pipeline.FillSession = _orig_session
+    pipeline.ResumeRecord = _orig_record
 
 # ---------- 汇总 ----------
 failed = [r for r in results if not r[1]]
