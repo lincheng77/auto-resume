@@ -608,10 +608,11 @@ check("F-a scope=skills+cross_allow：「个人爱好」命中 basics.hobbies",
 
 # F-b 回归证明：scope=skills 无 cross_allow → 强约束拒绝（白名单只来自 pipeline
 #     显式传参，目录别名本身不弱化 T18b-① 强约束）
-check("F-b scope=skills 无 cross_allow：section_scope_reject",
+check("F-b T24b：scope=skills 无 cross_allow，basics 候选豁免记录区段约束 → basics.hobbies 命中"
+      "（原 section_scope_reject 语义被 T24b 豁免取代——混合表单 basics 候选不再被拒）",
       matching.match_field(make_field("f21-b", "个人爱好", control_type="textarea"),
                            REAL, None, "skills"),
-      (None, "section_scope_reject", ""))
+      ("basics.hobbies", "alias", "high"))
 
 # F-c 无 scope：别名层单候选（目录 1.3.6 新别名生效；与 cross_allow 无关）
 check("F-c 无 scope：「个人爱好」→ basics.hobbies（alias/high）",

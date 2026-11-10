@@ -60,6 +60,9 @@ match_field 新增 cross_allow（key 集合，pipeline._CROSS_SECTION_ALLOW 按�
 import re
 import unicodedata
 
+# profile JSON 直存区段（与 pipeline.PROFILE_JSON_SECTIONS 同口径；T24b 区段约束豁免用）
+_PROFILE_JSON_SECTIONS = frozenset({"basics", "intention"})
+
 # 控件支持矩阵（与插件 native 驱动能力一致，docs/adapter-guide.md §3.1 + P2 范围；
 # T6 2026-11-03 放行 panel 系四类——识别/驱动/探针已在 P4.5 闭环，值转换经 converting
 # 按目录类型分发与控件类型解耦，docs/pipeline-spec.md §5）
@@ -428,6 +431,12 @@ def _scoped_tiers(
     T21（2026-11-10）：key ∈ cross_allow 的候选在区段判定之前保留——站点分区与档案
     区段错位的显式放行白名单（pipeline._CROSS_SECTION_ALLOW 按组 scope 传入，登记制
     不泛化）；None 时行为与 T21 之前完全一致。
+    T24b（2026-11-11 CC424774210 实测）：basics/intention 候选（profile JSON 区段）
+    **不受记录区段 scope 约束**——混合表单（个人信息：basics 字段为主 + 个别 education
+    字段）票选时 basics 命中不计票（_group_section_votes 口径），个别记录区段票会成为
+    唯一 scope → 强约束把全表 basics 候选拒尽。basics/intention 的 label（姓名/籍贯/
+    身高等）与记录区段字段几乎不撞，放行无串数据风险；强约束的目标（记录区段之间
+    互串，如 work.position→family）不受影响。
     """
     out: list[tuple[str, list[tuple[str, str]]]] = []
     for kind, hits in tiers:
@@ -438,6 +447,8 @@ def _scoped_tiers(
         for k, t in hits:
             if cross_allow and k in cross_allow:  # T21：白名单显式放行，不参与区段判定
                 kept.append((k, t))
+            elif _hit_section(k) in _PROFILE_JSON_SECTIONS:
+                kept.append((k, t))  # T24b：basics/intention 候选不受记录区段 scope 约束
             elif _hit_section(k) == section_scope:
                 kept.append((k, t))
         if kept:
