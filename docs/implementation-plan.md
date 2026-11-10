@@ -77,7 +77,7 @@ competitor-analysis / field-dictionary-draft——已于 2026-11-03 清理，内
 | T23 | 地址级联适配批次（2026-11-11 中国航空集团站实测）：①regionEquivalent 放宽前缀等价——站点把三级路径收敛显示两级（河南-周口）不再误判失败 ②SCASCADER_LEVEL_SELECTORS 兼容横向布局（二级列 .s-cascader-horizontal-list）③层级不足时收面板触发回填+值前缀等价判定 ④horizontal-list 二/三级共用导致「下一级=当前级」误判重构（值轨迹采样实证）| ✅ 2026-11-11（1ce6e9f/4a38ec9/77cfeeb/b5a0d33/604acaf，drivers 254→257） |
 | T24 | 个人信息申请级字段批次（2026-11-11 实测）：basics.is_chinese_nationality（国籍是否为中国，nationality 含中国派生是/否）、education.has_overseas_study_experience（是否有海外学习经历，任一教育记录海外标记派生）、degree_cert_date aliases += 预计取得毕业证学位证时间、basics.home_address aliases += 通信地址（目录只有「通讯地址」一字之差）；「请选择」退化 label 如实 missing 转人工 | ✅ 2026-11-11（9827e23，release 187→229） |
 | T24b | 区段强约束豁免 basics/intention 候选（2026-11-11 实测）：个人信息混合表单（basics 15+education 2）票选时 basics 命中不计票→education 2 票成唯一 scope→强约束拒尽全表 20 项。_scoped_tiers 放行 _PROFILE_JSON_SECTIONS 候选（basics label 与记录区段几乎不撞，无串数据风险）；记录区段互串防护不变 | ✅ 2026-11-11（a6835a7） |
-| T25 | 教育默认记录在读优先 + date_panel 补录分发（2026-11-11 实测）：①默认记录规则「毕业且层次最高」对在读用户错位——在读硕士被排除，degree_cert_date（预计取得毕业证学位证时间）取到本科 2021-06-30，正确值在硕士在读记录 2027-06-30。修法方向：有在读记录时默认记录取在读层次最高者（影响所有 education 字段默认取值，需回归教育表单场景）②missing 补录值对 date_panel 字段的执行分发——实测走 el-select 分支串写区号框（86→7，已恢复），应按字段 control.type 分发（date_panel→fillZhaopinDate）| 待开发 |
+| T25 | 教育默认记录在读优先（2026-11-11 实测）：默认记录规则「毕业且层次最高」对在读用户错位——在读硕士被排除，预计取得毕业证学位证时间取到本科 2021-06-30（正确值在硕士在读记录 2027-06-30）。default_record_for_section(education)：有在读→在读中层次最高（并列取 sort_order 第一）；无在读→维持毕业最高。basics.highest_education 派生随新规则（含在读，对齐槽位口径）；graduate_school/graduate_major 维持毕业口径。date_panel 补录分发问题（误走 el-select 串写区号 86→7）查明为主会话补录框定位错行所致，executor 分发本身无误 | ✅ 2026-11-11（07780d8，release 229→249 零翻红；真站预计毕业证时间=2027-06-30 落库）|
 
 验收 = pipeline-spec.md §4.5（个人信息+学习经历两大项：全标记、下拉 options 非空、地址有省清单、YAML 可导出、枚举不改值）。
 
