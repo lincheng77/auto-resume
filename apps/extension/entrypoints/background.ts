@@ -140,16 +140,29 @@ async function handleResolve(
   }
 }
 
-/** 该档案全部资料记录摘要（id/section/排序/展示名），供面板组绑定下拉使用 */
+/** 该档案全部资料记录摘要（id/section/排序/展示名），供面板组绑定下拉使用。
+ * T20c：附带 start_date/end_date（content_json 的 `${section}.start_date` 等），面板消除法
+ * 占用判定用（只读卡 label+日期双证据区分同名公司记录；取不到为 null）。 */
 async function fetchRecordSummaries(token: string, profileId: string): Promise<RecordSummary[]> {
   const rows = await request<
     Array<{ id: string; section: string; sort_order: number; content: Record<string, unknown> }>
   >(`/profiles/${encodeURIComponent(profileId)}/records`, { token });
+  const dateOf = (r: { section: string; content?: Record<string, unknown> }, suffix: string): string | null => {
+    const raw = r.content?.[`${r.section}.${suffix}`];
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  };
   return rows.map((r) => {
     const labelKey = RECORD_LABEL_KEYS[r.section];
     const raw = labelKey ? r.content?.[labelKey] : undefined;
     const label = typeof raw === 'string' && raw.trim() ? raw.trim() : `第 ${r.sort_order + 1} 条`;
-    return { id: r.id, section: r.section, sort_order: r.sort_order, label };
+    return {
+      id: r.id,
+      section: r.section,
+      sort_order: r.sort_order,
+      label,
+      start_date: dateOf(r, 'start_date'),
+      end_date: dateOf(r, 'end_date'),
+    };
   });
 }
 

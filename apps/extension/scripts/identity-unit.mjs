@@ -13,6 +13,8 @@
 // T20（2026-11-10）：suggestRemainingBinding 新开空表单消除法——激活映射 sections 内
 //   剩余未绑定记录恰 1 条才建议（场景 a-d：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 /
 //   池空不绑；边界：有身份值不盲绑 / 依次消减 / 池外区段记录不入池）。
+// T20c（2026-11-10）：computeOccupiedRecordIds 消除法占用判定——只读卡代表的记录计入
+//   taken（label+start_date 双证据；同名公司记录靠日期区分），场景 a-e 见下方用例块。
 // 用法：cd apps/extension && npm run test:identity （或 node scripts/identity-unit.mjs）
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -70,9 +72,9 @@ function makeField(fieldId, { groupId = null, section = null, label, currentValu
   return { fieldId, groupId, section, label, current_value: currentValue };
 }
 
-/** RecordSummary 替身 */
-function makeRecord(id, section, label, sortOrder = 0) {
-  return { id, section, sort_order: sortOrder, label };
+/** RecordSummary 替身（T20c 起可带 start_date，computeOccupiedRecordIds 判定用） */
+function makeRecord(id, section, label, sortOrder = 0, startDate = null) {
+  return { id, section, sort_order: sortOrder, label, start_date: startDate };
 }
 
 // ---------------------------------------------------------------------------
@@ -337,6 +339,81 @@ const T20_EMPTY_FORM = [
 }
 
 // ---------------------------------------------------------------------------
+// T20c 消除法占用判定：computeOccupiedRecordIds（2026-11-10 CC120896810「实习/工作经历」
+// 分区实测缺陷——只读卡代表的记录不参与解析，不在 taken → 多区段池恒歧义 → 串数据）。
+// 任务书场景 a-e + 边界：
+//   a) work/internship 同 label、卡文本含 label+work 的 start_date → 仅 work 占用
+//      （internship 的日期不在页面 → 不占用，消除法得以绑定 internship）；
+//   b) 卡文本只含 label、记录无 start_date → 两条都占用（日期缺失即占用——保守，
+//      宁可池空让用户手选也不盲绑）；
+//   c) 记录无 start_date → label 命中即占用（与有日期记录同页时只占用无日期那条）；
+//   d) 空卡文本 / label 无命中 → 无占用；
+//   e) 日期全角数字（NFKC）归一化后也能命中占用。
+// ---------------------------------------------------------------------------
+
+const T20C_LABEL = '上海金融期货信息技术有限公司';
+/** 实测形态：work 与 internship 记录公司同名，仅日期不同（work=2021-07-01 在页面、
+ *  internship=2020-07-01 不在页面） */
+const T20C_WORK = makeRecord('rec-t20c-work', 'work', T20C_LABEL, 0, '2021-07-01');
+const T20C_INTERN = makeRecord('rec-t20c-intern', 'internship', T20C_LABEL, 1, '2020-07-01');
+const T20C_CARD_WORK = `工作经历 ${T20C_LABEL} 2021-07-01 至今 职位 量化开发`;
+
+// a) 卡文本含 label + work 的 start_date → 仅 work 占用，internship 空出供消除法绑定
+{
+  const occ = identity.computeOccupiedRecordIds([T20C_CARD_WORK], [T20C_WORK, T20C_INTERN]);
+  eq('T20c-a 卡含 label+work 日期 → 仅 work 占用', [...occ].sort(), ['rec-t20c-work']);
+  // 消除法联动（缺陷修复端到端）：taken=work 占用 → 剩 internship 唯一 → 建议绑定
+  const sug = identity.suggestRemainingBinding(T20_EMPTY_FORM, [T20C_WORK, T20C_INTERN], occ, ['internship', 'work']);
+  eq('T20c-a 联动：work 被占用 → 空表单建议 internship（此前恒歧义串数据）', sug?.recordId ?? null, 'rec-t20c-intern');
+}
+
+// b) 卡文本只含 label、记录无 start_date → 两条都占用（日期缺失即占用——保守）
+{
+  const occ = identity.computeOccupiedRecordIds(
+    [`只读卡：${T20C_LABEL} 职位 --`],
+    [makeRecord('rec-t20c-b-work', 'work', T20C_LABEL, 0), makeRecord('rec-t20c-b-intern', 'internship', T20C_LABEL, 1)],
+  );
+  eq('T20c-b 记录无日期、卡含 label → 两条都占用（保守）', [...occ].sort(), ['rec-t20c-b-intern', 'rec-t20c-b-work']);
+}
+
+// c) 记录无 start_date → label 命中即占用；同页有日期记录但日期不在卡 → 不占用
+{
+  const occ = identity.computeOccupiedRecordIds(
+    [`${T20C_LABEL} 2021-07-01 至今`],
+    [makeRecord('rec-t20c-c-nodate', 'work', T20C_LABEL, 0), T20C_INTERN],
+  );
+  eq('T20c-c 无日期记录 label 命中即占用、有日期但日期不在卡不占用', [...occ], ['rec-t20c-c-nodate']);
+}
+
+// d) 空卡文本 / label 无命中 → 无占用
+{
+  eq('T20c-d 空卡文本（含纯空白）→ 无占用', [...identity.computeOccupiedRecordIds(['', '   '], [T20C_WORK, T20C_INTERN])], []);
+  eq('T20c-d label 无命中 → 无占用', [...identity.computeOccupiedRecordIds(['完全不相关的卡片文本'], [T20C_WORK, T20C_INTERN])], []);
+  eq('T20c-d 无卡文本数组 → 无占用', [...identity.computeOccupiedRecordIds([], [T20C_WORK])], []);
+  // 卡含 label 但缺记录日期（记录有日期）→ 双证据不成立 → 不占用（防同名互占池=0）
+  eq(
+    'T20c-边界 卡含 label 但记录日期不在卡 → 不占用',
+    [...identity.computeOccupiedRecordIds([`只写公司名 ${T20C_LABEL} 无日期`], [T20C_WORK])],
+    [],
+  );
+  // start_date 为空串等价缺失 → label 命中即占用
+  eq(
+    'T20c-边界 start_date 空串 → label 命中即占用',
+    [...identity.computeOccupiedRecordIds([T20C_CARD_WORK], [makeRecord('rec-t20c-es', 'work', T20C_LABEL, 0, '')])],
+    ['rec-t20c-es'],
+  );
+}
+
+// e) 日期格式 NFKC 归一化（全角数字/全角连字符/全角空格）也能命中占用
+{
+  const occ = identity.computeOccupiedRecordIds(
+    [`${T20C_LABEL}　２０２１－０７－０１ 至今`], // 全角空格+全角数字+全角连字符
+    [T20C_WORK],
+  );
+  eq('T20c-e 全角日期 NFKC 归一化后命中占用', [...occ], ['rec-t20c-work']);
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -344,4 +421,4 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界；T20 suggestRemainingBinding 消除法：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 / 池空不绑 / 有身份值不盲绑）`);
+console.log(`PASS: ${pass} 项断言全部通过（T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界；T20 suggestRemainingBinding 消除法：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 / 池空不绑 / 有身份值不盲绑；T20c computeOccupiedRecordIds 占用判定：label+日期双证据占用 / 日期缺失保守占用 / 空卡与无命中不占用 / 全角日期归一化命中）`);

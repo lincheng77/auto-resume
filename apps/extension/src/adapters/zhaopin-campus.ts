@@ -364,12 +364,18 @@ export function findRowInputByLabel(doc: Document, labelText: string): HTMLInput
  * 与 findClickableByText 同款双段查找），并给出所属卡片的「未完成分」——
  * 卡片边界 = 从按钮向上找「textContent 恰含 1 个『编辑』的最大祖先」（再往上一层就会
  * 包含 ≥2 张卡）；未完成分 = 卡内 '--' 占位数（只读态空字段展示，越多越没填完）。
+ * T20c：返回值增加 cardText = 卡片边界元素的 textContent（函数内已算好的 card 元素），
+ * 供面板消除法占用判定（computeOccupiedRecordIds）取只读卡文本——编辑态表单容器无
+ * 「编辑」按钮，天然不入集合（打开的表单文本不会混入）。
+ * 导出（T20c）：面板 App.vue 直接 import（面板与 content 同 bundle，marks.ts/getActiveSectionName 先例）。
  * 模板无关（不依赖 .apply-module__form 等站点类名）。
  */
-function collectEditEntries(doc: Document): Array<{ btn: HTMLElement; emptyScore: number }> {
+export function collectEditEntries(
+  doc: Document,
+): Array<{ btn: HTMLElement; emptyScore: number; cardText: string }> {
   const editRe = /^编\s*辑$/;
   const seen = new Set<HTMLElement>();
-  const out: Array<{ btn: HTMLElement; emptyScore: number }> = [];
+  const out: Array<{ btn: HTMLElement; emptyScore: number; cardText: string }> = [];
   const consider = (el: HTMLElement): void => {
     if (seen.has(el) || !isVisible(el) || el.hasAttribute('disabled')) return;
     if (!editRe.test((el.textContent ?? '').normalize('NFKC').replace(/\s+/g, ''))) return;
@@ -381,8 +387,9 @@ function collectEditEntries(doc: Document): Array<{ btn: HTMLElement; emptyScore
       card = up;
       up = up.parentElement;
     }
-    const emptyScore = ((card.textContent ?? '').match(/--/g) ?? []).length;
-    out.push({ btn: el, emptyScore });
+    const cardText = card.textContent ?? '';
+    const emptyScore = (cardText.match(/--/g) ?? []).length;
+    out.push({ btn: el, emptyScore, cardText });
   };
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>('button, a, [role="button"], input[type="button"], input[type="submit"], [data-role="edit"], [data-role="cancel"]'))) {
     consider(el);

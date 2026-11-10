@@ -132,3 +132,42 @@ export function suggestRemainingBinding(
     basis: `新空表单 → 剩余未绑定记录「${pool[0].label}」消除法`,
   };
 }
+
+/**
+ * T20c 消除法占用判定（2026-11-10 智联 CC120896810「实习/工作经历」分区实测缺陷修复）：
+ * 消除法（suggestRemainingBinding）此前只把「本轮有身份建议的组」计入 taken——页面上
+ * 只读卡已代表的记录不参与解析，其记录不在 taken → 多区段分区（[internship, work]）
+ * 候选池恰 2 条 → 歧义不绑 → 组落默认记录（工作数据串进实习卡）。
+ * 本函数在消除法前把「页面只读卡已代表的记录」判为占用：
+ * - 记录 label（归一化）出现在某张只读卡文本中，**且**记录 start_date（若有）也出现在
+ *   同一卡文本中 → 该记录被占用（日期双保险：work 与 internship 记录公司同名时仅凭
+ *   label 会把两条都判占用（池=0 永不绑定）；日期区分两条同名记录）；
+ * - start_date 为空/空串（归一化后为空）→ label 命中即占用（日期缺失即保守占用，
+ *   宁可池小让用户手选，也不盲绑串数据）；
+ * - 空卡文本跳过；label 归一化为空的记录不参与。
+ * 纯函数（与同文件其余函数同边界：只在面板内存比较，不上行任何值）。
+ * - cardTexts：只读卡文本集合（collectEditEntries 的 cardText，编辑态表单不在内）；
+ * - records：资料记录摘要（RecordSummary，T20c 起带 start_date）。
+ */
+export function computeOccupiedRecordIds(
+  cardTexts: readonly string[],
+  records: readonly RecordSummary[],
+): Set<string> {
+  const occupied = new Set<string>();
+  // 卡文本预归一化（NFKC+去空白，与记录侧同款；全角日期串归一化后仍含数字可比较），
+  // 空卡文本跳过
+  const ncards = (cardTexts ?? [])
+    .map((t) => normalizeIdentityText(t ?? ''))
+    .filter((t) => t !== '');
+  if (!ncards.length) return occupied;
+  for (const rec of records ?? []) {
+    const nr = normalizeIdentityText(rec.label ?? '');
+    if (!nr) continue; // label 归一化为空的记录不参与判定
+    const nd = normalizeIdentityText(rec.start_date ?? '');
+    const hit = ncards.some(
+      (card) => card.includes(nr) && (nd === '' || card.includes(nd)),
+    );
+    if (hit) occupied.add(rec.id);
+  }
+  return occupied;
+}

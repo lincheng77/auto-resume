@@ -94,6 +94,9 @@ export interface RecordSummary {
   sort_order: number;
   /** 展示名（取 school_name/company_name 等身份字段；取不到用「区段 第n条」） */
   label: string;
+  /** T20c 消除法占用判定用：记录起止日期（content_json 取不到为 null/缺省） */
+  start_date?: string | null;
+  end_date?: string | null;
 }
 
 // ---------------------------------------------------------------------------

@@ -22,7 +22,7 @@
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { requestBackground, requestParse } from '../messaging';
-import { findAddEntryButton, getActiveSectionName, isEditing, lookupSection } from '../adapters/zhaopin-campus';
+import { collectEditEntries, findAddEntryButton, getActiveSectionName, isEditing, lookupSection } from '../adapters/zhaopin-campus';
 import { valueToInputString } from '../fill/executor';
 import { clearFieldMarks, setMarks } from '../parser/marks';
 import { beginStep, failStep, finishStep, pipeline, resetPipeline, type StepId } from './progress';
@@ -37,7 +37,7 @@ import type {
   ResolveResultItem,
 } from '../messaging';
 import type { ParseSummary, ParsedField } from '../parser/types';
-import { suggestIdentityBindings, suggestRemainingBinding, type IdentitySuggestion } from './identityBinding';
+import { computeOccupiedRecordIds, suggestIdentityBindings, suggestRemainingBinding, type IdentitySuggestion } from './identityBinding';
 import { summaryToYaml } from './yaml';
 
 type View = 'parse' | 'plan' | 'report';
@@ -343,7 +343,8 @@ const groupOrder = computed<string[]>(() => {
  * ① T18c-① 身份预绑定 suggestIdentityBindings：组内身份字段页面值 × 记录标签唯一命中；
  * ② T20 空表单消除法（2026-11-10 智联 CC120896810「实习/工作经历」分区实测）：未被 ①
  *    覆盖、且组 section 无标注（新空表单无身份值也无单候选标注）或标注落在激活分区映射
- *    sections 集合内的组——候选池 = 激活分区映射 sections 内全部记录 − ①已占位记录，
+ *    sections 集合内的组——候选池 = 激活分区映射 sections 内全部记录 − ①已占位记录
+ *    − T20c 只读卡占用记录（computeOccupiedRecordIds：卡文本含 label+start_date 双证据），
  *    恰剩 1 条 → 建议绑定（basis 注明「新空表单 → 剩余未绑定记录消除法」）。
  * 顺序：groupOrder 页面从上到下，①全部占位完成后 ② 才开跑（消除法依赖前者已占位；
  * ②内部多条空表单依次消减，每建议一条即占用一条）。无激活映射（getActiveSectionName
@@ -355,7 +356,14 @@ function deriveLocalBindingSuggestions(): Record<string, IdentitySuggestion> {
   const activeName = getActiveSectionName(document);
   const activeMapping = activeName ? lookupSection(activeName) : null;
   if (!activeMapping || activeMapping.sections.length === 0) return out;
-  const taken = new Set(Object.values(out).map((s) => s.recordId));
+  // T20c（2026-11-10 CC120896810 实测缺陷修复）：消除法候选池额外减去「页面只读卡已代表
+  // 的记录」——只读卡不参与解析（无身份字段建议），其记录此前不入 taken，多区段分区池恰
+  // 2 条恒歧义不绑 → 组落默认记录串数据。判定：卡文本含记录 label + start_date 双证据
+  // （computeOccupiedRecordIds 纯函数；编辑态表单容器无「编辑」按钮，collectEditEntries
+  // 天然只收只读卡，打开的表单文本不会混入）。
+  const cardTexts = collectEditEntries(document).map((e) => e.cardText);
+  const occupied = computeOccupiedRecordIds(cardTexts, records.value);
+  const taken = new Set([...Object.values(out).map((s) => s.recordId), ...occupied]);
   for (const gid of groupOrder.value) {
     if (out[gid]) continue; // 已有身份建议（有身份值的组）→ 跳过
     // 组 section 标注（T18 单候选分区标注）：标注唯一且不在激活映射集合内 → 组归属
@@ -714,6 +722,15 @@ async function autoAddMissingEntries(): Promise<void> {
 const bindingRows = computed<BindingRow[]>(() => {
   const rows: BindingRow[] = [];
   const all = resolve.value?.group_bindings ?? [];
+  // T20c 多区段池兜底（2026-11-10 CC120896810 实测）：激活分区映射包含多个区段
+  // （如「实习/工作经历」→ [internship, work]）时，绑定下拉合并这些区段的全部记录
+  // （label 加「（区段名）」后缀区分同名记录；组投票把组归到 work 也照样能手选 internship）
+  // ——消除法歧义/池空不绑时不再只显示投票区段记录。建议项仍 head 排最前（消除法成功时
+  // 展示不受影响）；单区段分区（映射 1 个区段 / 取不到激活分区名）行为完全不变。
+  const activeName = getActiveSectionName(document);
+  const activeSections = activeName ? (lookupSection(activeName)?.sections ?? []) : [];
+  const multiSection = activeSections.length > 1;
+  const secRank = new Map(activeSections.map((s, idx) => [s, idx]));
   groupOrder.value.forEach((gid, i) => {
     // 后端建议恒空（T18c-②）→ 本地身份预绑定建议（T18c-①）参与 head 排序与「建议依据」展示
     const suggested =
@@ -723,8 +740,22 @@ const bindingRows = computed<BindingRow[]>(() => {
         : null);
     const section = groupSectionOf(gid);
     if (!section && !suggested) return; // 非记录区段组（如基本信息组）不出现绑定下拉
-    const inSection = section ? records.value.filter((r) => r.section === section) : [];
-    const sorted = [...inSection].sort((a, b) => a.sort_order - b.sort_order);
+    const poolSections = multiSection ? activeSections : section ? [section] : [];
+    const inPool = poolSections.length
+      ? records.value.filter((r) => poolSections.includes(r.section))
+      : [];
+    // 多区段合并时 label 加「（区段名）」后缀（浅拷贝，不改 records 原值）
+    const labeled = multiSection
+      ? inPool.map((r) => ({ ...r, label: `${r.label}（${r.section}）` }))
+      : inPool;
+    // 多区段按映射区段序分组（区段内按 sort_order）；单区段维持既有 sort_order 排序
+    const sorted = multiSection
+      ? [...labeled].sort(
+          (a, b) =>
+            (secRank.get(a.section) ?? 0) - (secRank.get(b.section) ?? 0) ||
+            a.sort_order - b.sort_order,
+        )
+      : [...labeled].sort((a, b) => a.sort_order - b.sort_order);
     const head = suggested ? sorted.filter((r) => r.id === suggested.record_id) : [];
     const rest = sorted.filter((r) => !head.some((h) => h.id === r.id));
     let options = [...head, ...rest];
