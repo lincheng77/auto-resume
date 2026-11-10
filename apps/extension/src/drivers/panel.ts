@@ -138,12 +138,17 @@ export function regionSegmentEquivalent(a: string, b: string): boolean {
   return isSubsequence(shorter, longer);
 }
 
-/** 地区路径等价：段数相同且逐段等价（回读比较用，如「河南省/郑州市/郑州高新技术产业开发区」≈「河南-郑州-高新区」） */
+/** 地区路径等价（回读比较，T23 2026-11-11 放宽为前缀等价）：
+ *  逐段 regionSegmentEquivalent（含「河南省≈河南、郑州市≈周口市」类后缀差异），
+ *  且允许**短路径是长路径的前缀**——站点控件会把三级路径收敛显示为两级
+ *  （实测 CC424774210：目标「河南省/周口市/淮阳区」、控件值「河南-周口」），
+ *  值已写入且已写段全等价即算成功，不再因段数不同误报失败（cc 424774210 现居 3 段全对仍被误判的同源问题）。 */
 export function regionEquivalent(a: string, b: string): boolean {
   const sa = splitRegionPath(a);
   const sb = splitRegionPath(b);
-  if (!sa.length || sa.length !== sb.length) return false;
-  return sa.every((seg, i) => regionSegmentEquivalent(seg, sb[i] as string));
+  if (!sa.length || !sb.length) return false;
+  const [shorter, longer] = sa.length <= sb.length ? [sa, sb] : [sb, sa];
+  return shorter.every((seg, i) => regionSegmentEquivalent(seg, longer[i] as string));
 }
 
 /**

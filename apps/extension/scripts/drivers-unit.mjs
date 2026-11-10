@@ -200,7 +200,11 @@ check(
 );
 check('regionEquivalent 完全一致', panel.regionEquivalent('河南省/郑州市/中原区', '河南省/郑州市/中原区'));
 check('regionEquivalent 省市后缀差容忍（包含）', panel.regionEquivalent('北京市/朝阳区', '北京-朝阳区'));
-check('regionEquivalent 段数不同不等价', !panel.regionEquivalent('河南省/郑州市', '河南-郑州-高新区'));
+// T23（2026-11-11 CC424774210 实测放宽为前缀等价）：短路径逐段等价于长路径前缀 → 等价
+check('regionEquivalent 前缀等价：2 段值 ≈ 3 段目标', panel.regionEquivalent('河南省/周口市/淮阳区', '河南-周口'));
+check('regionEquivalent 前缀等价反向：参数顺序无关', panel.regionEquivalent('河南-周口', '河南省/周口市/淮阳区'));
+check('regionEquivalent 前缀不等价：首段不同仍拒绝', !panel.regionEquivalent('河南省/郑州市', '湖北-武汉-江汉区'));
+check('regionEquivalent 同位段不等仍拒绝', !panel.regionEquivalent('河南省/郑州市', '河南省/周口市/淮阳区'));
 check('regionEquivalent 不同地区不等价', !panel.regionEquivalent('湖北省/武汉市/武昌区', '河南-郑州-高新区'));
 check('regionEquivalent 空串不等价', !panel.regionEquivalent('', '河南-郑州-高新区'));
 check('regionSegmentEquivalent 相等', panel.regionSegmentEquivalent('中原区', '中原区'));
