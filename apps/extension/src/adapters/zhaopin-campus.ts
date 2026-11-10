@@ -359,15 +359,54 @@ export function findRowInputByLabel(doc: Document, labelText: string): HTMLInput
   return null;
 }
 
+/**
+ * T18g（2026-11-10 多卡分区实测）：收集全部可见「编辑」入口（按钮语义 + icon-box 兜底，
+ * 与 findClickableByText 同款双段查找），并给出所属卡片的「未完成分」——
+ * 卡片边界 = 从按钮向上找「textContent 恰含 1 个『编辑』的最大祖先」（再往上一层就会
+ * 包含 ≥2 张卡）；未完成分 = 卡内 '--' 占位数（只读态空字段展示，越多越没填完）。
+ * 模板无关（不依赖 .apply-module__form 等站点类名）。
+ */
+function collectEditEntries(doc: Document): Array<{ btn: HTMLElement; emptyScore: number }> {
+  const editRe = /^编\s*辑$/;
+  const seen = new Set<HTMLElement>();
+  const out: Array<{ btn: HTMLElement; emptyScore: number }> = [];
+  const consider = (el: HTMLElement): void => {
+    if (seen.has(el) || !isVisible(el) || el.hasAttribute('disabled')) return;
+    if (!editRe.test((el.textContent ?? '').normalize('NFKC').replace(/\s+/g, ''))) return;
+    seen.add(el);
+    // 卡片边界：向上扩展到仍只含 1 个「编辑」的最大祖先
+    let card: HTMLElement = el;
+    let up: HTMLElement | null = el.parentElement;
+    while (up && (up.textContent ?? '').split('编辑').length - 1 === 1) {
+      card = up;
+      up = up.parentElement;
+    }
+    const emptyScore = ((card.textContent ?? '').match(/--/g) ?? []).length;
+    out.push({ btn: el, emptyScore });
+  };
+  for (const el of Array.from(doc.querySelectorAll<HTMLElement>('button, a, [role="button"], input[type="button"], input[type="submit"], [data-role="edit"], [data-role="cancel"]'))) {
+    consider(el);
+  }
+  for (const el of Array.from(doc.querySelectorAll<HTMLElement>('.icon-box, .icon-text'))) {
+    if (el.classList.contains('icon-text') && el.parentElement?.classList.contains('icon-box')) continue; // 点外层热区
+    consider(el);
+  }
+  return out;
+}
+
 /** 点当前分区卡片「编辑」按钮（文本精确「编辑」）；已在编辑态则直接返回。
  * 2026-11-07 真站校准（新公司模板 cid=10146014 实测）：裸 .click() 不触发进入编辑，
- *  需完整 pointer 三连（pointerdown/pointerup + click）——与主会话手动验证手法一致。 */
+ *  需完整 pointer 三连（pointerdown/pointerup + click）——与主会话手动验证手法一致。
+ * T18g 多卡分区（2026-11-10 实测）：多张卡时不再固定点第一张（会把已完成的卡反复打开、
+ *  后面的卡永远够不着）——改点「未完成分」最高的卡（卡内 '--' 占位最多），并列取文档序第一。 */
 export async function enterEdit(): Promise<void> {
   if (isEditing(document)) return; // 已在编辑态（content 已在编辑态时 parse 直接复用）
-  const btn = findClickableByText(document, '编辑');
-  if (!btn) {
+  const entries = collectEditEntries(document);
+  if (!entries.length) {
     throw new Error('[zhaopin] 未找到「编辑」按钮且当前无可见表单控件，无法进入编辑态');
   }
+  const best = entries.reduce((a, b) => (b.emptyScore > a.emptyScore ? b : a), entries[0]);
+  const btn = best.btn;
   const r = btn.getBoundingClientRect();
   const px = r.x + Math.min(10, r.width / 2);
   const py = r.y + Math.min(10, r.height / 2);
