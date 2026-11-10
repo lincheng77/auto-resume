@@ -712,14 +712,36 @@ async function autoAddMissingEntries(): Promise<void> {
     for (const s of pending) {
       autoAddedDone.value = { ...autoAddedDone.value, [s.section]: true };
       for (let i = 0; i < s.gap; i += 1) {
-        const btn = findAddEntryButton(document);
+        let btn = findAddEntryButton(document);
         if (!btn) {
           error.value = '未找到添加入口，请手动补条目';
           return;
         }
+        // T20e（2026-11-10 家庭分区实测）：站点把编辑态/过渡中的添加按钮标 .icon-box-disabled
+        //（点击无效但 DOM 无 disabled 属性，findAddEntryButton 照常命中）→ 点前轮询等可点态；
+        // 点后校验「编辑表单出现」，未出现则重点（≤2 次，防过渡吞点击后 autoAddedDone 白耗）。
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline && btn.className.includes('icon-box-disabled')) {
+          await sleep(300);
+          btn = findAddEntryButton(document) ?? btn;
+        }
+        if (btn.className.includes('icon-box-disabled')) {
+          error.value = '添加入口处于禁用态（站点未就绪），请稍后重试或手动补条目';
+          return;
+        }
         tapAddButton(btn);
+        await sleep(AUTO_ADD_SETTLE_MS);
+        let retries = 0;
+        while (
+          retries < 2 &&
+          !([...document.querySelectorAll('.el-form')] as HTMLElement[]).some((f) => f.offsetParent !== null)
+        ) {
+          await sleep(500);
+          tapAddButton(btn);
+          await sleep(AUTO_ADD_SETTLE_MS);
+          retries += 1;
+        }
         added += 1;
-        await sleep(AUTO_ADD_SETTLE_MS); // 等新条目挂载稳定再点下一次
       }
     }
   } finally {
