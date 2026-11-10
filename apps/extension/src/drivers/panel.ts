@@ -1007,22 +1007,33 @@ export async function fillSCascader(input: PanelLocateAnchor, regionPath: string
     dispatchPointer(option); // 选项/第三级选择按钮点击（红线允许的调用点）
     if (i < segments.length - 1) {
       const nextSelector = SCASCADER_LEVEL_SELECTORS[i + 1] as string;
-      const next = await pollUntil(() => firstVisible(nextSelector), PANEL_TIMEOUT_MS);
-      if (!next) {
-        // T23c/T23d（2026-11-11 CC424774210 实测）：部分站点级联层级不足（籍贯仅省-市两级），
-        // 且点完市后**不立即回填**——需收起面板（点 body）站点才写入「河南-周口」。
-        // 流程：收面板 → 轮询值前缀等价（regionEquivalent 已放宽，4s 窗口）→ 成功即 return true；
-        // 仍未回填 → 按原错误抛出（真容器缺失）。
-        await closeAllPoppers();
-        const settled = await pollUntil(() => {
-          let el: HTMLInputElement;
-          try {
-            el = locateInputAnchored(input, document);
-          } catch {
-            return null;
-          }
+      const cur = firstVisible(SCASCADER_LEVEL_SELECTORS[i] as string);
+      const valueSettled = (): string | null => {
+        try {
+          const el = locateInputAnchored(input, document);
           return regionEquivalent(regionPath, el.value ?? '') ? (el.value ?? '') : null;
-        }, 4000);
+        } catch {
+          return null;
+        }
+      };
+      // T23e（2026-11-11 CC424774210 实测重构）：横向模板里二/三级共用 .s-cascader-horizontal-list——
+      // 「下一级容器」找到的可能是**当前级自身**（层级已尽的信号，籍贯仅省-市两级）。判定：
+      // ①新容器出现且 ≠ 当前级 → 正常进入下一级；②值已回填且与目标前缀等价 → 层级已尽，成功；
+      // ③都未发生 → 轮询窗口内继续等；超时后收面板触发回填再等值（T23d），仍无 → 原错误抛出。
+      const deadline = Date.now() + PANEL_TIMEOUT_MS;
+      let next: HTMLElement | null = null;
+      while (Date.now() < deadline) {
+        const cand = firstVisible(nextSelector);
+        if (cand && cand !== cur) {
+          next = cand;
+          break;
+        }
+        if (valueSettled() !== null) break;
+        await sleep(300);
+      }
+      if (!next || next === cur) {
+        await closeAllPoppers(); // 收面板触发站点回填（点完市不立即写入，收起才落值）
+        const settled = await pollUntil(valueSettled, 4000);
         if (settled !== null) return true;
         throw new Error(
           `[panel] 点击第 ${i + 1} 级「${segment}」后下一级容器未出现（${nextSelector}，input ${input.locator.selector}）`,
