@@ -99,6 +99,60 @@ export function lookupSection(name: string): SectionMapping | null | undefined {
 }
 
 // ---------------------------------------------------------------------------
+// T22/T27 面板逻辑的纯函数内核（App.vue sectionShortages / enterEdit 复用；
+// 纯函数导出供 scripts/drivers-unit.mjs 单测，与本文件既有导出同约定）
+// ---------------------------------------------------------------------------
+
+/** PROFILE_JSON 单值区段（与 apps/api app/services/resolver/pipeline.py 的
+ *  PROFILE_JSON_SECTIONS 同口径）：这些区段的字段直存 profile JSON，没有「条目」概念。 */
+export const PROFILE_JSON_SECTIONS: ReadonlySet<string> = new Set(['basics', 'intention']);
+
+/**
+ * T22（2026-11-11 智联 CC424774210「技能/爱好」分区误补 4 张空爱好卡实测）：
+ * 分区是否「只含单值字段」的纯函数判定。
+ * - 入参 groupsKeyPrefixes = 本次解析各解析组的 resolved field_key 前缀集合（数组形式，
+ *   每组一个 string[]；调用方=App.vue sectionShortages，数据源为 resolve 结果
+ *   item.source?.field_key 的首段前缀，按字段 groupId 聚合）；
+ * - 全部组都有 resolve 结果、且每组前缀全属 PROFILE_JSON_SECTIONS → true：该分区是
+ *   单值字段表单（如「技能/爱好」唯一字段解析为 basics.hobbies），无条目概念，面板
+ *   不得再按「have=0 且激活分区包含该区段」规则参与补条目缺口计算（否则按 skills
+ *   资料记录数 14 误算缺口 → 连点「添加」补空卡）；
+ * - 任一组混入记录区段前缀（education/work…），或全部组无 resolve 结果（含入参空）→
+ *   false：维持现状口径（有 resolve 结果才可判单值，判不了不改变行为）。
+ */
+export function isSingleValueOnlyPartition(groupsKeyPrefixes: ReadonlyArray<readonly string[]>): boolean {
+  const groups = (groupsKeyPrefixes ?? []).filter((ps) => (ps ?? []).length > 0);
+  if (!groups.length) return false;
+  return groups.every((ps) => ps.every((p) => PROFILE_JSON_SECTIONS.has(p)));
+}
+
+/**
+ * T27（2026-11-11 教育经历两卡并列全满实测）：emptyScore 最高并列时的轮换挑卡纯函数。
+ * - 入参 emptyScores = collectEditEntries 结果的 emptyScore 序列（文档序）；
+ *   lastTiePickIdx = 上一轮并列挑选后写回的记忆（初始 -1）。
+ * - 并列（最高分 ≥2 项）：取 (lastTiePickIdx+1) % 并列数 对应项（循环轮换——两卡全满时
+ *   原实现恒取文档序第一，第二张卡的字段覆盖永远够不着），nextLastTiePickIdx = 本次所选
+ *   在其并列集合中的序号；
+ * - 非并列：文档序第一个最高分（与原 reduce 取「严格更大才替换」的行为一致），
+ *   nextLastTiePickIdx 原样透传（非并列路径完全不变）。
+ * 返回 index 指向 entries 下标（调用方保证 entries 非空；空数组防御性返回 0）。
+ */
+export function pickEditEntryIndex(
+  emptyScores: readonly number[],
+  lastTiePickIdx: number,
+): { index: number; nextLastTiePickIdx: number } {
+  let max = -Infinity;
+  for (const s of emptyScores) if (s > max) max = s;
+  const tie: number[] = [];
+  (emptyScores ?? []).forEach((s, i) => {
+    if (s === max) tie.push(i);
+  });
+  if (tie.length <= 1) return { index: tie[0] ?? 0, nextLastTiePickIdx: lastTiePickIdx };
+  const pos = (lastTiePickIdx + 1) % tie.length;
+  return { index: tie[pos] ?? 0, nextLastTiePickIdx: pos };
+}
+
+// ---------------------------------------------------------------------------
 // P4.3 学习经历编辑态行标签映射（docs/adapter-zhaopin-dom-notes.md §6 表格，任务书指定 key）
 // ---------------------------------------------------------------------------
 
@@ -301,8 +355,13 @@ function findClickableByText(doc: Document, text: string): HTMLElement | null {
 // P4.2 编辑态识别与行定位（真站校准，docs/adapter-zhaopin-dom-notes.md §1/§2.1/§2.3）
 // ---------------------------------------------------------------------------
 
-/** 编辑态表单容器：可见 .el-form 且其中含表单控件（笔记 §1：智联编辑态 = Element Plus el-form） */
-function hasEditForm(doc: Document): boolean {
+/** 编辑态表单容器：可见 .el-form 且其中含表单控件（笔记 §1：智联编辑态 = Element Plus el-form）。
+ * T20g（2026-11-11 多卡分区实测）起导出：面板 autoAddMissingEntries 的「取消退出编辑」
+ * 门槛由 isEditing 改用本函数——多卡分区进编辑态时另一张卡的「编辑」按钮仍可见，
+ * isEditing（=「无『编辑』按钮 && 有表单」）恒 false → 取消步骤被跳过 → 「添加」点击落在
+ * 编辑态（.icon-box-disabled）→ 5s 超时报错；hasEditForm 只看可见表单控件（saveForm
+ * 同款可靠信号），与卡数量无关。 */
+export function hasEditForm(doc: Document): boolean {
   for (const form of Array.from(doc.querySelectorAll('.el-form'))) {
     if (!isVisible(form)) continue;
     if (form.querySelector('input, select, textarea')) return true;
@@ -405,15 +464,27 @@ export function collectEditEntries(
  * 2026-11-07 真站校准（新公司模板 cid=10146014 实测）：裸 .click() 不触发进入编辑，
  *  需完整 pointer 三连（pointerdown/pointerup + click）——与主会话手动验证手法一致。
  * T18g 多卡分区（2026-11-10 实测）：多张卡时不再固定点第一张（会把已完成的卡反复打开、
- *  后面的卡永远够不着）——改点「未完成分」最高的卡（卡内 '--' 占位最多），并列取文档序第一。 */
+ *  后面的卡永远够不着）——改点「未完成分」最高的卡（卡内 '--' 占位最多），并列取文档序第一。
+ * T27（2026-11-11 教育经历两卡并列全满实测）：「并列取文档序第一」在两卡全满时恒开同一张，
+ *  第二张卡的字段覆盖（如本科毕业时间改错值）够不着——并列改轮换：模块级 lastTiePickIdx
+ *  记录上次并列挑选序号，本次取其下一个（循环；纯函数判定见 pickEditEntryIndex，单测覆盖）。
+ *  状态放适配器模块级而非 App.vue：enterEdit 由 content 侧解析链路（load(true)→AR_PARSE_RUN）
+ *  调用，App.vue 不直接触达，模块级变量在 content bundle 内即会话级持久。非并列路径
+ *  （emptyScore 唯一最高）行为完全不变。 */
+let lastTiePickIdx = -1; // T27 会话级并列轮换记忆（-1=尚无记录；仅并列挑选路径读写）
+
 export async function enterEdit(): Promise<void> {
   if (isEditing(document)) return; // 已在编辑态（content 已在编辑态时 parse 直接复用）
   const entries = collectEditEntries(document);
   if (!entries.length) {
     throw new Error('[zhaopin] 未找到「编辑」按钮且当前无可见表单控件，无法进入编辑态');
   }
-  const best = entries.reduce((a, b) => (b.emptyScore > a.emptyScore ? b : a), entries[0]);
-  const btn = best.btn;
+  const picked = pickEditEntryIndex(
+    entries.map((e) => e.emptyScore),
+    lastTiePickIdx,
+  );
+  lastTiePickIdx = picked.nextLastTiePickIdx;
+  const btn = entries[picked.index]!.btn;
   const r = btn.getBoundingClientRect();
   const px = r.x + Math.min(10, r.width / 2);
   const py = r.y + Math.min(10, r.height / 2);

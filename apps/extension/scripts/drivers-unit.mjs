@@ -25,6 +25,10 @@
 //                        「添加」icon-box 入口命中、返回外层 .icon-box 热区、button 类优先次序）
 //   - zhaopin-campus.ts  saveForm 提交按钮语义（B，jsdom DOM 流程：编辑已有=「保 存」优先、
 //                        新增条目表单提交=「添 加」次之、DIV.icon-box 不命中、两者皆无报错文案不变）
+//   - zhaopin-campus.ts  T22 单值字段分区判定（isSingleValueOnlyPartition：全组前缀 ∈
+//                        {basics,intention}→true；混记录区段前缀/无 resolve 结果→false）
+//   - zhaopin-campus.ts  T27 并列轮换挑卡（pickEditEntryIndex：非并列=文档序第一最高分且
+//                        记忆透传；并列=(last+1)%len 循环轮换并写回序号）
 //   - zhaopin-campus.ts  parse 分区上下文标注（T18，jsdom：激活「家庭关系」→ 空 section 字段补
 //                        family、fieldset legend 既有 section 不覆盖、多候选（个人信息）/无激活项
 //                        不标注、form_revision 不含 section）
@@ -1140,6 +1144,57 @@ if (typeof origGetClientRects === 'function') {
 }
 
 // ---------------------------------------------------------------------------
+// T22/T27（2026-11-11 CC424774210 多分区实测批次）：面板逻辑的纯函数内核（zhaopin-campus.ts
+// 新增导出，App.vue sectionShortages / enterEdit 复用）。
+// T22 isSingleValueOnlyPartition——单值字段分区护栏（「技能/爱好」分区唯一字段解析为
+//   basics.hobbies，但按 skills 资料记录数 14 误算缺口 → 误补 4 张空爱好卡）：
+//   a. 全部组前缀 ∈ {basics,intention} → true（不参与补条目缺口）；
+//   b. 任一组混入记录区段前缀 → false（照常补）；
+//   c. 全部组无 resolve 结果（空数组/纯空组）→ false（维持现状口径）；
+//   d. basics/intention 本身互混仍 true（都是单值区段）。
+// T27 pickEditEntryIndex——emptyScore 并列轮换挑卡（两卡全满恒开同一张、第二张卡的字段
+//   覆盖够不着）：
+//   a. 非并列：文档序第一个最高分（与原 reduce 行为一致），lastTiePickIdx 原样透传；
+//   b. 并列：首挑 (−1+1)%len=0 → 记 0；再挑 1 → 记 1；再挑回 0（循环轮换）；
+//   c. 并列集合前后变化：记忆序号按取模落在新集合内（不越界）。
+// ---------------------------------------------------------------------------
+
+{
+  eq('T22-a 全部组前缀 ∈ {basics,intention} → true', zhaopin.isSingleValueOnlyPartition([['basics'], ['basics', 'intention']]), true);
+  eq('T22-b 混入记录区段前缀 → false', zhaopin.isSingleValueOnlyPartition([['basics'], ['skills']]), false);
+  eq('T22-b 单组混记录区段前缀 → false', zhaopin.isSingleValueOnlyPartition([['education', 'basics']]), false);
+  eq('T22-c 全部组无 resolve 结果（空数组）→ false', zhaopin.isSingleValueOnlyPartition([[], []]), false);
+  eq('T22-c 入参为空 → false', zhaopin.isSingleValueOnlyPartition([]), false);
+  eq('T22-d basics/intention 互混 → true', zhaopin.isSingleValueOnlyPartition([['intention', 'basics']]), true);
+  eq('T22-边界 单组纯 basics.hobbies 场景（真站缺陷形态）→ true', zhaopin.isSingleValueOnlyPartition([['basics']]), true);
+}
+
+{
+  // a) 非并列：文档序第一个最高分，lastTiePickIdx 透传不变
+  eq('T27-a 非并列取最高分文档序第一', zhaopin.pickEditEntryIndex([3, 5, 4], -1), { index: 1, nextLastTiePickIdx: -1 });
+  eq('T27-a 非并列记忆值原样透传（含历史值）', zhaopin.pickEditEntryIndex([5, 3], 1), { index: 0, nextLastTiePickIdx: 1 });
+  eq('T27-a 全并列退化单元素 → 该元素', zhaopin.pickEditEntryIndex([7], 0), { index: 0, nextLastTiePickIdx: 0 });
+
+  // b) 并列轮换：两卡全满（真站缺陷形态 [0,0]）——首挑 0 → 再挑 1 → 再挑回 0
+  const tie2 = [0, 0];
+  eq('T27-b 两卡并列首挑（last=-1）→ 文档序第一', zhaopin.pickEditEntryIndex(tie2, -1), { index: 0, nextLastTiePickIdx: 0 });
+  eq('T27-b 两卡并列次挑（last=0）→ 第二张卡', zhaopin.pickEditEntryIndex(tie2, 0), { index: 1, nextLastTiePickIdx: 1 });
+  eq('T27-b 两卡并列三挑（last=1）→ 循环回第一张', zhaopin.pickEditEntryIndex(tie2, 1), { index: 0, nextLastTiePickIdx: 0 });
+
+  // 三卡并列同样循环
+  const tie3 = [2, 2, 2];
+  eq('T27-b 三卡并列 last=0 → 第 2 张', zhaopin.pickEditEntryIndex(tie3, 0), { index: 1, nextLastTiePickIdx: 1 });
+  eq('T27-b 三卡并列 last=2 → 循环回第 1 张', zhaopin.pickEditEntryIndex(tie3, 2), { index: 0, nextLastTiePickIdx: 0 });
+
+  // c) 并列集合变化：记忆序号取模落在新集合内不越界（前轮 3 卡记 2 → 本轮 2 卡取 (2+1)%2=1）
+  eq('T27-c 并列集合变化按取模落位不越界', zhaopin.pickEditEntryIndex([4, 4], 2), { index: 1, nextLastTiePickIdx: 1 });
+
+  // 并列 + 最高分判定耦合：并列只在「最高分」内轮换，低分卡不参与
+  //（scores=[1,5,5,3] 最高 5 并列于下标 1/2；last=1 → 取 (1+1)%2=0 → 下标 1）
+  eq('T27-边界 低分卡不参与并列轮换', zhaopin.pickEditEntryIndex([1, 5, 5, 3], 1), { index: 1, nextLastTiePickIdx: 0 });
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -1148,6 +1203,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性 / T22 单值字段分区判定 / T27 并列轮换挑卡）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

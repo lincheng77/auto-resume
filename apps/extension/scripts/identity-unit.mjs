@@ -41,6 +41,7 @@ const build = async (entry, outfile) => {
 };
 
 const identity = await build('src/panel/identityBinding.ts', 'identity-binding.unit.mjs');
+const rematch = await build('src/panel/rematch.ts', 'rematch.unit.mjs'); // T26 二次请求 fields 组装
 
 // ---------------------------------------------------------------------------
 // 极简断言（同 drivers-unit.mjs）
@@ -414,6 +415,64 @@ const T20C_CARD_WORK = `工作经历 ${T20C_LABEL} 2021-07-01 至今 职位 量�
 }
 
 // ---------------------------------------------------------------------------
+// T26 buildRematchFields（2026-11-11 歧义裁决多轮消解断链排查，任务书要求①）：
+// 「summary.fields + chosenCandidate → 二次 resolve 请求 fields」映射的纯函数断言——
+//   a. 带 chosen：该字段 keyCandidates=[所选 key]（协议 §4 用户显式裁决置顶）；
+//   b. 不带 chosen：字段原对象原样返回（同引用、不拷贝不改写——rematch 原行为）；
+//   边界：已有 keyCandidates 被替换为单元素（原数组不动）/入参数组不被改写/空 chosen 表
+//   全部原样/chosen 含未知 field_id 无副作用。
+// ---------------------------------------------------------------------------
+
+{
+  const f1 = {
+    fieldId: 'f_0001',
+    label: '毕业时间',
+    keyCandidates: [],
+    control: { type: 'date_panel', required: false },
+    locator: { strategy: 'css', selector: '#a', framePath: [] },
+    current_value: null,
+    labelSource: 'form-item-label',
+  };
+  const f2 = {
+    fieldId: 'f_0002',
+    label: '学校名称',
+    keyCandidates: ['education.school_name', 'campus.organization_name'],
+    control: { type: 'text', required: false },
+    locator: { strategy: 'css', selector: '#b', framePath: [] },
+    current_value: null,
+    labelSource: 'form-item-label',
+  };
+  const fields = [f1, f2];
+
+  // a) 带 chosen → keyCandidates=[chosen]
+  const out1 = rematch.buildRematchFields(fields, { f_0001: 'education.end_date' });
+  eq('T26-a 带 chosen → keyCandidates=[所选 key]', out1[0]?.keyCandidates, ['education.end_date']);
+  eq('T26-a 其余属性保留（浅拷贝 spread）', [out1[0]?.fieldId, out1[0]?.label], ['f_0001', '毕业时间']);
+
+  // b) 不带 chosen → 原样（同引用、原 keyCandidates 数组不动）
+  eq('T26-b 无 chosen 字段原对象返回（同引用）', out1[1] === f2, true);
+  eq('T26-b 无 chosen 字段 keyCandidates 不动', out1[1]?.keyCandidates, ['education.school_name', 'campus.organization_name']);
+  check('T26-b 原 keyCandidates 数组未被替换/改写', f2.keyCandidates.length === 2 && out1[1]?.keyCandidates === f2.keyCandidates);
+
+  // 入参数组与对象不被改写
+  eq('T26-边界 入参 fields 数组长度不变', fields.length, 2);
+  eq('T26-边界 被 chosen 字段的原 keyCandidates 不变', f1.keyCandidates, []);
+
+  // 空 chosen 表 → 全部原样
+  const out2 = rematch.buildRematchFields(fields, {});
+  check('T26-边界 空 chosen → 全部同引用原样', out2[0] === f1 && out2[1] === f2);
+
+  // chosen 含未知 field_id → 无副作用
+  const out3 = rematch.buildRematchFields(fields, { f_9999: 'work.end_date' });
+  check('T26-边界 未知 field_id 不影响任何字段', out3[0] === f1 && out3[1] === f2);
+
+  // 已有 keyCandidates 的字段被裁决 → 替换为单元素（原数组不动）
+  const out4 = rematch.buildRematchFields(fields, { f_0002: 'campus.organization_name' });
+  eq('T26-边界 已有 keyCandidates 被替换为单元素', out4[1]?.keyCandidates, ['campus.organization_name']);
+  eq('T26-边界 原字段 keyCandidates 数组不受影响', f2.keyCandidates, ['education.school_name', 'campus.organization_name']);
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -421,4 +480,4 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界；T20 suggestRemainingBinding 消除法：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 / 池空不绑 / 有身份值不盲绑；T20c computeOccupiedRecordIds 占用判定：label+日期双证据占用 / 日期缺失保守占用 / 空卡与无命中不占用 / 全角日期归一化命中）`);
+console.log(`PASS: ${pass} 项断言全部通过（T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界；T20 suggestRemainingBinding 消除法：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 / 池空不绑 / 有身份值不盲绑；T20c computeOccupiedRecordIds 占用判定：label+日期双证据占用 / 日期缺失保守占用 / 空卡与无命中不占用 / 全角日期归一化命中；T26 buildRematchFields 二次请求 fields 组装：带 chosen→keyCandidates=[所选] / 无 chosen→原样同引用 / 原入参零改写 / 空 chosen 与未知 field_id 无副作用）`);

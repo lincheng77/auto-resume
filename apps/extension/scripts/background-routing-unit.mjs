@@ -30,7 +30,11 @@ let activeTabs = []; // tabs.query 的返回（active+currentWindow 查询结果
 let sendMessageImpl = null; // (tabId, msg) => 响应；实现里抛错即模拟目标页无 content script
 
 const browserStub = {
-  runtime: { id: 'ar-routing-unit' }, // @wxt-dev/browser 以 runtime.id 判定可用性
+  runtime: {
+    id: 'ar-routing-unit', // @wxt-dev/browser 以 runtime.id 判定可用性
+    // T26：buildResolveBody 读取 manifest.version（adapter.version 字段），单测桩给固定值
+    getManifest: () => ({ version: '0.0.0-unit' }),
+  },
   tabs: {
     query: async (q) => {
       calls.query.push(q);
@@ -90,6 +94,7 @@ const bg = await import(pathToFileURL(outfile).href);
 
 check('bundle 导出 forwardToTab', typeof bg.forwardToTab === 'function');
 check('bundle 导出 forwardToTabId', typeof bg.forwardToTabId === 'function');
+check('bundle 导出 buildResolveBody（T26 透传断言用）', typeof bg.buildResolveBody === 'function');
 
 /** 每个用例前重置桩行为与调用记录 */
 function arrange({ active = [], onSend = null } = {}) {
@@ -197,6 +202,52 @@ await bg.forwardToTab(fill, { tab: { id: 11 } });
 eq('AR_FILL 整体下发到来源标签页 11', calls.send[0], { tabId: 11, msg: fill });
 
 // ---------------------------------------------------------------------------
+// 9) T26（2026-11-11 歧义裁决多轮消解断链排查）：buildResolveBody 的 fields[].key_candidates
+//    透传断言——面板 rematch 把用户裁决写入 ParsedField.keyCandidates（buildRematchFields，
+//    identity-unit 覆盖），本环节保证「页面 keyCandidates → 请求 key_candidates」不丢
+//    （断点定位：若本断言过而真站仍 ambiguous，断点在后端请求 schema/scope 侧）。
+//    buildResolveBody 本体零改动（仅加 export 供本测试导入）。
+// ---------------------------------------------------------------------------
+
+{
+  const summaryT26 = {
+    url: 'http://127.0.0.1:5173/form',
+    title: 'T26 透传断言',
+    parsedAt: 0,
+    parserVersion: 'unit',
+    formRevision: 'rev-1',
+    stats: { fieldCount: 2, groupCount: 1, requiredCount: 0, prefilledCount: 0, typeCounts: {} },
+    fields: [
+      {
+        fieldId: 'f_0001',
+        groupId: 'g1',
+        label: '毕业时间',
+        keyCandidates: ['education.end_date'],
+        control: { type: 'date_panel', required: false },
+        locator: { strategy: 'css', selector: '#a', framePath: [] },
+        current_value: null,
+        labelSource: 'form-item-label',
+      },
+      {
+        fieldId: 'f_0002',
+        label: '姓名',
+        keyCandidates: [],
+        control: { type: 'text', required: false },
+        locator: { strategy: 'css', selector: '#b', framePath: [] },
+        current_value: '张三',
+        labelSource: 'form-item-label',
+      },
+    ],
+  };
+  const body = bg.buildResolveBody(summaryT26, 'prof-t26', { g1: 'rec-edu-master' });
+  eq('T26 key_candidates 透传（裁决字段）', body.fields[0]?.key_candidates, ['education.end_date']);
+  eq('T26 key_candidates 透传（空候选兜底 []）', body.fields[1]?.key_candidates, []);
+  eq('T26 field_id/label 原样入请求', [body.fields[0]?.field_id, body.fields[0]?.label], ['f_0001', '毕业时间']);
+  eq('T26 group_id 与 bound_record_id 同请求下发', [body.fields[0]?.group_id, body.groups[0]?.bound_record_id], ['g1', 'rec-edu-master']);
+  check('T26 current_value 只传状态枚举不传原值（隐私红线）', body.fields[1]?.current_value?.state === 'non_empty' && !('value' in (body.fields[1]?.current_value ?? {})));
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -204,6 +255,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（事故#8 回归：sender.tab.id 优先路由 / 缺失回退 active / NO_ACTIVE_TAB / NO_CONTENT_SCRIPT 文案 / EMPTY_RESPONSE / 透传）`);
+console.log(`PASS: ${pass} 项断言全部通过（事故#8 回归：sender.tab.id 优先路由 / 缺失回退 active / NO_ACTIVE_TAB / NO_CONTENT_SCRIPT 文案 / EMPTY_RESPONSE / 透传；T26 buildResolveBody：key_candidates 透传 / 空候选兜底 [] / field 元信息与组绑定同请求 / current_value 仅状态枚举）`);
 console.log('说明：browser 桩在 import bundle 前注入 globalThis（@wxt-dev/browser 初始化时捕获）；');
 console.log('      launchWebAuthFlow 多窗口残留场景以 active=edge://extensions 桩模拟，真实链路由主会话浏览器 E2E 覆盖。');

@@ -283,7 +283,9 @@ async function ensureProfileId(token: string): Promise<string> {
   return chosen.id;
 }
 
-function buildResolveBody(summary: ParseSummary, profileId: string, bindings?: Record<string, string>) {
+/** export 仅为 scripts/background-routing-unit.mjs 可导入（T26：fields[].key_candidates
+ *  透传断言，2026-11-11 歧义裁决多轮消解排查）；函数体零改动。 */
+export function buildResolveBody(summary: ParseSummary, profileId: string, bindings?: Record<string, string>) {
   const fields = summary.fields.map((f) => ({
     field_id: f.fieldId,
     ...(f.groupId ? { group_id: f.groupId } : {}),

@@ -22,10 +22,19 @@
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { requestBackground, requestParse } from '../messaging';
-import { collectEditEntries, findAddEntryButton, getActiveSectionName, isEditing, lookupSection } from '../adapters/zhaopin-campus';
+import {
+  collectEditEntries,
+  findAddEntryButton,
+  getActiveSectionName,
+  hasEditForm, // T20g：autoAdd 取消门槛改用「可见编辑表单」信号（isEditing 在多卡分区失真）
+  isEditing,
+  isSingleValueOnlyPartition, // T22：单值字段分区护栏（纯函数内核在适配器，drivers-unit 单测）
+  lookupSection,
+} from '../adapters/zhaopin-campus';
 import { valueToInputString } from '../fill/executor';
 import { clearFieldMarks, setMarks } from '../parser/marks';
 import { beginStep, failStep, finishStep, pipeline, resetPipeline, type StepId } from './progress';
+import { buildRematchFields } from './rematch';
 import type {
   ExtAuthState,
   FillResolveResponse,
@@ -392,6 +401,18 @@ function deriveLocalBindingSuggestions(): Record<string, IdentitySuggestion> {
 
 /** 应用一次 resolve 响应（首轮或二次）：重置计划态，绑定保留用户已设值 */
 function applyResolve(res: { resolve: FillResolveResponse; profileId: string; records?: RecordSummary[] }): void {
+  // T26 调试（临时插桩，2026-11-11「重新匹配两次仍 ambiguous」排查，真站观测后移除）：
+  // 打印本次响应仍 ambiguous 的字段与候选 key——与 rematch() 的「发出的 key_candidates」
+  // 日志对读：响应若仍含该字段且候选未变，而请求侧日志已带所选 key → 断点在后端请求
+  // schema/scope 侧；请求侧日志为空 → 断点在面板 chosenCandidate→请求构建之间。
+  console.log(
+    '[T26 调试] applyResolve 响应 ambiguous =',
+    JSON.stringify(
+      res.resolve.results
+        .filter((r) => r.status === 'ambiguous')
+        .map((r) => ({ id: r.field_id, candidates: (r.candidates ?? []).map((c) => c.field_key) })),
+    ),
+  );
   resolve.value = res.resolve;
   profileId.value = res.profileId;
   if (res.records) records.value = res.records;
@@ -610,6 +631,16 @@ interface SectionShortage {
  *   他区段入口的风险——have=0 的区段正是「资料 N 条 > 页面 0 组」补首条的目标场景，
  *   如 internship 资料 1 条、页面 0 组 → 点「添加」补足）。取不到激活映射（null/undefined）
  *   → 维持原护栏（不参与）。
+ * - T22（2026-11-11 智联 CC424774210「技能/爱好」分区误补 4 张空爱好卡实测）单值字段
+ *   分区护栏：该分区解析组的字段 key 前缀全属 PROFILE_JSON_SECTIONS（basics/intention，
+ *   单值字段直存 profile JSON，无条目概念）→ 激活分区映射的 have=0 区段不再按上一条
+ *   规则参与缺口计算（「技能/爱好」表单唯一字段解析为 basics.hobbies → skills 区段
+ *   have=0/need=14 误算缺口 → 连点「添加」补空卡）。数据源=resolve 结果（面板 plan 视图
+ *   拿不到 resolve 后 key，keyCandidates 只是候选不算数）：grouped.resolved 的
+ *   item.source?.field_key 首段前缀，按 summary.fields 的 groupId 聚合成组（判定纯函数
+ *   isSingleValueOnlyPartition 在适配器，drivers-unit 单测）。边界：无任何 resolved 结果
+ *   （全部 missing/ambiguous）或组内混有记录区段前缀（如 skills.*）→ 判不了「全属」→
+ *   维持现状口径（护栏不触发，照常补条目）。
  */
 const sectionShortages = computed<SectionShortage[]>(() => {
   if (!resolve.value) return [];
@@ -625,11 +656,25 @@ const sectionShortages = computed<SectionShortage[]>(() => {
   }
   const activeName = getActiveSectionName(document);
   const activeSections = activeName ? (lookupSection(activeName)?.sections ?? []) : [];
+  // T22 单值字段分区判定：各解析组（groupOrder）的 resolved field_key 前缀集合
+  //（fieldGroup 做 field_id→groupId 归属；组内无 resolved 结果 → 空数组 → 判不了）
+  const singleValueOnly = isSingleValueOnlyPartition(
+    groupOrder.value.map((gid) => {
+      const prefixes = new Set<string>();
+      for (const item of grouped.value.resolved) {
+        if (fieldGroup.value.get(item.field_id) !== gid) continue;
+        const fk = item.source?.field_key ?? '';
+        if (fk) prefixes.add(fk.split('.')[0] ?? '');
+      }
+      return [...prefixes];
+    }),
+  );
   const out: SectionShortage[] = [];
   for (const [section, need] of needBySection) {
     if (NON_ENTRY_SECTIONS.has(section)) continue;
     const have = haveBySection.get(section) ?? 0;
     if (have === 0 && !activeSections.includes(section)) continue;
+    if (have === 0 && singleValueOnly) continue; // T22：单值字段分区无条目概念，不补
     if (need > have) {
       out.push({ section, have, need, gap: Math.min(need - have, AUTO_ADD_CAP_PER_SECTION) });
     }
@@ -684,8 +729,16 @@ function sleep(ms: number): Promise<void> {
  * { 定位「添加」→ pointer 三连点击 → 等 800ms }；全部点完后复用既有链路
  * load(true)（交互式重新解析：点编辑→解析→探查→标记）+ startResolve()（重新匹配）→
  * 二轮结果照常展示（applyResolve 再次触发本函数时已被 autoAddedDone 拦住，不会循环）。
- * 护栏：单分区缺口上限 5；「添加」入口找不到 → 停止并提示手动补条目；每分区本会话只补一次
- * （autoAddedDone 置位先于点击：成败都只补这一轮）。
+ * 护栏：单分区缺口上限 5；「添加」入口找不到 → 停止并提示手动补条目；每分区本会话只补一次。
+ * T20e 遗留修复（2026-11-11）：autoAddedDone 置位从「先于点击」（成败都消耗，点击无效后
+ * 本会话不再补）挪到「点后校验新编辑表单出现」之后；1+2 次重点仍无表单 → 也置位（防死
+ * 循环）并 error 提示。点前等可点态超时（按钮恒 .icon-box-disabled）→ 未点击不消耗，
+ * 置位不发生，下轮 resolve 仍可重试。
+ * T20g（2026-11-11 教育分区两卡实测）：取消退出门槛由 isEditing 改为 hasEditForm——
+ * isEditing=「无『编辑』按钮 && 有表单」，多卡分区进编辑态时另一张卡的「编辑」按钮仍可见
+ * → 恒 false → 取消步骤被跳过 → 「添加」点击落在编辑态（.icon-box-disabled）→ 5s 超时报
+ * 错（单卡分区无此问题）。hasEditForm 只看可见 .el-form 控件（saveForm 同款可靠信号）；
+ * T20f 取消重试循环条件同步改用 hasEditForm。
  */
 async function autoAddMissingEntries(): Promise<void> {
   if (autoAdding.value || needAuth.value) return;
@@ -702,8 +755,9 @@ async function autoAddMissingEntries(): Promise<void> {
     // 点「取 消」→等退出动画→**不重新解析**，页面保持只读态再点「添加」。
     // T20f（2026-11-11 教育分区实测）：单次取消偶发不生效（表单未退→添加按钮恒禁用 5s→报错），
     // 加自校验：取消后 2.4s 内仍未退出 → 再点一次（≤2 次重试）。
-    if (isEditing(document)) {
-      for (let attempt = 0; attempt < 3 && isEditing(document); attempt += 1) {
+    // T20g（2026-11-11）：门槛 isEditing → hasEditForm（多卡分区 isEditing 恒 false 的失真修复）。
+    if (hasEditForm(document)) {
+      for (let attempt = 0; attempt < 3 && hasEditForm(document); attempt += 1) {
         const cancelBtn = [...document.querySelectorAll('button')].find(
           (b) => b.offsetParent !== null && (b.textContent || '').replace(/\s+/g, '') === '取消',
         );
@@ -713,7 +767,6 @@ async function autoAddMissingEntries(): Promise<void> {
       }
     }
     for (const s of pending) {
-      autoAddedDone.value = { ...autoAddedDone.value, [s.section]: true };
       for (let i = 0; i < s.gap; i += 1) {
         let btn = findAddEntryButton(document);
         if (!btn) {
@@ -722,7 +775,9 @@ async function autoAddMissingEntries(): Promise<void> {
         }
         // T20e（2026-11-10 家庭分区实测）：站点把编辑态/过渡中的添加按钮标 .icon-box-disabled
         //（点击无效但 DOM 无 disabled 属性，findAddEntryButton 照常命中）→ 点前轮询等可点态；
-        // 点后校验「编辑表单出现」，未出现则重点（≤2 次，防过渡吞点击后 autoAddedDone 白耗）。
+        // 点后校验「编辑表单出现」，未出现则重点（≤2 次，共 3 次点击）。T20e 遗留修复：
+        // autoAddedDone 置位挪到校验之后——3 次仍无表单也置位（防死循环）+error；此处
+        // （等可点态超时）未点击、不消耗，下轮 resolve 仍可重试。
         const deadline = Date.now() + 5000;
         while (Date.now() < deadline && btn.className.includes('icon-box-disabled')) {
           await sleep(300);
@@ -744,6 +799,16 @@ async function autoAddMissingEntries(): Promise<void> {
           await sleep(AUTO_ADD_SETTLE_MS);
           retries += 1;
         }
+        const formShown = ([...document.querySelectorAll('.el-form')] as HTMLElement[]).some(
+          (f) => f.offsetParent !== null,
+        );
+        if (!formShown) {
+          // T20e 遗留：1+2 次重点后仍无编辑表单 → 消耗本分区（防死循环）并如实报错转人工
+          autoAddedDone.value = { ...autoAddedDone.value, [s.section]: true };
+          error.value = '点「添加」后编辑表单未出现（已重试 3 次），请手动补条目';
+          return;
+        }
+        autoAddedDone.value = { ...autoAddedDone.value, [s.section]: true }; // T20e 遗留：校验通过才置位
         added += 1;
       }
     }
@@ -857,13 +922,27 @@ async function rematch(): Promise<void> {
       }
       pendingRematch.value = [...new Set([...pendingRematch.value, s.fieldId])];
     }
-    // ambiguous 已选字段：二次请求 key_candidates=[所选 key]（协议 §4 多轮 resolve）
+    // ambiguous 已选字段：二次请求 key_candidates=[所选 key]（协议 §4 多轮 resolve）。
+    // T26（2026-11-11 歧义裁决多轮消解断链排查）：映射抽纯函数 buildRematchFields
+    // （panel/rematch.ts，identity-unit 单测覆盖）。T26 调试（临时插桩，真站观测后移除）：
+    // 打印裁决表与本次请求实际发出的 key_candidates——与 applyResolve 的响应日志对读定位
+    // 断点：chosenCandidate 空 → 断点在选择→rematch 之间（状态被提前清）；key_candidates
+    // 非空而响应仍 ambiguous → 断点在后端请求 schema/scope 侧（下一步抓 Network 的
+    // /fill/resolve 请求体核对 fields[].key_candidates 是否送达）。
+    const fields2 = buildRematchFields(summary.value.fields, chosenCandidate.value);
+    console.log(
+      '[T26 调试] rematch chosenCandidate =',
+      JSON.stringify(chosenCandidate.value),
+      '; 发出的 fields[].keyCandidates =',
+      JSON.stringify(
+        fields2
+          .filter((f) => (f.keyCandidates ?? []).length > 0)
+          .map((f) => ({ id: f.fieldId, keyCandidates: f.keyCandidates })),
+      ),
+    );
     const summary2: ParseSummary = {
       ...summary.value,
-      fields: summary.value.fields.map((f) => {
-        const chosen = chosenCandidate.value[f.fieldId];
-        return chosen ? { ...f, keyCandidates: [chosen] } : f;
-      }),
+      fields: fields2,
     };
     const cleanBindings = Object.fromEntries(Object.entries(bindings.value).filter(([, v]) => !!v));
     const res = await requestBackground({
