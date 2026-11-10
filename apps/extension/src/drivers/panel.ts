@@ -1009,9 +1009,11 @@ export async function fillSCascader(input: PanelLocateAnchor, regionPath: string
       const nextSelector = SCASCADER_LEVEL_SELECTORS[i + 1] as string;
       const next = await pollUntil(() => firstVisible(nextSelector), PANEL_TIMEOUT_MS);
       if (!next) {
-        // T23c（2026-11-11 CC424774210 实测）：部分站点级联层级不足（籍贯仅省-市两级），
-        // 点完已有级后输入框已按已有段数回填——值前缀等价（regionEquivalent 已放宽）即成功，
-        // 不再强等下一级容器。值也未回填 → 按原错误抛出（真容器缺失）。
+        // T23c/T23d（2026-11-11 CC424774210 实测）：部分站点级联层级不足（籍贯仅省-市两级），
+        // 且点完市后**不立即回填**——需收起面板（点 body）站点才写入「河南-周口」。
+        // 流程：收面板 → 轮询值前缀等价（regionEquivalent 已放宽，4s 窗口）→ 成功即 return true；
+        // 仍未回填 → 按原错误抛出（真容器缺失）。
+        await closeAllPoppers();
         const settled = await pollUntil(() => {
           let el: HTMLInputElement;
           try {
@@ -1020,7 +1022,7 @@ export async function fillSCascader(input: PanelLocateAnchor, regionPath: string
             return null;
           }
           return regionEquivalent(regionPath, el.value ?? '') ? (el.value ?? '') : null;
-        }, 2000);
+        }, 4000);
         if (settled !== null) return true;
         throw new Error(
           `[panel] 点击第 ${i + 1} 级「${segment}」后下一级容器未出现（${nextSelector}，input ${input.locator.selector}）`,
