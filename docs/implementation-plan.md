@@ -71,6 +71,8 @@ competitor-analysis / field-dictionary-draft——已于 2026-11-03 清理，内
 | T20 | 多区段分区补条目（2026-11-10 实测）：①sectionShortages 护栏对齐 §9 文档——have=0 区段在激活分区映射包含它时参与缺口（原「组归属无投票依据」前提随分区识别失效）②消除法 suggestRemainingBinding：新空表单无身份值 → 激活映射池−已占用→恰剩 1 条才绑 ③_SIBLING_KEYS 跨区段键映射（work↔internship 双向 11 键）：绑定记录 section≠命中 key 前缀时显式换前缀取值，reason 注明，查不到如实 missing | ✅ 2026-11-10（4d036a7，release 166→187） |
 | T20b | 自动补条目前退出编辑态（2026-11-10 实测）：编辑态下站点忽略「添加」→点击落空且 autoAddedDone 已置位不再重试。修法：autoAddMissingEntries 点击前 isEditing→cancelEdit()（填充未执行、取消不丢值）| ✅ 2026-11-10（328105e） |
 | T20c | 消除法占用判定（2026-11-10 实测）：只读卡不参与解析→work 记录不在 taken→池 2 条歧义→默认落 work 串数据。修法：RecordSummary+start/end_date，computeOccupiedRecordIds 卡文本含 label 且含 start_date→占用（同名公司靠日期区分）；collectEditEntries 导出+cardText；bindingRows 多区段下拉兜底（label 注记区段名可手选）| ✅ 2026-11-10（b3c9447，identity 35→45；真站实习卡消除法绑 internship+跨区段映射全对） |
+| T20d | autoAdd 轻量退出编辑态（2026-11-10 家庭分区复现）：不可复用 cancelEdit——其尾部 load(true) 经 enterEdit 重开卡，添加点击落回编辑态被站点吞掉。内联：点「取 消」→sleep 1200→不重新解析→只读态点「添加」| ✅ 2026-11-10（5b86ef3） |
+| T20e | 补条目点前等可点态+点后校验（2026-11-10 实测）：站点将编辑态/过渡中的添加按钮标 .icon-box-disabled（无 disabled 属性，findAddEntryButton 照常命中→点击无效）；点后不校验致 autoAddedDone 白耗。点前轮询等可点态（≤5s 超时报错）、点后校验 .el-form 出现未出现重点 ≤2 次。遗留：autoAddedDone 失败仍置位的消耗语义未改（T22 批次一并）| ✅ 2026-11-10（5a90576） |
 | T22 | 单值字段分区不参与补条目（2026-11-10 实测）：「技能/爱好」分区模板是单值爱好字段（basics.hobbies），但 sectionShortages 按 skills 记录数(14)算缺口→误补 4 张空爱好卡。修法：某分区解析组的字段 key 前缀全属 PROFILE_JSON_SECTIONS(basics/intention)→该分区不参与缺口计算（单值字段无条目概念）| 待开发 |
 
 验收 = pipeline-spec.md §4.5（个人信息+学习经历两大项：全标记、下拉 options 非空、地址有省清单、YAML 可导出、枚举不改值）。
