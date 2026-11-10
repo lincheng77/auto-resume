@@ -4,9 +4,11 @@ P2.2 实现（任务书范围）：
 - basics.age ← basics.birth_date（derive_age_from_birthdate；T14/T17 起为独立纯函数，
   同一逻辑供 pipeline 槽位「年龄」复用）
 - *.date_range ← 记录 start_date/end_date 拼接（derive_range_from_start_end）
-- basics.highest_education / graduate_school / graduate_major
-  ← 教育记录中 最高学历层次 且 状态=毕业（derive_highest_education /
-    derive_from_highest_education_record）
+- basics.highest_education ← 在读优先的最高学历记录（T25 2026-11-11 智联
+  CC424774210：有在读记录时取在读中层次最高，无在读回退毕业层次最高；最高学历
+  =当前最高学历含在读，与槽位 edu_highest 不滤状态同口径）/ graduate_school /
+  graduate_major ← 状态=毕业 且层次最高记录（毕业院校/专业保持「毕业」口径，
+  derive_highest_education / derive_from_highest_education_record）
 - education.has_makeup_exam ← 同记录 education.failed_courses_count
   （derive_has_makeup_exam，T13 2026-11-06 智联真站校准：0/缺省 → False，>0 → True；
   记录取 default_record_for_section，与 pipeline 的确定性默认记录同源）
@@ -66,6 +68,26 @@ def _highest_graduated_record(records: list[ResumeRecord]) -> ResumeRecord | Non
     return graduated[0] if graduated else None
 
 
+def _highest_current_record(records: list[ResumeRecord]) -> ResumeRecord | None:
+    """T25（2026-11-11 智联 CC424774210）在读优先的最高学历记录：
+    有在读记录（education_status=在读）→ 在读中层次最高（并列取 sort_order 第一）；
+    无在读 → 维持 _highest_graduated_record（毕业且层次最高，毕业用户行为不变）。
+    肄业/缺状态既不入在读池也不入毕业池（两池口径都不收）。"""
+    def level_key(r: ResumeRecord) -> int:
+        return _LEVEL_ORDER.get((r.content_json or {}).get("education.education_level") or "", 0)
+
+    in_progress = sorted(
+        (
+            r
+            for r in records
+            if r.section == "education"
+            and (r.content_json or {}).get("education.education_status") == "在读"
+        ),
+        key=lambda r: (-level_key(r), r.sort_order or 0),
+    )
+    return in_progress[0] if in_progress else _highest_graduated_record(records)
+
+
 def _as_int(value) -> int | None:
     """宽松取整：bool 不算数（True/False 不是挂科数），非法/缺省回 None。"""
     if isinstance(value, bool):
@@ -113,7 +135,12 @@ def derive(field_key: str, profile, records: list[ResumeRecord]):
         return f"{start.isoformat()} ~ {end.isoformat()}"
 
     if field_key in ("basics.highest_education", "basics.graduate_school", "basics.graduate_major"):
-        record = _highest_graduated_record(records)
+        # T25：最高学历=当前最高学历（含在读：在读层次最高优先）；毕业院校/专业保持
+        # 「毕业」口径（毕业语义派生，不随在读记录走）。
+        if field_key == "basics.highest_education":
+            record = _highest_current_record(records)
+        else:
+            record = _highest_graduated_record(records)
         if record is None:
             return None
         content = record.content_json or {}
@@ -171,10 +198,13 @@ def derive(field_key: str, profile, records: list[ResumeRecord]):
 def default_record_for_section(section: str, records: list[ResumeRecord]) -> ResumeRecord | None:
     """P2.2 无组绑定时记录区段字段的默认取值记录（确定性，P2.3 由 group_bindings 替代）。
 
-    education：毕业且层次最高者优先；其余区段按 sort_order 取第一条。
+    education：有在读记录（education_status=在读）→ 在读中层次最高者优先（T25
+    2026-11-11 智联 CC424774210 实测：在读用户网申教育信息主体就是在读记录——预计
+    毕业时间/在读学历等取在读记录；并列取 sort_order 第一），无在读 → 维持毕业且
+    层次最高（毕业用户行为不变）；其余区段按 sort_order 取第一条。
     """
     if section == "education":
-        return _highest_graduated_record(records)
+        return _highest_current_record(records)
     section_records = sorted(
         (r for r in records if r.section == section), key=lambda r: r.sort_order or 0
     )

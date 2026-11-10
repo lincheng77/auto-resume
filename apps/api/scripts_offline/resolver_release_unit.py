@@ -1197,6 +1197,137 @@ check("K-e1 退化 label「请选择」如实 missing（信息不足不猜，转
       ("missing", None))
 
 
+# ---------- Part L：T25 教育默认记录在读优先（2026-11-11 智联 CC424774210 实测） ----------
+# 背景：个人信息表单「预计取得毕业证、学位证时间」命中 education.degree_cert_date，
+# 未绑定组取默认记录——旧规则「毕业且层次最高」把在读硕士过滤掉，默认记录落到毕业
+# 本科，预计毕业证时间被写成本科的 2021-06-30（正确值在硕士在读记录 2027-06-30）。
+# 产品裁定（主会话）：有在读记录（education_status=在读）→ 教育默认记录取在读中
+# 层次最高者（并列取 sort_order 第一）；无在读 → 维持「毕业且层次最高」（毕业用户
+# 行为完全不变）。影响面：default_record_for_section 的 education 分支 +
+# basics.highest_education 派生（最高学历=当前最高学历含在读，与槽位 edu_highest
+# 不滤状态同口径）；毕业院校/专业（basics.graduate_school/graduate_major）语义是
+# 「毕业」，维持旧 _highest_graduated_record 口径不动。覆盖：
+#   a) 在读硕士+毕业本科 → 默认记录=在读硕士（在读 sort_order 靠后仍胜出）；
+#   b) 全毕业无在读 → 行为与改前一致（回归）；肄业两池都不入；
+#   c) 端到端：未绑定组「预计取得毕业证、学位证时间」date_panel → 值=在读硕士的
+#      2027-06-30（本 bug 回归锁定）；
+#   d) 在读内部选取：层次最高优先；两条在读并列 → sort_order 第一；
+#   e) 派生口径随行：highest_education 用新规则（在读硕士→硕士研究生），毕业院校/
+#      专业维持毕业口径（取本科毕业记录），has_makeup_exam 随默认记录（在读记录
+#      挂科数），其余区段（work）sort_order 第一条不变。
+_L_EDU_MASTER = types.SimpleNamespace(
+    id="rec-edu-l-master", profile_id="p1", section="education", sort_order=1,
+    content_json={
+        "education.school_name": "中国航空研究院",
+        "education.major": "航空工程",
+        "education.education_level": "硕士研究生",
+        "education.education_status": "在读",
+        "education.start_date": "2024-09-01",
+        "education.end_date": "2027-06-30",
+        "education.degree_cert_date": "2027-06-30",
+        "education.failed_courses_count": 2,
+    },
+)
+_L_EDU_BACHELOR = types.SimpleNamespace(
+    id="rec-edu-l-bachelor", profile_id="p1", section="education", sort_order=0,
+    content_json={
+        "education.school_name": "郑州轻工业大学",
+        "education.major": "计算机科学与技术",
+        "education.education_level": "本科",
+        "education.education_status": "毕业",
+        "education.degree_cert_date": "2021-06-30",
+        "education.failed_courses_count": 0,
+    },
+)
+_L_EDU_TIE_IN_PROGRESS = types.SimpleNamespace(
+    id="rec-edu-l-tie", profile_id="p1", section="education", sort_order=0,
+    content_json={"education.school_name": "并列在读硕士", "education.education_level": "硕士研究生",
+                  "education.education_status": "在读", "education.degree_cert_date": "2026-06-30"},
+)
+_L_EDU_PHD_IN_PROGRESS = types.SimpleNamespace(
+    id="rec-edu-l-phd", profile_id="p1", section="education", sort_order=1,
+    content_json={"education.school_name": "在读博士", "education.education_level": "博士研究生",
+                  "education.education_status": "在读", "education.degree_cert_date": "2029-06-30"},
+)
+_L_EDU_SUSPENDED = types.SimpleNamespace(
+    id="rec-edu-l-susp", profile_id="p1", section="education", sort_order=2,
+    content_json={"education.school_name": "肄业硕士", "education.education_level": "硕士研究生",
+                  "education.education_status": "肄业", "education.degree_cert_date": "2025-06-30"},
+)
+_L_WORK_FIRST = types.SimpleNamespace(
+    id="rec-work-l", profile_id="p1", section="work", sort_order=0,
+    content_json={"work.company_name": "首选公司"},
+)
+_L_WORK_SECOND = types.SimpleNamespace(
+    id="rec-work-l2", profile_id="p1", section="work", sort_order=1,
+    content_json={"work.company_name": "第二条公司"},
+)
+
+# L 批 a：默认记录在读优先
+check("L-a1 在读硕士+毕业本科 → 默认记录=在读硕士（在读 sort_order=1 靠后仍胜出，非「第一条」路径）",
+      _dv.default_record_for_section("education", [_L_EDU_BACHELOR, _L_EDU_MASTER]).id,
+      "rec-edu-l-master")
+check("L-a2 默认记录函数：空记录 → None（不编造）",
+      _dv.default_record_for_section("education", []), None)
+
+# L 批 b：全毕业无在读 → 与改前一致（毕业用户行为不变）
+check("L-b1 全毕业（本科+硕士）→ 默认记录=层次最高毕业记录（回归）",
+      _dv.default_record_for_section("education", H_EDU).id, "rec-edu-highest")
+check("L-b2 仅毕业本科 → 默认记录=本科记录（回归）",
+      _dv.default_record_for_section("education", [_L_EDU_BACHELOR]).id, "rec-edu-l-bachelor")
+check("L-b3 肄业不入在读池也不入毕业池 → None（与改前一致，不外溢）",
+      _dv.default_record_for_section("education", [_L_EDU_SUSPENDED]), None)
+
+# L 批 c：端到端——未绑定组「预计取得毕业证、学位证时间」（本 bug 回归锁定）
+_l_c = _build(
+    make_field("l-c1", "预计取得毕业证、学位证时间（海外留学人员需填写完成教育部认证时间）", "date_panel"),
+    REAL, records=[_L_EDU_BACHELOR, _L_EDU_MASTER],
+)
+check("L-c1 端到端 resolved（默认记录=在读硕士）",
+      (_l_c.status, _l_c.source.field_key), ("resolved", "education.degree_cert_date"))
+check("L-c2 值=在读硕士的 2027-06-30（date；旧规则会错取本科 2021-06-30）",
+      (_l_c.value.type, _l_c.value.value), ("date", "2027-06-30"))
+check("L-c3 record_id=在读硕士记录", _l_c.source.record_id, "rec-edu-l-master")
+_l_c2 = _build(make_field("l-c4", "预计取得毕业证、学位证时间", "date_panel"), REAL,
+               records=[_L_EDU_BACHELOR, _L_EDU_MASTER])
+check("L-c4 短 label 同路：alias 命中后默认记录同源（2027-06-30/在读硕士）",
+      (_l_c2.value.value, _l_c2.source.record_id), ("2027-06-30", "rec-edu-l-master"))
+
+# L 批 d：在读池内选取——层次最高优先；并列取 sort_order 第一
+check("L-d1 在读博士 sort_order 靠后仍胜在读硕士（在读池内层次最高优先）",
+      _dv.default_record_for_section("education", [_L_EDU_MASTER, _L_EDU_PHD_IN_PROGRESS]).id,
+      "rec-edu-l-phd")
+check("L-d2 两条在读硕士并列 → sort_order 第一",
+      _dv.default_record_for_section("education", [_L_EDU_MASTER, _L_EDU_TIE_IN_PROGRESS]).id,
+      "rec-edu-l-tie")
+check("L-d3 在读+肄业 → 在读记录入选（肄业不进在读池）",
+      _dv.default_record_for_section("education", [_L_EDU_SUSPENDED, _L_EDU_TIE_IN_PROGRESS]).id,
+      "rec-edu-l-tie")
+
+# L 批 e：派生口径随行（默认取值→新规则；毕业语义→旧函数）
+check("L-e1 derive highest_education：在读硕士+毕业本科 → 硕士研究生（当前最高学历含在读）",
+      _dv.derive("basics.highest_education", PROFILE_MAIN, [_L_EDU_BACHELOR, _L_EDU_MASTER]),
+      "硕士研究生")
+check("L-e2 derive highest_education：全毕业回归不变（层次最高毕业记录）",
+      _dv.derive("basics.highest_education", PROFILE_MAIN, H_EDU), "硕士研究生")
+check("L-e3 derive graduate_school 保持毕业口径 → 本科毕业记录学校",
+      _dv.derive("basics.graduate_school", PROFILE_MAIN, [_L_EDU_BACHELOR, _L_EDU_MASTER]),
+      "郑州轻工业大学")
+check("L-e4 derive graduate_major 保持毕业口径 → 本科毕业记录专业",
+      _dv.derive("basics.graduate_major", PROFILE_MAIN, [_L_EDU_BACHELOR, _L_EDU_MASTER]),
+      "计算机科学与技术")
+check("L-e5 derive has_makeup_exam 随默认记录 → 在读硕士挂科数 2 → True（旧规则会取毕业本科 0 → False）",
+      _dv.derive("education.has_makeup_exam", PROFILE_MAIN, [_L_EDU_BACHELOR, _L_EDU_MASTER]), True)
+check("L-e6 补考派生回归：仅毕业本科挂科 0 → False",
+      _dv.derive("education.has_makeup_exam", PROFILE_MAIN, [_L_EDU_BACHELOR]), False)
+check("L-e7 work 默认记录仍 sort_order 第一（本任务不改动）",
+      _dv.default_record_for_section("work", [_L_WORK_SECOND, _L_WORK_FIRST]).id, "rec-work-l")
+_l_e8 = _build(make_field("l-e9", "最高学历", "panel_select", _edu_opts), REAL,
+               records=[_L_EDU_BACHELOR, _L_EDU_MASTER])
+check("L-e8 端到端 最高学历派生在读优先：下拉 resolved=硕士研究生（非本科）",
+      (_l_e8.status, _l_e8.value.value), ("resolved", "硕士研究生"))
+
+
 # ---------- 汇总 ----------
 failed = [r for r in results if not r[1]]
 for name, ok, detail in results:
