@@ -568,7 +568,7 @@ const sectionShortages = computed<SectionShortage[]>(() => {
   return out.sort((a, b) => a.section.localeCompare(b.section));
 });
 
-/** pointer 三连点击「添加」（与适配器 enterEdit 同手法：pointerdown/pointerup + click——
+/** pointer 三连点击（与适配器 enterEdit 同手法：pointerdown/pointerup + click——
  *  2026-11-07 真站校准裸 .click() 不触发，需完整 pointer 手势） */
 function tapAddButton(btn: HTMLElement): void {
   const r = btn.getBoundingClientRect();
@@ -576,7 +576,34 @@ function tapAddButton(btn: HTMLElement): void {
   const py = r.y + Math.min(10, r.height / 2);
   btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, clientX: px, clientY: py }));
   btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, clientX: px, clientY: py }));
-  btn.click(); // 仅「添加」入口（补足条目差额，用户决策 2026-11-08）；保存/取消/投递类按钮不在本路径
+  btn.click(); // 点击目标由调用方决定：「添加」（T16 补缺口/T16b 引导）、「取 消」（T18e 退出编辑）；
+  // 「保 存」只走 autoSavePage（failed=0 且 stale=0 时），「预览」「立即投递」不在任何路径（红线）。
+}
+
+/**
+ * T18e 面板「取消编辑」（2026-11-10 真站实测缺口）：页面表单还开着（编辑态）时，站点忽略
+ * 右侧分区切换（点导航无响应），插件流程卡死在旧表单上。本按钮点页面「取 消」退出编辑
+ * （不保存——丢弃未保存改动属回退操作；「保 存」红线不变），随后重新解析回只读卡片态。
+ * 仅页面不在编辑态时静默返回（无脑点取消有误点他处风险）。
+ */
+async function cancelEdit(): Promise<void> {
+  if (needAuth.value || loading.value) return;
+  if (!isEditing(document)) return;
+  const btn = [...document.querySelectorAll('button')].find(
+    (b) => b.offsetParent !== null && (b.textContent || '').replace(/\s+/g, '') === '取消',
+  );
+  if (!btn) {
+    error.value = '页面在编辑态但未找到「取 消」按钮';
+    return;
+  }
+  loading.value = true;
+  try {
+    tapAddButton(btn); // 指针三连同款（点击目标=取消，见 tapAddButton 注释边界）
+    await sleep(900); // 表单退出动画 + 只读卡片回填
+    await load(true);
+  } finally {
+    loading.value = false;
+  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1036,6 +1063,15 @@ onMounted(() => {
             @click="manualReparse"
           >
             {{ loading ? '解析中…' : '重新解析' }}
+          </button>
+          <button
+            v-if="view === 'parse'"
+            class="ar-btn"
+            type="button"
+            title="页面表单还开着（编辑态）时站点会忽略分区切换——点此点页面「取 消」退出编辑（不保存）"
+            @click="cancelEdit"
+          >
+            取消编辑
           </button>
           <button v-if="view === 'parse' && summary" class="ar-btn" type="button" title="下载解析结果 YAML（供人工审阅/版本比对）" @click="exportYaml">
             导出YAML
