@@ -876,6 +876,8 @@ const needRematch = computed(() => bindingsDirty.value || pendingRematch.value.l
 
 function onBindingChange(): void {
   bindingsDirty.value = true;
+  // T26 调试（临时）:显示绑定快照
+  error.value = 'T26调试 change后 bindings=' + JSON.stringify(bindings.value);
 }
 
 /** T18b-②：resolved 勾选框变更 → 记录/解除用户显式取消勾选（本大项内持续有效） */
@@ -945,6 +947,8 @@ async function rematch(): Promise<void> {
       fields: fields2,
     };
     const cleanBindings = Object.fromEntries(Object.entries(bindings.value).filter(([, v]) => !!v));
+    // T26 调试（临时）:显示本次 rematch 发出的绑定与裁决
+    error.value = 'T26调试 bindings=' + JSON.stringify(cleanBindings) + ' chosen=' + JSON.stringify(chosenCandidate.value);
     const res = await requestBackground({
       type: 'AR_RESOLVE',
       summary: summary2,

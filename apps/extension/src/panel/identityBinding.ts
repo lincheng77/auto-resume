@@ -172,10 +172,16 @@ export function computeOccupiedRecordIds(
     // ②日期证据 start/end **任一**命中即坐实（卡上入学时间被改为 09-30、档案
     //   09-01，start 单证据会漏判在读记录）。
     const tail = nr.length >= 8 ? nr.slice(-8) : nr;
+    // T27b:日期证据放宽到**年份**——站点导入的粗略日期(2021-01-01)与档案精确日期
+    // (2021-07-01)同公司同年即应视为同一条经历(中国航空集团站实习/工作分区实测)
+    const dateHit = (d: string, card: string): boolean => {
+      if (d === '') return false;
+      return card.includes(d) || card.includes(d.slice(0, 4));
+    };
     const hit = ncards.some((card) => {
       const labelHit = card.includes(nr) || (nr.length >= 8 && card.includes(tail));
       if (!labelHit) return false;
-      return nd === '' || card.includes(nd) || (ne !== '' && card.includes(ne));
+      return nd === '' || dateHit(nd, card) || (ne !== '' && dateHit(ne, card));
     });
     if (hit) occupied.add(rec.id);
   }
