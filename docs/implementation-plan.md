@@ -67,6 +67,10 @@ competitor-analysis / field-dictionary-draft——已于 2026-11-03 清理，内
 | T18e | 面板「取消编辑」按钮（2026-11-10 实测）：表单开着（编辑态）时站点忽略分区切换，流程卡死。修法：解析视图工具栏加「取消编辑」→ isEditing 前提→点页面「取 消」→重新解析 | ✅ 2026-11-10（d70cf40） |
 | T18f | 保存确认弹窗自动点「确认」（2026-11-10 用户决策「遇到这种情况点确认」）：站点保存时弹「学校名称不在平台收录范围，请确认是否正确？」[修改][确认]，确认框挂着表单不退出。修法：saveForm 退出轮询内查弹层容器的「确认」按钮指针三连（上限 2 次）；只认「确认」不点「修改」；投递/预览弹窗不在任何路径 | ✅ 2026-11-10（48ac229，两卡保存均借此通过） |
 | T18g | enterEdit 多卡分区点「未完成卡」（2026-11-10 实测）：固定点第一个「编辑」=已完成卡被反复打开，后面的卡够不着。修法：collectEditEntries 双段收集全部编辑入口，卡片边界=「textContent 恰含 1 个编辑的最大祖先」（模板无关），卡内 '--' 占位最多者胜（并列取文档序第一）| ✅ 2026-11-10（ccc98cc，真站自动开本科卡） |
+| T19 | work.has_experience 闸门字段+派生（2026-11-10 实测）：「是否有实习/工作经历」申请级闸门题（是/否）目录无字段 → 新增布尔字段，派生=work/internship 任一区段有记录→是、均无→否（资料记录即事实来源不编造，has_makeup_exam 同模式）。且每条新条目都要过一遍该闸门（添加后先答闸门再展开明细）| ✅ 2026-11-10（997520b，release 148→166） |
+| T20 | 多区段分区补条目（2026-11-10 实测）：①sectionShortages 护栏对齐 §9 文档——have=0 区段在激活分区映射包含它时参与缺口（原「组归属无投票依据」前提随分区识别失效）②消除法 suggestRemainingBinding：新空表单无身份值 → 激活映射池−已占用→恰剩 1 条才绑 ③_SIBLING_KEYS 跨区段键映射（work↔internship 双向 11 键）：绑定记录 section≠命中 key 前缀时显式换前缀取值，reason 注明，查不到如实 missing | ✅ 2026-11-10（4d036a7，release 166→187） |
+| T20b | 自动补条目前退出编辑态（2026-11-10 实测）：编辑态下站点忽略「添加」→点击落空且 autoAddedDone 已置位不再重试。修法：autoAddMissingEntries 点击前 isEditing→cancelEdit()（填充未执行、取消不丢值）| ✅ 2026-11-10（328105e） |
+| T20c | 消除法占用判定（2026-11-10 实测）：只读卡不参与解析→work 记录不在 taken→池 2 条歧义→默认落 work 串数据。修法：RecordSummary+start/end_date，computeOccupiedRecordIds 卡文本含 label 且含 start_date→占用（同名公司靠日期区分）；collectEditEntries 导出+cardText；bindingRows 多区段下拉兜底（label 注记区段名可手选）| ✅ 2026-11-10（b3c9447，identity 35→45；真站实习卡消除法绑 internship+跨区段映射全对） |
 
 验收 = pipeline-spec.md §4.5（个人信息+学习经历两大项：全标记、下拉 options 非空、地址有省清单、YAML 可导出、枚举不改值）。
 
