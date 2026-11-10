@@ -700,13 +700,16 @@ async function autoAddMissingEntries(): Promise<void> {
     // T20d（2026-11-10 家庭分区复现实测）：不可复用 cancelEdit——其尾部 load(true) 会经 enterEdit
     // 立刻重新打开一张卡，autoAdd 的「添加」点击又落回编辑态被站点吞掉。内联轻量退出：
     // 点「取 消」→等退出动画→**不重新解析**，页面保持只读态再点「添加」。
+    // T20f（2026-11-11 教育分区实测）：单次取消偶发不生效（表单未退→添加按钮恒禁用 5s→报错），
+    // 加自校验：取消后 2.4s 内仍未退出 → 再点一次（≤2 次重试）。
     if (isEditing(document)) {
-      const cancelBtn = [...document.querySelectorAll('button')].find(
-        (b) => b.offsetParent !== null && (b.textContent || '').replace(/\s+/g, '') === '取消',
-      );
-      if (cancelBtn) {
+      for (let attempt = 0; attempt < 3 && isEditing(document); attempt += 1) {
+        const cancelBtn = [...document.querySelectorAll('button')].find(
+          (b) => b.offsetParent !== null && (b.textContent || '').replace(/\s+/g, '') === '取消',
+        );
+        if (!cancelBtn) break;
         tapAddButton(cancelBtn);
-        await sleep(1200); // 表单退出动画 + 只读卡片回填（实测 900ms 不够站点过渡完成）
+        await sleep(1200);
       }
     }
     for (const s of pending) {
