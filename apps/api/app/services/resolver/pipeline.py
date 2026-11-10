@@ -44,6 +44,15 @@ work_description↔internship_description，其余同名直接换前缀）。背
 identityBinding.ts suggestRemainingBinding），记录里只有 internship.* 键。仅组绑定记录
 走此分支（默认记录/槽位路径不变），记录无目标 key → 维持 missing 如实不编造；
 匹配层不动（字段仍命中 work.* key），映射只发生在取值侧。
+T24（2026-11-11，申请级闸门字段批次二）：basics.is_chinese_nationality（国籍是否为
+中国，智联 CC424774210 实测 panel_select 是/否）与 education.has_overseas_study_experience
+（是否有海外学习经历）同 T19 口径——不在任何记录 content_json 里的申请级汇总题，
+值由 derive 按资料派生（basics.nationality 含「中国」→是；任一教育记录海外标记为真
+→是，全部缺失或假→否），按 key 接通派生分支（登记表 _GATE_DERIVE_REASONS），False
+亦是答案，转换走既有布尔链路（converting 不动）。同批目录别名：degree_cert_date +=
+「预计取得毕业证、学位证时间」等（真站 label 带括注说明，归一化剥离后走别名兜底）、
+home_address +=「通信地址」（真站写法，CC120896810 曾命中、CC424774210 missing 的
+缺口补正）。
 """
 import json
 from datetime import date, timedelta
@@ -131,6 +140,17 @@ _SIBLING_KEYS: dict[tuple[str, str], dict[str, str]] = {
 # None，行为与 T21 之前完全一致。
 _CROSS_SECTION_ALLOW: dict[str, frozenset[str]] = {
     "skills": frozenset({"basics.hobbies"}),
+}
+
+# T19/T24（2026-11-10/11，申请级闸门字段）：与 work.has_experience（T19）同款——派生域
+# 是跨区段记录存在性 / profile JSON 而非单字段处理器，目录无 derivation 属性，故按
+# key 接通派生分支（False 亦是派生答案，is not None 判定使其通过，随后走既有布尔
+# 转换 True/False→是/否）。表值 = 派生来源文案（写入 source.reason）。新增闸门题须
+# 显式登记，不泛化、不自动推导（与 _SIBLING_KEYS / _CROSS_SECTION_ALLOW 同风格）。
+_GATE_DERIVE_REASONS: dict[str, str] = {
+    "work.has_experience": "由资料派生：work/internship 任一区段有记录 → 是，均无记录 → 否",
+    "basics.is_chinese_nationality": "由资料派生：basics.nationality 含「中国」 → 是，否则 → 否",
+    "education.has_overseas_study_experience": "由资料派生：任一教育记录标记海外留学 → 是，全部缺失或假 → 否",
 }
 
 
@@ -426,9 +446,9 @@ def _build_result(
     #    T14/T17 槽位字段例外：直接取槽记录（组绑定机制天然跳过——值只来自槽记录，
     #    不跨记录拼接）；槽记录不存在 → missing，如实注明（不编造）
     record: ResumeRecord | None = None
-    if key == "work.has_experience":
-        # T19 申请级闸门字段：不在任何记录 content_json 里，不走记录取值路径；
-        # record 保持 None（source.record_id=None——值来自记录存在性，不指向单条记录）
+    if key in ("work.has_experience", "education.has_overseas_study_experience"):
+        # T19/T24 申请级闸门字段：不在任何记录 content_json 里，不走记录取值路径；
+        # record 保持 None（source.record_id=None——值来自记录存在性/资料汇总，不指向单条记录）
         pass
     elif section not in PROFILE_JSON_SECTIONS:
         if slot_id:
@@ -468,15 +488,15 @@ def _build_result(
     # 4. 派生优先（有已实现处理器且有依据才派生，否则回落原始值）
     derivation = catalog_field.get("derivation")
     derived_reason = ""
-    if key == "work.has_experience":
-        # T19（2026-11-10 智联 CC120896810 实测）：闸门题由资料派生（work/internship
-        # 任一区段有记录→是，均无→否）。派生域是跨区段记录存在性而非单字段处理器，
-        # 目录无 derivation 属性，故按 key 接通；False 亦是派生答案（is not None 判定
-        # 使其通过），随后走既有布尔转换（True→「是」/False→「否」）。
+    if key in _GATE_DERIVE_REASONS:
+        # T19/T24（2026-11-10/11 智联实测）：申请级闸门题由资料派生（来源文案登记在
+        # _GATE_DERIVE_REASONS）。派生域是跨区段记录存在性/profile JSON 而非单字段
+        # 处理器，目录无 derivation 属性，故按 key 接通；False 亦是派生答案（is not
+        # None 判定使其通过），随后走既有布尔转换（True→「是」/False→「否」）。
         derived = derive_value(key, profile, records)
         if derived is not None:
             raw = derived
-            derived_reason = "由资料派生：work/internship 任一区段有记录 → 是，均无记录 → 否"
+            derived_reason = _GATE_DERIVE_REASONS[key]
     elif derivation:
         derive_records = [record] if key.endswith(".date_range") else records
         derived = derive_value(key, profile, derive_records)

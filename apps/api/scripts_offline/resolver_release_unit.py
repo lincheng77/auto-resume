@@ -998,6 +998,205 @@ check("J0 唯一不同名对锁定", pipeline._SIBLING_KEYS[("work", "internship
       "internship.internship_description")
 
 
+# ---------- Part K：T24 申请级闸门字段批次二（2026-11-11 智联 CC424774210 实测） ----------
+# 背景：中国航空集团站个人信息表单 5 个缺失项，本批可解 3 项 + 1 项别名补正 + 1 项如实
+# missing（退化 label「请选择」信息不足，不猜）。覆盖：
+#   a) 「国籍是否为中国」（panel_select 是/否，必填）：label 精确命中目录新字段
+#      basics.is_chinese_nationality；值由 basics.nationality 派生（含「中国」→「是」，
+#      不含/缺省→「否」；T19 work.has_experience 同款「资料派生布尔」，恒有答案）；
+#   b) 「是否有海外学习经历」（panel_select 是/否，必填）：label 精确命中目录新字段
+#      education.has_overseas_study_experience；教育记录无海外标记 → 派生「否」，
+#      任一记录 is_overseas_study/is_overseas_school/is_overseas 为真 → 「是」
+#      （申请级汇总口径，与记录级 is_overseas_study「本段」区分）；
+#   c) 「预计取得毕业证、学位证时间（海外留学人员需填写完成教育部认证时间）」
+#      （date_panel，必填）：档案 education.degree_cert_date 已有值，缺口在 label 太长
+#      ——目录 1.3.7 加别名三个，真站长 label 括注剥离后归一化命中 + 端到端 date 值；
+#   d) 回归：本批别名不破坏既有 label 精确命中；「通信地址」补正挂 basics.home_address
+#      （CC120896810 曾 filled、CC424774210 missing 的缺口：目录只有「通讯地址」）；
+#      退化 label「请选择」如实 missing。
+_K_PROFILE_CN = types.SimpleNamespace(
+    id="p1", user_id="u1", revision=7,
+    basics_json={"basics.nationality": "中国"},
+    intention_json={},
+)
+_K_PROFILE_FOREIGN = types.SimpleNamespace(
+    id="p1", user_id="u1", revision=7,
+    basics_json={"basics.nationality": "加拿大"},
+    intention_json={},
+)
+_K_PROFILE_ADDR = types.SimpleNamespace(
+    id="p1", user_id="u1", revision=7,
+    basics_json={"basics.home_address": "河南省郑州市金水区某街道 1 号"},
+    intention_json={},
+)
+_K_EDU_PLAIN = types.SimpleNamespace(
+    id="rec-edu-k1", profile_id="p1", section="education", sort_order=0,
+    content_json={
+        "education.school_name": "郑州轻工业大学",
+        "education.education_level": "本科",
+        "education.education_status": "毕业",
+        "education.degree_cert_date": "2027-06-30",
+    },
+)
+_K_EDU_OVERSEAS = types.SimpleNamespace(
+    id="rec-edu-k2", profile_id="p1", section="education", sort_order=1,
+    content_json={
+        "education.school_name": "University of Toronto",
+        "education.education_level": "硕士研究生",
+        "education.education_status": "毕业",
+        "education.is_overseas_study": True,
+    },
+)
+
+# K 批 a（国籍闸门）：匹配层 label 精确 + 两个别名
+check("K-a1 「国籍是否为中国」label 层精确定位（_text_tiers 首层=label 且唯一）",
+      matching._text_tiers(["国籍是否为中国"], REAL, None)[0],
+      ("label", [("basics.is_chinese_nationality", "国籍是否为中国")]))
+check("K-a2 label「国籍是否为中国」命中（alias/high）",
+      matching.match_field(make_field("k-a2", "国籍是否为中国", "panel_select", _YES_NO), REAL),
+      ("basics.is_chinese_nationality", "alias", "high"))
+check("K-a3 别名「国籍是否中国」命中",
+      matching.match_field(make_field("k-a3", "国籍是否中国", "panel_select", _YES_NO), REAL),
+      ("basics.is_chinese_nationality", "alias", "high"))
+check("K-a4 别名「是否中国国籍」命中",
+      matching.match_field(make_field("k-a4", "是否中国国籍", "panel_select", _YES_NO), REAL),
+      ("basics.is_chinese_nationality", "alias", "high"))
+check("K-a5 端到端 resolved（nationality=中国 派生 True，match_method=alias）",
+      (lambda _r: (_r.status, _r.source.field_key, _r.source.match_method))(
+          _build(make_field("k-a5", "国籍是否为中国", "panel_select", _YES_NO), REAL, profile=_K_PROFILE_CN)),
+      ("resolved", "basics.is_chinese_nationality", "alias"))
+check("K-a6 值=「是」（string，选项是/否映射）",
+      _build(make_field("k-a6", "国籍是否为中国", "panel_select", _YES_NO), REAL, profile=_K_PROFILE_CN).value.value,
+      "是")
+check("K-a7 reason 注明派生来源",
+      "派生" in (_build(make_field("k-a7", "国籍是否为中国", "panel_select", _YES_NO), REAL,
+                       profile=_K_PROFILE_CN).source.reason or ""), True)
+check("K-a8 record_id=None（值来自 profile JSON，不指向记录）",
+      _build(make_field("k-a8", "国籍是否为中国", "panel_select", _YES_NO), REAL,
+             profile=_K_PROFILE_CN).source.record_id, None)
+check("K-a9 nationality 不含中国 → resolved「否」（False 亦是派生答案）",
+      (lambda _r: (_r.status, _r.value.value))(
+          _build(make_field("k-a9", "国籍是否为中国", "panel_select", _YES_NO), REAL, profile=_K_PROFILE_FOREIGN)),
+      ("resolved", "否"))
+
+# K 批 a 补充：derive 纯函数单元（恒有答案，永不 None）
+check("K-a10 derive: nationality=中国 → True",
+      _dv.derive("basics.is_chinese_nationality", _K_PROFILE_CN, []), True)
+check("K-a11 derive: nationality=加拿大 → False",
+      _dv.derive("basics.is_chinese_nationality", _K_PROFILE_FOREIGN, []), False)
+check("K-a12 derive: nationality 缺省 → False（恒有答案不返回 None）",
+      _dv.derive("basics.is_chinese_nationality", PROFILE_MAIN, []), False)
+check("K-a13 derive: 含「中国」的长值（中国国籍）→ True",
+      _dv.derive("basics.is_chinese_nationality",
+                 types.SimpleNamespace(basics_json={"basics.nationality": "中国国籍"}, intention_json={}), []),
+      True)
+
+# K 批 b（海外学习经历闸门）：匹配层 label 精确 + 两个别名
+check("K-b1 「是否有海外学习经历」label 层精确定位（首层=label 且唯一）",
+      matching._text_tiers(["是否有海外学习经历"], REAL, None)[0],
+      ("label", [("education.has_overseas_study_experience", "是否有海外学习经历")]))
+check("K-b2 label「是否有海外学习经历」命中（alias/high）",
+      matching.match_field(make_field("k-b2", "是否有海外学习经历", "panel_select", _YES_NO), REAL),
+      ("education.has_overseas_study_experience", "alias", "high"))
+check("K-b3 别名「是否有海外留学经历」命中",
+      matching.match_field(make_field("k-b3", "是否有海外留学经历", "panel_select", _YES_NO), REAL),
+      ("education.has_overseas_study_experience", "alias", "high"))
+check("K-b4 别名「有无海外学习经历」命中",
+      matching.match_field(make_field("k-b4", "有无海外学习经历", "panel_select", _YES_NO), REAL),
+      ("education.has_overseas_study_experience", "alias", "high"))
+check("K-b5 端到端 resolved（教育记录无海外标记 派生 False）",
+      (lambda _r: (_r.status, _r.source.field_key))(
+          _build(make_field("k-b5", "是否有海外学习经历", "panel_select", _YES_NO), REAL,
+                 profile=PROFILE_MAIN, records=[_K_EDU_PLAIN])),
+      ("resolved", "education.has_overseas_study_experience"))
+check("K-b6 值=「否」（False 亦是派生答案，不误报 missing）",
+      _build(make_field("k-b6", "是否有海外学习经历", "panel_select", _YES_NO), REAL,
+             profile=PROFILE_MAIN, records=[_K_EDU_PLAIN]).value.value,
+      "否")
+check("K-b7 reason 注明派生来源",
+      "派生" in (_build(make_field("k-b7", "是否有海外学习经历", "panel_select", _YES_NO), REAL,
+                       profile=PROFILE_MAIN, records=[_K_EDU_PLAIN]).source.reason or ""), True)
+check("K-b8 record_id=None（值来自跨记录汇总，不指向单条记录）",
+      _build(make_field("k-b8", "是否有海外学习经历", "panel_select", _YES_NO), REAL,
+             profile=PROFILE_MAIN, records=[_K_EDU_PLAIN]).source.record_id, None)
+check("K-b9 任一教育记录 is_overseas_study 为真 → 「是」",
+      _build(make_field("k-b9", "是否有海外学习经历", "panel_select", _YES_NO), REAL,
+             profile=PROFILE_MAIN, records=[_K_EDU_PLAIN, _K_EDU_OVERSEAS]).value.value,
+      "是")
+
+# K 批 b 补充：derive 纯函数单元（存在性判定恒有答案；申请级汇总与记录级口径区分）
+check("K-b10 derive: 无教育记录 → False（恒有答案不返回 None）",
+      _dv.derive("education.has_overseas_study_experience", PROFILE_MAIN, []), False)
+check("K-b11 derive: 教育记录标记 False → False",
+      _dv.derive("education.has_overseas_study_experience", PROFILE_MAIN,
+                 [types.SimpleNamespace(id="r-k11", profile_id="p1", section="education", sort_order=0,
+                                        content_json={"education.is_overseas_study": False})]), False)
+check("K-b12 derive: is_overseas_school 为真 → True",
+      _dv.derive("education.has_overseas_study_experience", PROFILE_MAIN,
+                 [_K_EDU_PLAIN,
+                  types.SimpleNamespace(id="r-k12", profile_id="p1", section="education", sort_order=1,
+                                        content_json={"education.is_overseas_school": True})]), True)
+check("K-b13 derive: is_overseas 为真 → True（三标记任一即可）",
+      _dv.derive("education.has_overseas_study_experience", PROFILE_MAIN,
+                 [types.SimpleNamespace(id="r-k13", profile_id="p1", section="education", sort_order=0,
+                                        content_json={"education.is_overseas": True})]), True)
+check("K-b14 derive: 非教育区段记录不参与（work.is_overseas 不算海外学习）",
+      _dv.derive("education.has_overseas_study_experience", PROFILE_MAIN,
+                 [types.SimpleNamespace(id="r-k14", profile_id="p1", section="work", sort_order=0,
+                                        content_json={"work.is_overseas": True})]), False)
+check("K-b15 记录级 is_overseas_study 不回归（label「本段是否留学经历」仍命中记录级字段）",
+      matching.match_field(make_field("k-b15", "本段是否留学经历", "select"), REAL),
+      ("education.is_overseas_study", "alias", "high"))
+
+# K 批 c（毕业证/学位证时间）：目录 1.3.7 别名命中 + 真站长 label 括注剥离
+check("K-c1 别名「预计取得毕业证、学位证时间」精确命中（alias/high）",
+      matching.match_field(make_field("k-c1", "预计取得毕业证、学位证时间", "date_panel"), REAL),
+      ("education.degree_cert_date", "alias", "high"))
+check("K-c2 别名无顿号变体「预计取得毕业证学位证时间」命中",
+      matching.match_field(make_field("k-c2", "预计取得毕业证学位证时间", "date_panel"), REAL),
+      ("education.degree_cert_date", "alias", "high"))
+check("K-c3 短别名「毕业证学位证时间」命中",
+      matching.match_field(make_field("k-c3", "毕业证学位证时间", "date_panel"), REAL),
+      ("education.degree_cert_date", "alias", "high"))
+check("K-c4 真站长 label（带括注说明）括注剥离后归一化命中（alias/medium）",
+      matching.match_field(
+          make_field("k-c4", "预计取得毕业证、学位证时间（海外留学人员需填写完成教育部认证时间）", "date_panel"), REAL),
+      ("education.degree_cert_date", "alias", "medium"))
+_k_c = _build(
+    make_field("k-c5", "预计取得毕业证、学位证时间（海外留学人员需填写完成教育部认证时间）", "date_panel"),
+    REAL, profile=PROFILE_MAIN, records=[_K_EDU_PLAIN],
+)
+check("K-c5 端到端 resolved（默认教育记录 degree_cert_date）",
+      (_k_c.status, _k_c.source.field_key), ("resolved", "education.degree_cert_date"))
+check("K-c6 值类型 date、ISO（2027-06-30）", (_k_c.value.type, _k_c.value.value), ("date", "2027-06-30"))
+check("K-c7 record_id=默认教育记录（毕业且层次最高）", _k_c.source.record_id, "rec-edu-k1")
+
+# K 批 d（回归 + 通信地址补正 + 退化 label 如实 missing）
+check("K-d1 既有 label「学历授予日期」精确命中不回归",
+      matching.match_field(make_field("k-d1", "学历授予日期", "date_panel"), REAL),
+      ("education.degree_cert_date", "alias", "high"))
+check("K-d2 既有别名「学位授予日期」命中不回归",
+      matching.match_field(make_field("k-d2", "学位授予日期", "date_panel"), REAL),
+      ("education.degree_cert_date", "alias", "high"))
+check("K-d3 「通信地址」→ basics.home_address（1.3.7 补正：此前目录只有「通讯地址」）",
+      matching.match_field(make_field("k-d3", "通信地址", "text"), REAL),
+      ("basics.home_address", "alias", "high"))
+check("K-d4 既有别名「通讯地址」命中不回归",
+      matching.match_field(make_field("k-d4", "通讯地址", "text"), REAL),
+      ("basics.home_address", "alias", "high"))
+check("K-d5 既有 label「家庭住址」精确命中不回归",
+      matching.match_field(make_field("k-d5", "家庭住址", "text"), REAL),
+      ("basics.home_address", "alias", "high"))
+check("K-d6 「通信地址」端到端 resolved（basics_json.home_address 直取）",
+      (lambda _r: (_r.status, _r.source.field_key, _r.value.value))(
+          _build(make_field("k-d6", "通信地址", "text"), REAL, profile=_K_PROFILE_ADDR)),
+      ("resolved", "basics.home_address", "河南省郑州市金水区某街道 1 号"))
+check("K-e1 退化 label「请选择」如实 missing（信息不足不猜，转人工）",
+      (lambda _r: (_r.status, getattr(_r, "missing_field_key", None)))(
+          _build(make_field("k-e1", "请选择", "text"), REAL)),
+      ("missing", None))
+
+
 # ---------- 汇总 ----------
 failed = [r for r in results if not r[1]]
 for name, ok, detail in results:

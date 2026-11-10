@@ -14,6 +14,12 @@ P2.2 实现（任务书范围）：
   CC120896810 实测：申请级闸门题「是否有实习/工作经历」下拉 是/否；资料记录即事实
   来源，与 has_makeup_exam 同为「资料派生布尔」，不是编造；存在性判定恒有答案，
   不返回 None）
+- basics.is_chinese_nationality ← basics.nationality 含「中国」（T24 2026-11-11 智联
+  CC424774210 实测：申请级闸门题「国籍是否为中国」下拉 是/否；与 work.has_experience
+  同款「资料派生布尔」，恒有答案不返回 None）
+- education.has_overseas_study_experience ← 任一教育记录的
+  is_overseas_study/is_overseas_school/is_overseas 为真（T24 同站实测「是否有海外学习
+  经历」下拉 是/否；申请级汇总口径，与记录级 is_overseas_study「本段」区分）
 
 存储约定（P2.3 修正，同 commit 0a1bf20 对 pipeline._raw_value 的修正口径）：
 basics_json/intention_json/content_json 的键一律为**完整字段 key**（如 "basics.birth_date"、
@@ -133,6 +139,31 @@ def derive(field_key: str, profile, records: list[ResumeRecord]):
         # 「是」），两区段均无记录 → False（页面填「否」）。资料记录即事实来源，不编造；
         # 存在性判定恒有答案（不返回 None），False 也须进入既有布尔转换（True/False→是/否）。
         return any(r.section in ("work", "internship") for r in records)
+
+    if field_key == "basics.is_chinese_nationality":
+        # T24（2026-11-11 智联 CC424774210 实测「国籍是否为中国」下拉 是/否）：
+        # 申请级闸门题，由 basics.nationality 派生——值含「中国」→ True（页面填「是」），
+        # 不含（含缺省）→ False（页面填「否」）。profile 取值与 basics.age 同源
+        # （basics_json 完整 key）；与 work.has_experience 同款「资料派生布尔」，
+        # 恒有答案（不返回 None），False 也须进入既有布尔转换（True/False→是/否）。
+        return "中国" in str(_basics(profile).get("basics.nationality") or "")
+
+    if field_key == "education.has_overseas_study_experience":
+        # T24（2026-11-11 智联 CC424774210 实测「是否有海外学习经历」下拉 是/否）：
+        # 申请级闸门题（申请级汇总口径，与记录级 is_overseas_study「本段」区分），
+        # 由教育记录派生——任一记录的 is_overseas_study/is_overseas_school/is_overseas
+        # 真值 → True，全部缺失或假 → False。教育记录是海外标记的事实来源，不编造；
+        # 存在性判定恒有答案（不返回 None），False 也须进入既有布尔转换。
+        return any(
+            (r.content_json or {}).get(flag)
+            for r in records
+            if r.section == "education"
+            for flag in (
+                "education.is_overseas_study",
+                "education.is_overseas_school",
+                "education.is_overseas",
+            )
+        )
 
     return None
 

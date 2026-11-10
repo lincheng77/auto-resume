@@ -74,7 +74,10 @@ cat = aliases.catalog_aliases()
 check(
     "catalog_aliases: 抽样（school_name / degree_cert_date）",
     [cat.get("education.school_name"), cat.get("education.degree_cert_date")],
-    [["学校", "院校", "毕业院校"], ["学位授予日期"]],
+    [
+        ["学校", "院校", "毕业院校"],
+        ["学位授予日期", "预计取得毕业证、学位证时间", "预计取得毕业证学位证时间", "毕业证学位证时间"],
+    ],
 )
 
 # ---------- 3. ensure_platform_seeds 幂等判定 ----------

@@ -1,6 +1,6 @@
 {
-  "catalog_version": "1.3.6",
-  "updated_at": "2026-11-10",
+  "catalog_version": "1.3.7",
+  "updated_at": "2026-11-11",
   "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。「400+」口径说明：为竞品资料展开后的字段实例量级，非唯一字段定义数（P0 调研结论，底稿已清理）。",
   "conventions": {
     "field_defaults": {
@@ -131,6 +131,16 @@
           ]
         },
         {
+          "key": "basics.is_chinese_nationality",
+          "label": "国籍是否为中国",
+          "type": "boolean",
+          "aliases": [
+            "国籍是否中国",
+            "是否中国国籍"
+          ],
+          "description": "申请级闸门题：由 basics.nationality 派生——含「中国」→是，否则→否。资料派生不编造。"
+        },
+        {
           "key": "basics.ethnicity",
           "label": "民族",
           "type": "string",
@@ -246,7 +256,8 @@
             "家庭详细地址",
             "家庭通讯地址",
             "通讯地址",
-            "联系地址"
+            "联系地址",
+            "通信地址"
           ],
           "description": "智联校园个人信息「家庭住址*」实测必填；与现居住详细地址分开维护"
         },
@@ -929,7 +940,10 @@
           "label": "学历授予日期",
           "type": "date",
           "aliases": [
-            "学位授予日期"
+            "学位授予日期",
+            "预计取得毕业证、学位证时间",
+            "预计取得毕业证学位证时间",
+            "毕业证学位证时间"
           ]
         },
         {
@@ -1162,6 +1176,16 @@
             "是否为留学经历",
             "留学经历"
           ]
+        },
+        {
+          "key": "education.has_overseas_study_experience",
+          "label": "是否有海外学习经历",
+          "type": "boolean",
+          "aliases": [
+            "是否有海外留学经历",
+            "有无海外学习经历"
+          ],
+          "description": "申请级闸门题：由教育记录派生——任一记录 is_overseas_study/is_overseas_school/is_overseas 为真→是，全部缺失或假→否。与 is_overseas_study 的记录级「本段」口径区分（本字段为申请级汇总）。资料派生不编造。"
         },
         {
           "key": "education.education_description",
@@ -2502,11 +2526,11 @@
   "counts": {
     "sections": 16,
     "repeatable_sections": 14,
-    "unique_fields_total": 266,
+    "unique_fields_total": 268,
     "by_section": {
-      "basics": 68,
+      "basics": 69,
       "intention": 13,
-      "education": 47,
+      "education": 48,
       "work": 20,
       "internship": 18,
       "project": 16,
