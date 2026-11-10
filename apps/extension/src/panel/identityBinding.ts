@@ -93,3 +93,42 @@ export function suggestIdentityBindings(
   }
   return out;
 }
+
+/**
+ * T20 新开空表单绑定（2026-11-10 智联 CC120896810「实习/工作经历」分区实测）：
+ * 点「添加」开出的新空表单没有身份值（工作单位等输入框为空），suggestIdentityBindings
+ * 无法覆盖；但激活分区名经 lookupSection 已确知本分区映射的 sections 集合（如
+ * 「实习/工作经历」→ [internship, work]），若集合内记录减去本轮已被其他组绑定的记录后
+ * 恰剩 1 条 → 该空表单只能是它（消除法，确定性成立），建议绑定。
+ * 纯函数（与 suggestIdentityBindings 同边界：只在面板内存比较，不上行任何值）。
+ * - fields：该组（同一 groupId）的解析字段。组内任一身份标签字段已有页面值 → 不是空表单
+ *   → 返回 null（该场景由身份匹配/用户手选处理，消除法绝不越过身份证据盲绑）。
+ * - records：资料记录摘要；takenRecordIds：本轮已绑定其他组的 recordId（身份建议已占位）；
+ *   activeSections：激活分区映射的 sections 集合。
+ * - 候选池 = records ∩ activeSections − takenRecordIds；恰好 1 条 → 建议；
+ *   0 条（池空/全被占用）或 ≥2 条（歧义）→ null，不猜。
+ */
+export function suggestRemainingBinding(
+  fields: ParsedField[],
+  records: RecordSummary[],
+  takenRecordIds: ReadonlySet<string>,
+  activeSections: readonly string[],
+): IdentitySuggestion | null {
+  if (!activeSections || activeSections.length === 0) return null; // 无激活映射：不做消除法
+  const hasIdentityValue = (fields ?? []).some(
+    (m) =>
+      IDENTITY_LABELS.has((m.label ?? '').trim()) &&
+      m.current_value !== null &&
+      m.current_value !== undefined &&
+      m.current_value.trim() !== '',
+  );
+  if (hasIdentityValue) return null; // 组有身份值：非空表单，交由身份匹配/用户手选
+  const pool = (records ?? []).filter(
+    (r) => activeSections.includes(r.section) && !takenRecordIds.has(r.id),
+  );
+  if (pool.length !== 1) return null; // 0=候选池空；≥2=歧义不猜（宁缺毋滥）
+  return {
+    recordId: pool[0].id,
+    basis: `新空表单 → 剩余未绑定记录「${pool[0].label}」消除法`,
+  };
+}

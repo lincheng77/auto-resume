@@ -149,10 +149,11 @@ def make_field(
     control_type: str = "text",
     options: list[OptionItem] | None = None,
     key_candidates: list[str] | None = None,
+    group_id: str | None = None,
 ) -> ResolveField:
     return ResolveField(
         field_id=field_id,
-        group_id=None,
+        group_id=group_id,
         label=label,
         key_candidates=key_candidates or [],
         control=ControlMeta(type=control_type, required=False, options=options or [], options_truncated=False),
@@ -192,10 +193,13 @@ EDU_REC = types.SimpleNamespace(
 RECORDS = [EDU_REC]
 
 
-def _build(field, catalog, profile=None, records=None):
+def _build(field, catalog, profile=None, records=None, group_scopes=None, bound=None):
     return pipeline._build_result(
         field, catalog, _by_key(catalog), profile or PROFILE_MAIN,
-        RECORDS if records is None else records, {}, {}, None,
+        RECORDS if records is None else records,
+        {} if group_scopes is None else group_scopes,
+        {} if bound is None else bound,
+        None,
     )
 
 
@@ -573,6 +577,12 @@ check("G33 is_fresh_graduate 含年份 alias「本教育阶段是否为2027年�
 #     CC120896810 实测）：label 层精确/别名「是否参加工作」命中、端到端派生（work/
 #     internship 任一区段有记录→「是」，两区段均无→「否」，False 亦 resolved 不误报
 #     missing）、record_id=None（不走记录取值路径）、derive 存在性判定纯函数单元。
+# Part J（T20）：跨区段键映射（work↔internship 兄弟区段取值侧）——组绑定 internship
+#     记录 + 字段命中 work.* key 时按 _SIBLING_KEYS 显式映射表换前缀再取（唯一不同名对
+#     work_description↔internship_description，其余同名直接换前缀）：company_name/
+#     work_description/start_date 端到端、无绑定与同区段绑定回归不变、目标 key 缺失/
+#     空白 → missing 如实、非兄弟 key 查不到映射维持现状、反向 internship→work、
+#     field_key 保持命中 key、映射表规模锁定。
 from datetime import date as _date
 
 _EDU_FIRST_H = types.SimpleNamespace(
@@ -858,6 +868,134 @@ i12 = _build(make_field("i12", "是否参加工作", "panel_select", _YES_NO), R
 check("I12 别名「是否参加工作」端到端 resolved「是」",
       (i12.status, i12.source.field_key, i12.value.type, i12.value.value),
       ("resolved", "work.has_experience", "string", "是"))
+
+
+# ---------- Part J：T20 跨区段键映射（work↔internship 兄弟区段，取值侧，2026-11-10） ----------
+# 背景：智联「实习/工作经历」分区 SECTION_MAP=[internship, work]（分区别名批次），
+# 面板空表单消除法（identityBinding.suggestRemainingBinding）把工作向 label 的新开空表单
+# 绑到 internship 记录，字段仍命中 work.* key（匹配层不动）而记录里只有 internship.* 键
+# → pipeline 取值路径按显式映射表 _SIBLING_KEYS 换前缀再取。覆盖：
+#   a) 组绑定 internship 记录 + work.company_name 命中 → 取实习记录 internship.company_name，
+#      reason 注明「跨区段键映射 work.company_name→internship.company_name」；
+#   b) work.work_description 命中 + internship 绑定 → internship.internship_description
+#      （唯一不同名对）；另验 work.start_date 日期值同路；
+#   c) 无绑定/同区段绑定回归：默认记录路径不变、不触发 sibling 分支（reason 无映射字样）；
+#   d) sibling 目标 key 不在记录内容 → missing 如实；目标值为空串 → missing 如实；
+#      映射表查不到（非兄弟 key，如 work.referee_name）→ missing 维持现状；
+#   e) 反向 internship→work 同样成立；source.field_key 保持命中 key、record_id=绑定记录。
+_J_WORK = types.SimpleNamespace(
+    id="rec-work-j", profile_id="p1", section="work", sort_order=0,
+    content_json={
+        "work.company_name": "某科技公司",
+        "work.position": "开发工程师",
+        "work.start_date": "2021-07-01",
+        "work.work_description": "负责网关开发",
+        "work.referee_name": "张三",
+    },
+)
+_J_INTERN = types.SimpleNamespace(
+    id="rec-intern-j", profile_id="p1", section="internship", sort_order=1,
+    content_json={
+        "internship.company_name": "某实习单位",
+        "internship.position": "Java开发实习生",
+        "internship.start_date": "2020-07-01",
+        "internship.end_date": "2020-08-30",
+        "internship.internship_description": "负责订单模块开发",
+    },
+)
+_J_INTERN_BARE = types.SimpleNamespace(
+    id="rec-intern-j-bare", profile_id="p1", section="internship", sort_order=2,
+    content_json={"internship.position": "实习生（无公司名）"},
+)
+_J_INTERN_BLANK = types.SimpleNamespace(
+    id="rec-intern-j-blank", profile_id="p1", section="internship", sort_order=3,
+    content_json={"internship.company_name": "   "},
+)
+_J_BOTH = [_J_WORK, _J_INTERN]
+
+# J 批 1（场景 a）：组绑定 internship 记录 + 字段命中 work.company_name
+j1 = _build(
+    make_field("j1", "工作单位", "text", key_candidates=["work.company_name"], group_id="gj"),
+    REAL, records=_J_BOTH, bound={"gj": _J_INTERN},
+)
+check("J1 跨区段绑定 resolved", (j1.status, j1.source.field_key), ("resolved", "work.company_name"))
+check("J1 值=实习记录的 internship.company_name", (j1.value.type, j1.value.value), ("string", "某实习单位"))
+check("J1 reason 注明跨区段键映射",
+      "跨区段键映射 work.company_name→internship.company_name" in (j1.source.reason or ""), True)
+check("J1 record_id=绑定记录", j1.source.record_id, "rec-intern-j")
+check("J1 field_key 保持命中 key（匹配层不动）", j1.source.field_key, "work.company_name")
+
+# J 批 2（场景 b）：唯一不同名对 work.work_description ↔ internship.internship_description
+j2 = _build(
+    make_field("j2", "工作内容", "text", key_candidates=["work.work_description"], group_id="gj"),
+    REAL, records=_J_BOTH, bound={"gj": _J_INTERN},
+)
+check("J2 work_description 跨区段 resolved",
+      (j2.status, j2.value.type, j2.value.value), ("resolved", "string", "负责订单模块开发"))
+check("J2 reason 注明不同名对映射",
+      "跨区段键映射 work.work_description→internship.internship_description" in (j2.source.reason or ""), True)
+j3 = _build(
+    make_field("j3", "入职时间", "date_panel", key_candidates=["work.start_date"], group_id="gj"),
+    REAL, records=_J_BOTH, bound={"gj": _J_INTERN},
+)
+check("J3 start_date 跨区段取实习起 2020-07-01（date）",
+      (j3.status, j3.value.type, j3.value.value, j3.source.record_id),
+      ("resolved", "date", "2020-07-01", "rec-intern-j"))
+
+# J 批 4（场景 c）：回归——无绑定走默认记录路径；绑定记录与 key 前缀同区段直取；都不触发 sibling
+j4 = _build(
+    make_field("j4", "工作单位", "text", key_candidates=["work.company_name"], group_id="gj"),
+    REAL, records=_J_BOTH,  # bound={}：默认记录（work 区段 sort_order 第一条）
+)
+check("J4 无绑定回归：默认 work 记录直取、无映射字样",
+      (j4.status, j4.value.value, j4.source.record_id), ("resolved", "某科技公司", "rec-work-j"))
+check("J4 无绑定回归：reason 不含「跨区段键映射」", "跨区段键映射" in (j4.source.reason or ""), False)
+j5 = _build(
+    make_field("j5", "公司名称", "text", key_candidates=["work.company_name"], group_id="gw"),
+    REAL, records=_J_BOTH, bound={"gw": _J_WORK},  # 同区段绑定：直接取，不查表
+)
+check("J5 同区段绑定回归：直取命中值、无映射字样",
+      (j5.status, j5.value.value, j5.source.record_id), ("resolved", "某科技公司", "rec-work-j"))
+check("J5 同区段绑定回归：reason 不含「跨区段键映射」", "跨区段键映射" in (j5.source.reason or ""), False)
+
+# J 批 5（场景 d）：目标 key 不在记录内容 / 目标值为空 / 映射表查不到
+j6 = _build(
+    make_field("j6", "工作单位", "text", key_candidates=["work.company_name"], group_id="gj"),
+    REAL, records=_J_BOTH + [_J_INTERN_BARE], bound={"gj": _J_INTERN_BARE},
+)
+check("J6 目标 key 不在记录内容 → missing 如实",
+      (j6.status, j6.missing_field_key), ("missing", "work.company_name"))
+j7 = _build(
+    make_field("j7", "工作单位", "text", key_candidates=["work.company_name"], group_id="gj"),
+    REAL, records=_J_BOTH + [_J_INTERN_BLANK], bound={"gj": _J_INTERN_BLANK},
+)
+check("J7 目标值为空白串 → missing 如实（不以空值冒充 resolved）",
+      (j7.status, j7.missing_field_key), ("missing", "work.company_name"))
+j8 = _build(
+    make_field("j8", "证明人", "text", key_candidates=["work.referee_name"], group_id="gj"),
+    REAL, records=_J_BOTH, bound={"gj": _J_INTERN},  # referee_name 不在映射表：查不到维持现状
+)
+check("J8 非兄弟 key（referee_name）查不到映射 → missing 维持现状",
+      (j8.status, j8.missing_field_key), ("missing", "work.referee_name"))
+
+# J 批 6（场景 e）：反向 internship→work；绑定 work 记录 + internship.position 命中 → work.position
+j9 = _build(
+    make_field("j9", "实习职位", "text", key_candidates=["internship.position"], group_id="gj"),
+    REAL, records=_J_BOTH, bound={"gj": _J_WORK},
+)
+check("J9 反向映射 resolved",
+      (j9.status, j9.source.field_key, j9.value.value), ("resolved", "internship.position", "开发工程师"))
+check("J9 反向 reason 注明 internship.position→work.position",
+      "跨区段键映射 internship.position→work.position" in (j9.source.reason or ""), True)
+check("J9 反向 record_id=work 绑定记录", j9.source.record_id, "rec-work-j")
+
+# 映射表单元：规模锁定（防误改/误泛化——只有 work↔internship 一对，各 10 键）
+check("J0 _SIBLING_KEYS 方向对", sorted(pipeline._SIBLING_KEYS.keys()),
+      [("internship", "work"), ("work", "internship")])
+check("J0 每方向 11 键（9 同名 + description + region 对）",
+      sorted(len(v) for v in pipeline._SIBLING_KEYS.values()), [11, 11])
+check("J0 唯一不同名对锁定", pipeline._SIBLING_KEYS[("work", "internship")]["work.work_description"],
+      "internship.internship_description")
 
 
 # ---------- 汇总 ----------

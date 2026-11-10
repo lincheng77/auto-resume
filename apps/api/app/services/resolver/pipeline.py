@@ -37,6 +37,13 @@ CC120896810 实测 panel_select 是/否）不在任何记录 content_json 里，
 值由 derive 按资料派生（work/internship 任一区段有记录→是，均无→否），目录无
 derivation 处理器属性（派生域=跨区段记录存在性），故按 key 接通派生分支，False 亦是
 答案，转换走既有布尔链路（converting 不动）。
+T20（2026-11-10，跨区段键映射）：组绑定记录 section 与命中 key 前缀不一致时按显式
+映射表 _SIBLING_KEYS 换前缀再取（work↔internship 一对兄弟区段，唯一不同名对
+work_description↔internship_description，其余同名直接换前缀）。背景：面板空表单消除法
+把工作向 label 的新表单绑到 internship 记录（apps/extension/src/panel/
+identityBinding.ts suggestRemainingBinding），记录里只有 internship.* 键。仅组绑定记录
+走此分支（默认记录/槽位路径不变），记录无目标 key → 维持 missing 如实不编造；
+匹配层不动（字段仍命中 work.* key），映射只发生在取值侧。
 """
 import json
 from datetime import date, timedelta
@@ -72,6 +79,46 @@ MAX_BODY_BYTES = 256 * 1024
 
 # 非 record 区段（profile JSON 直存）：key 前缀 → profile 上的 JSON 列
 PROFILE_JSON_SECTIONS = {"basics", "intention"}
+
+# T20（2026-11-10，跨区段键映射）：组绑定记录 section 与命中 key 前缀不一致时的显式
+# 兄弟区段重映射表，(from_prefix, to_prefix) → {from_key: to_key}。背景：智联
+# 「实习/工作经历」分区 SECTION_MAP=[internship, work]（spec §7 分区别名批次），面板
+# 消除法把新开空表单绑到 internship 记录，而该表单字段 label 是工作向（工作单位/入职
+# 时间…）命中 work.*——从 internship 记录 content_json 取 work.company_name 必然取空。
+# 映射只覆盖 work↔internship 一对兄弟区段：唯一不同名对 work_description↔
+# internship_description，其余同名对（company_name/department/position/start_date/
+# end_date/employment_type/industry/company_nature/company_size）直接换前缀。
+# 不泛化、不自动推导（显式可审计）；仅当「组有绑定记录且 record.section != key 前缀」
+# 时查表，查得到且记录有目标 key 才用（reason 注明「跨区段键映射」），查不到维持现状
+# （missing，不编造）。映射只发生在取值侧，matching.py 不动（字段仍命中 work.* key）。
+_SIBLING_KEYS: dict[tuple[str, str], dict[str, str]] = {
+    ("work", "internship"): {
+        "work.company_name": "internship.company_name",
+        "work.department": "internship.department",
+        "work.position": "internship.position",
+        "work.start_date": "internship.start_date",
+        "work.end_date": "internship.end_date",
+        "work.employment_type": "internship.employment_type",
+        "work.industry": "internship.industry",
+        "work.company_nature": "internship.company_nature",
+        "work.company_size": "internship.company_size",
+        "work.work_description": "internship.internship_description",
+        "work.work_region": "internship.internship_region",
+    },
+    ("internship", "work"): {
+        "internship.company_name": "work.company_name",
+        "internship.department": "work.department",
+        "internship.position": "work.position",
+        "internship.start_date": "work.start_date",
+        "internship.end_date": "work.end_date",
+        "internship.employment_type": "work.employment_type",
+        "internship.industry": "work.industry",
+        "internship.company_nature": "work.company_nature",
+        "internship.company_size": "work.company_size",
+        "internship.internship_description": "work.work_description",
+        "internship.internship_region": "work.work_region",
+    },
+}
 
 
 def _value_out(catalog_type: str, value) -> ValueOut:
@@ -382,10 +429,24 @@ def _build_result(
             bound_record = bound.get(field.group_id) if field.group_id else None
             record = bound_record if bound_record is not None else _default_record(section, records)
 
+    sibling_reason = ""  # T20：跨区段键映射取值成功时的 reason（优先级低于派生、高于组上下文）
     if slot_id:
         raw = _slot_raw(slot_id, key, record)
     else:
         raw = _raw_value(profile, record, section, name)
+        # T20 跨区段键映射：仅组有绑定记录（默认记录路径不变、槽位路径不涉及组绑定）且
+        # 绑定记录 section 与命中 key 前缀不一致时，查 _SIBLING_KEYS 显式映射表换前缀再取；
+        # 记录没有（或目标值为空）→ 维持原逻辑（raw 缺失如实 missing，不编造）
+        bound_record = bound.get(field.group_id) if field.group_id else None
+        if bound_record is not None and record is bound_record and section != bound_record.section:
+            mapped_key = _SIBLING_KEYS.get((section, bound_record.section), {}).get(key)
+            if mapped_key:
+                sibling_raw = (bound_record.content_json or {}).get(mapped_key)
+                if sibling_raw is not None and sibling_raw != [] and (
+                    not isinstance(sibling_raw, str) or str(sibling_raw).strip()
+                ):
+                    raw = sibling_raw
+                    sibling_reason = f"跨区段键映射 {key}→{mapped_key}"
 
     # 4. 派生优先（有已实现处理器且有依据才派生，否则回落原始值）
     derivation = catalog_field.get("derivation")
@@ -429,7 +490,7 @@ def _build_result(
             missing_field_key=key,
         )
 
-    reason_text = derived_reason or context_reason or (
+    reason_text = derived_reason or sibling_reason or context_reason or (
         f"命中目录字段 {key}" if method == "exact_key" else f"标签「{label}」命中 {key}"
     )
     return ResolveResultItem(

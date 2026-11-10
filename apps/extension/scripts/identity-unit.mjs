@@ -10,6 +10,9 @@
 //   f. 页面值与所有记录 label 互不包含 → 无建议；
 //   边界：无 groupId 字段跳过 / 身份字段 current_value 为空则顺延下一个身份标签字段 /
 //   该区段无记录不绑定 / 完全相等命中 / 同区段唯一候选但 label 互不包含不绑定。
+// T20（2026-11-10）：suggestRemainingBinding 新开空表单消除法——激活映射 sections 内
+//   剩余未绑定记录恰 1 条才建议（场景 a-d：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 /
+//   池空不绑；边界：有身份值不盲绑 / 依次消减 / 池外区段记录不入池）。
 // 用法：cd apps/extension && npm run test:identity （或 node scripts/identity-unit.mjs）
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -251,6 +254,89 @@ for (const placeholder of ['--', '无', '——', '  ']) {
 }
 
 // ---------------------------------------------------------------------------
+// T20 新开空表单绑定：suggestRemainingBinding 消除法（2026-11-10 智联 CC120896810
+// 「实习/工作经历」分区实测）。任务书场景 a-d + 边界：
+//   a) work+internship 各 1 条、work 已被身份建议占用 → 剩 internship 唯一 → 建议，
+//      basis 注明「新空表单 → 剩余未绑定记录…消除法」；
+//   b) 两候选都未被占用 → 不建议（歧义不猜）；
+//   c) activeSections 空数组 → 不建议（无激活映射不做消除法）；
+//   d) 候选池空 → 不建议（区段无记录 / 全被占用）；
+//   边界：组有身份值（非空表单）不消除盲绑 / 候选区段不含在 activeSections 的记录
+//   不入池 / 多条空表单依次消减。
+// ---------------------------------------------------------------------------
+
+const T20_WORK = makeRecord('rec-work-t20', 'work', '某科技公司', 0);
+const T20_INTERN = makeRecord('rec-intern-t20', 'internship', '某实习单位', 1);
+const T20_BOTH = [T20_WORK, T20_INTERN];
+/** 新开空表单的典型字段形态：label 工作向、页面值全空、T18 无单候选标注（section=null） */
+const T20_EMPTY_FORM = [
+  makeField('f_2001', { groupId: 'g-empty', section: null, label: '工作单位', currentValue: null }),
+  makeField('f_2002', { groupId: 'g-empty', section: null, label: '入职时间', currentValue: null }),
+];
+
+// a) work 已被占用 → 剩 internship 唯一 → 建议
+{
+  const sug = identity.suggestRemainingBinding(T20_EMPTY_FORM, T20_BOTH, new Set(['rec-work-t20']), ['internship', 'work']);
+  eq('T20-a 剩余唯一 → 建议 internship 记录', sug?.recordId ?? null, 'rec-intern-t20');
+  check('T20-a basis 注明消除法与记录名',
+    (sug?.basis ?? '').includes('消除法') && (sug?.basis ?? '').includes('某实习单位'), true);
+  check('T20-a basis 为「新空表单」开头口径', (sug?.basis ?? '').startsWith('新空表单'), true);
+}
+
+// b) 两候选都未被占用 → 不建议（歧义不猜）
+{
+  const sug = identity.suggestRemainingBinding(T20_EMPTY_FORM, T20_BOTH, new Set(), ['internship', 'work']);
+  eq('T20-b 两候选未占用 → 无建议', sug, null);
+}
+
+// c) activeSections 空数组 → 不建议（无激活映射维持现状）
+{
+  const sug = identity.suggestRemainingBinding(T20_EMPTY_FORM, T20_BOTH, new Set(['rec-work-t20']), []);
+  eq('T20-c activeSections 空 → 无建议', sug, null);
+}
+
+// d) 候选池空 → 不建议（两条都被占用 / activeSections 区段无记录两种形态）
+{
+  const sugAllTaken = identity.suggestRemainingBinding(T20_EMPTY_FORM, T20_BOTH, new Set(['rec-work-t20', 'rec-intern-t20']), ['internship', 'work']);
+  eq('T20-d 候选全被占用 → 无建议', sugAllTaken, null);
+  const sugNoSection = identity.suggestRemainingBinding(T20_EMPTY_FORM, [makeRecord('rec-edu-t20', 'education', '某大学')], new Set(), ['internship', 'work']);
+  eq('T20-d activeSections 区段无记录 → 无建议', sugNoSection, null);
+}
+
+// 边界 1：组有身份值（非空表单）→ 不做消除法（身份场景交由 suggestIdentityBindings/用户手选）
+{
+  const withIdentity = [
+    makeField('f_2101', { groupId: 'g-has-id', section: null, label: '工作单位', currentValue: '某实习单位' }),
+  ];
+  const sug = identity.suggestRemainingBinding(withIdentity, T20_BOTH, new Set(['rec-work-t20']), ['internship', 'work']);
+  eq('T20-边界 组有身份值不消除盲绑', sug, null);
+}
+
+// 边界 2：多条空表单依次消减（taken 逐条累积）——第一条吃掉唯一剩余后，第二条池空无建议
+{
+  const taken = new Set(['rec-work-t20']);
+  const first = identity.suggestRemainingBinding(T20_EMPTY_FORM, T20_BOTH, taken, ['internship', 'work']);
+  eq('T20-边界 空表单1 → internship', first?.recordId ?? null, 'rec-intern-t20');
+  taken.add(first.recordId);
+  const second = identity.suggestRemainingBinding(
+    [makeField('f_2201', { groupId: 'g-empty-2', section: null, label: '工作单位', currentValue: null })],
+    T20_BOTH, taken, ['internship', 'work'],
+  );
+  eq('T20-边界 空表单2 池空 → 无建议', second, null);
+}
+
+// 边界 3：recordId 在 taken 中但区段不符的记录不影响池（education 记录被占用也不入池）
+{
+  const sug = identity.suggestRemainingBinding(
+    T20_EMPTY_FORM,
+    [T20_INTERN, makeRecord('rec-edu-t20b', 'education', '某大学')],
+    new Set(['rec-edu-t20b']),
+    ['internship', 'work'],
+  );
+  eq('T20-边界 池外区段记录不入池、唯一 internship 命中', sug?.recordId ?? null, 'rec-intern-t20');
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -258,4 +344,4 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界）`);
+console.log(`PASS: ${pass} 项断言全部通过（T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界；T20 suggestRemainingBinding 消除法：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 / 池空不绑 / 有身份值不盲绑）`);

@@ -37,7 +37,7 @@ import type {
   ResolveResultItem,
 } from '../messaging';
 import type { ParseSummary, ParsedField } from '../parser/types';
-import { suggestIdentityBindings } from './identityBinding';
+import { suggestIdentityBindings, suggestRemainingBinding, type IdentitySuggestion } from './identityBinding';
 import { summaryToYaml } from './yaml';
 
 type View = 'parse' | 'plan' | 'report';
@@ -337,6 +337,51 @@ const groupOrder = computed<string[]>(() => {
   return out;
 });
 
+/**
+ * 本地绑定建议推导（deterministic 纯读，startResolve 写入值与 applyResolve 重推导展示
+ * 共用同一段逻辑，保证两处一致）：
+ * ① T18c-① 身份预绑定 suggestIdentityBindings：组内身份字段页面值 × 记录标签唯一命中；
+ * ② T20 空表单消除法（2026-11-10 智联 CC120896810「实习/工作经历」分区实测）：未被 ①
+ *    覆盖、且组 section 无标注（新空表单无身份值也无单候选标注）或标注落在激活分区映射
+ *    sections 集合内的组——候选池 = 激活分区映射 sections 内全部记录 − ①已占位记录，
+ *    恰剩 1 条 → 建议绑定（basis 注明「新空表单 → 剩余未绑定记录消除法」）。
+ * 顺序：groupOrder 页面从上到下，①全部占位完成后 ② 才开跑（消除法依赖前者已占位；
+ * ②内部多条空表单依次消减，每建议一条即占用一条）。无激活映射（getActiveSectionName
+ * 空或 lookupSection 失败）时不做消除法（维持现状）。
+ */
+function deriveLocalBindingSuggestions(): Record<string, IdentitySuggestion> {
+  const fields = summary.value?.fields ?? [];
+  const out: Record<string, IdentitySuggestion> = suggestIdentityBindings(fields, records.value);
+  const activeName = getActiveSectionName(document);
+  const activeMapping = activeName ? lookupSection(activeName) : null;
+  if (!activeMapping || activeMapping.sections.length === 0) return out;
+  const taken = new Set(Object.values(out).map((s) => s.recordId));
+  for (const gid of groupOrder.value) {
+    if (out[gid]) continue; // 已有身份建议（有身份值的组）→ 跳过
+    // 组 section 标注（T18 单候选分区标注）：标注唯一且不在激活映射集合内 → 组归属
+    // 他区段（如激活分区是「实习/工作经历」而组标注 education），消除法不得跨分区绑
+    const annotated = [
+      ...new Set(
+        fields
+          .filter((f) => f.groupId === gid && (f.section ?? '').trim())
+          .map((f) => (f.section ?? '').trim()),
+      ),
+    ];
+    if (annotated.length === 1 && !activeMapping.sections.includes(annotated[0])) continue;
+    const sug = suggestRemainingBinding(
+      fields.filter((f) => f.groupId === gid),
+      records.value,
+      taken,
+      activeMapping.sections,
+    );
+    if (sug) {
+      out[gid] = sug;
+      taken.add(sug.recordId);
+    }
+  }
+  return out;
+}
+
 /** 应用一次 resolve 响应（首轮或二次）：重置计划态，绑定保留用户已设值 */
 function applyResolve(res: { resolve: FillResolveResponse; profileId: string; records?: RecordSummary[] }): void {
   resolve.value = res.resolve;
@@ -350,10 +395,15 @@ function applyResolve(res: { resolve: FillResolveResponse; profileId: string; re
   bindingsDirty.value = false;
   // T18c-①：身份建议依据复位后按当前 summary×records 重推导（与 startResolve 写入值一致，
   // deterministic 纯函数；保证绑定区「建议依据」在响应应用后的本轮渲染持续可见；
-  // 后端 group_bindings 恒空（T18c-②），本地建议是唯一展示源）
+  // 后端 group_bindings 恒空（T18c-②），本地建议是唯一展示源）。
+  // T20：重推导含空表单消除法建议（否则二轮 resolve 返回后「消除法」依据丢失）；
+  // 用户已改绑定的组不显示与绑定不符的旧依据（防误导）。
   identityBases.value = {};
-  const identity = suggestIdentityBindings(summary.value?.fields ?? [], records.value);
-  for (const [gid, s] of Object.entries(identity)) identityBases.value[gid] = s.basis;
+  const identity = deriveLocalBindingSuggestions();
+  for (const [gid, s] of Object.entries(identity)) {
+    if (bindings.value[gid] && bindings.value[gid] !== s.recordId) continue;
+    identityBases.value[gid] = s.basis;
+  }
   for (const item of res.resolve.results) {
     if (item.status !== 'resolved' || !item.value) continue;
     const field = fieldOf(item.field_id);
@@ -393,8 +443,11 @@ async function startResolve(): Promise<void> {
       if (res.ok && 'records' in res && Array.isArray(res.records)) records.value = res.records;
     }
     // T18c-① 页面身份预绑定：页面身份值只在面板本地可得（协议 §5 不上行），与同区段
-    // 记录标签唯一命中 → 写入 bindings 随首轮 resolve 回传（groups[].bound_record_id）
-    const identity = suggestIdentityBindings(summary.value.fields ?? [], records.value);
+    // 记录标签唯一命中 → 写入 bindings 随首轮 resolve 回传（groups[].bound_record_id）。
+    // T20 问题2：无身份值的新空表单追加「剩余未绑定记录消除法」建议——点「添加」开出
+    // 的表单字段 label 虽是工作向（投票归 work），但激活分区映射（如「实习/工作经历」→
+    // [internship, work]）已确知其归属，有身份值的组先占位、恰剩 1 条即建议绑定该空表单。
+    const identity = deriveLocalBindingSuggestions();
     for (const [gid, s] of Object.entries(identity)) {
       bindings.value[gid] = s.recordId;
       identityBases.value[gid] = s.basis;
@@ -542,7 +595,13 @@ interface SectionShortage {
  * 页面侧 = groupOrder 各组经 groupSectionOf 同款 field_key 前缀投票归属 section 后计数
  * （education/work 等记录区段成立；投票无据的组不计）。口径护栏：
  * - basics/intention 单记录区段不参与（无「添加」语义）；
- * - 页面组数 0 的区段不参与（组归属无投票依据，盲点「添加」有误点他区段入口的风险）。
+ * - 页面组数 0 的区段不参与（组归属无投票依据，盲点「添加」有误点他区段入口的风险），
+ *   **除非**激活分区名经 getActiveSectionName→lookupSection 的映射 sections 包含该区段
+ *   （T20 护栏对齐 docs/pipeline-spec.md §9，2026-11-10「实习/工作经历」分区实测：该护栏
+ *   制定时还没有分区上下文识别；现分区已确知，「添加」按钮就属于当前激活分区，无误点
+ *   他区段入口的风险——have=0 的区段正是「资料 N 条 > 页面 0 组」补首条的目标场景，
+ *   如 internship 资料 1 条、页面 0 组 → 点「添加」补足）。取不到激活映射（null/undefined）
+ *   → 维持原护栏（不参与）。
  */
 const sectionShortages = computed<SectionShortage[]>(() => {
   if (!resolve.value) return [];
@@ -556,11 +615,13 @@ const sectionShortages = computed<SectionShortage[]>(() => {
     if (!sec) continue;
     haveBySection.set(sec, (haveBySection.get(sec) ?? 0) + 1);
   }
+  const activeName = getActiveSectionName(document);
+  const activeSections = activeName ? (lookupSection(activeName)?.sections ?? []) : [];
   const out: SectionShortage[] = [];
   for (const [section, need] of needBySection) {
     if (NON_ENTRY_SECTIONS.has(section)) continue;
     const have = haveBySection.get(section) ?? 0;
-    if (have === 0) continue;
+    if (have === 0 && !activeSections.includes(section)) continue;
     if (need > have) {
       out.push({ section, have, need, gap: Math.min(need - have, AUTO_ADD_CAP_PER_SECTION) });
     }
