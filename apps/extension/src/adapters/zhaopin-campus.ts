@@ -558,11 +558,34 @@ function findAddSubmitButton(doc: Document): HTMLElement | null {
 }
 
 /**
+ * T18f（用户决策 2026-11-10「遇到这种情况点确认」）：保存时站点可能弹确认框（实测 CC120896810：
+ * 学校名称不在平台收录范围——「请您确认学校名称是否正确？」[修改][确认]，确认框挂着时表单
+ * 不退出、保存请求不发）。在保存后的退出轮询窗口内查这类弹窗：可见弹层容器
+ * （[class*=dialog]/[class*=modal]/[role=dialog]）内第一个可见且未禁用的「确认」按钮。
+ * 只认「确认」——「修改」=回改表单，不属于用户授权的放行路径；投递/预览类弹窗不在任何路径（红线）。
+ */
+function findSaveConfirmDialogButton(doc: Document): HTMLElement | null {
+  const confirmRe = /^确\s*认$/;
+  const containers = doc.querySelectorAll<HTMLElement>('[class*="dialog"], [class*="modal"], [role="dialog"]');
+  for (const box of Array.from(containers)) {
+    if (!isVisible(box)) continue;
+    const nodes = box.querySelectorAll<HTMLElement>('button, a, [role="button"], .el-button');
+    for (const el of Array.from(nodes)) {
+      if (!isVisible(el) || el.hasAttribute('disabled')) continue;
+      if (confirmRe.test((el.textContent ?? '').normalize('NFKC').trim())) return el;
+    }
+  }
+  return null;
+}
+
+/**
  * P4.4：提交编辑态（用户决策 2026-11-02：填充全部成功后自动保存；投递/预览仍绝不点击）。
  * B 提交按钮语义（2026-11-08 新站实测）：编辑已有条目的提交按钮=「保 存」；
  * 新增条目表单的提交按钮=「添 加」（用户点添加开表单 / T16b-T16 自动开后由流水线提交）——
  * 查找顺序：①可见「保 存」②可见「添 加」；两者都无 → 维持现有报错文案（转人工）。
  * 点「添 加」后的退出判定与「保 存」相同：轮询编辑态退出（编辑表单消失回只读卡片）。
+ * T18f：退出轮询窗口内若出现站点确认框（学校名称不在收录范围等）→ 自动点「确认」放行
+ * （上限 2 次：正常一次关闭；第 2 次兜底点击落在关闭动画中失效的情形），继续等表单退出。
  * 前置：调用方（面板）已确认本次填充 failed=0 且 stale=0。
  */
 export async function saveForm(): Promise<void> {
@@ -581,7 +604,23 @@ export async function saveForm(): Promise<void> {
     throw new Error('[zhaopin] 未找到「保 存」按钮（/^保\\s*存$/）');
   }
   btn.click(); // 保存/添加=提交编辑态回只读（用户已确认的既定行为），投递/预览仍绝不点击
-  const closed = await pollUntil(() => (hasEditForm(document) ? null : true), PANEL_TIMEOUT_MS);
+  let confirmTaps = 0;
+  const closed = await pollUntil(() => {
+    if (!hasEditForm(document)) return true;
+    if (confirmTaps < 2) {
+      const confirmBtn = findSaveConfirmDialogButton(document);
+      if (confirmBtn) {
+        confirmTaps += 1;
+        const r = confirmBtn.getBoundingClientRect();
+        const px = r.x + Math.min(10, r.width / 2);
+        const py = r.y + Math.min(10, r.height / 2);
+        confirmBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, clientX: px, clientY: py }));
+        confirmBtn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, clientX: px, clientY: py }));
+        confirmBtn.click(); // T18f：保存链路内的站点确认框（用户决策 2026-11-10）；「修改」绝不点击
+      }
+    }
+    return null;
+  }, PANEL_TIMEOUT_MS);
   if (!closed) {
     // 表单未退出：多为站点侧校验未过（有必填缺失），交给面板 T12 自动续填/用户手动处理
     throw new Error(`[zhaopin] 点击「${label}」后编辑态未退出——可能有必填项未填或校验未过，请手动检查后保存`);
