@@ -74,6 +74,10 @@ competitor-analysis / field-dictionary-draft——已于 2026-11-03 清理，内
 | T20d | autoAdd 轻量退出编辑态（2026-11-10 家庭分区复现）：不可复用 cancelEdit——其尾部 load(true) 经 enterEdit 重开卡，添加点击落回编辑态被站点吞掉。内联：点「取 消」→sleep 1200→不重新解析→只读态点「添加」| ✅ 2026-11-10（5b86ef3） |
 | T20e | 补条目点前等可点态+点后校验（2026-11-10 实测）：站点将编辑态/过渡中的添加按钮标 .icon-box-disabled（无 disabled 属性，findAddEntryButton 照常命中→点击无效）；点后不校验致 autoAddedDone 白耗。点前轮询等可点态（≤5s 超时报错）、点后校验 .el-form 出现未出现重点 ≤2 次。遗留：autoAddedDone 失败仍置位的消耗语义未改（T22 批次一并）| ✅ 2026-11-10（5a90576） |
 | T22 | 单值字段分区不参与补条目（2026-11-10 实测）：「技能/爱好」分区模板是单值爱好字段（basics.hobbies），但 sectionShortages 按 skills 记录数(14)算缺口→误补 4 张空爱好卡。修法：某分区解析组的字段 key 前缀全属 PROFILE_JSON_SECTIONS(basics/intention)→该分区不参与缺口计算（单值字段无条目概念）| 待开发 |
+| T23 | 地址级联适配批次（2026-11-11 中国航空集团站实测）：①regionEquivalent 放宽前缀等价——站点把三级路径收敛显示两级（河南-周口）不再误判失败 ②SCASCADER_LEVEL_SELECTORS 兼容横向布局（二级列 .s-cascader-horizontal-list）③层级不足时收面板触发回填+值前缀等价判定 ④horizontal-list 二/三级共用导致「下一级=当前级」误判重构（值轨迹采样实证）| ✅ 2026-11-11（1ce6e9f/4a38ec9/77cfeeb/b5a0d33/604acaf，drivers 254→257） |
+| T24 | 个人信息申请级字段批次（2026-11-11 实测）：basics.is_chinese_nationality（国籍是否为中国，nationality 含中国派生是/否）、education.has_overseas_study_experience（是否有海外学习经历，任一教育记录海外标记派生）、degree_cert_date aliases += 预计取得毕业证学位证时间、basics.home_address aliases += 通信地址（目录只有「通讯地址」一字之差）；「请选择」退化 label 如实 missing 转人工 | ✅ 2026-11-11（9827e23，release 187→229） |
+| T24b | 区段强约束豁免 basics/intention 候选（2026-11-11 实测）：个人信息混合表单（basics 15+education 2）票选时 basics 命中不计票→education 2 票成唯一 scope→强约束拒尽全表 20 项。_scoped_tiers 放行 _PROFILE_JSON_SECTIONS 候选（basics label 与记录区段几乎不撞，无串数据风险）；记录区段互串防护不变 | ✅ 2026-11-11（a6835a7） |
+| T25 | 教育默认记录在读优先 + date_panel 补录分发（2026-11-11 实测）：①默认记录规则「毕业且层次最高」对在读用户错位——在读硕士被排除，degree_cert_date（预计取得毕业证学位证时间）取到本科 2021-06-30，正确值在硕士在读记录 2027-06-30。修法方向：有在读记录时默认记录取在读层次最高者（影响所有 education 字段默认取值，需回归教育表单场景）②missing 补录值对 date_panel 字段的执行分发——实测走 el-select 分支串写区号框（86→7，已恢复），应按字段 control.type 分发（date_panel→fillZhaopinDate）| 待开发 |
 
 验收 = pipeline-spec.md §4.5（个人信息+学习经历两大项：全标记、下拉 options 非空、地址有省清单、YAML 可导出、枚举不改值）。
 
