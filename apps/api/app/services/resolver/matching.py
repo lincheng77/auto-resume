@@ -447,9 +447,15 @@ def _scoped_tiers(
         for k, t in hits:
             if cross_allow and k in cross_allow:  # T21：白名单显式放行，不参与区段判定
                 kept.append((k, t))
-            elif _hit_section(k) in _PROFILE_JSON_SECTIONS:
-                kept.append((k, t))  # T24b：basics/intention 候选不受记录区段 scope 约束
             elif _hit_section(k) == section_scope:
+                kept.append((k, t))
+            elif _hit_section(k) in _PROFILE_JSON_SECTIONS:
+                # T24b 修订（2026-11-11 教育表单毕业时间歧义回归实测）：basics 候选是
+                # 「没有记录区段候选可配时的兜底」——同层存在 scope 命中的记录区段候选时
+                # 让位剔除（教育表单「毕业时间」=education.end_date，不让位会与
+                # basics.graduation_date 恒歧义）；无 scope 命中才保留（混合表单 basics 兜底）。
+                if any(_hit_section(k2) == section_scope for k2, _t2 in hits):
+                    continue
                 kept.append((k, t))
         if kept:
             out.append((kind, kept))
