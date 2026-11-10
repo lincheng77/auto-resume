@@ -164,9 +164,19 @@ export function computeOccupiedRecordIds(
     const nr = normalizeIdentityText(rec.label ?? '');
     if (!nr) continue; // label 归一化为空的记录不参与判定
     const nd = normalizeIdentityText(rec.start_date ?? '');
-    const hit = ncards.some(
-      (card) => card.includes(nr) && (nd === '' || card.includes(nd)),
-    );
+    const ne = normalizeIdentityText(rec.end_date ?? '');
+    // T27a（2026-11-11 中国航空集团站实测）两处放宽：
+    // ①站点卡显示学校**简称**（卡文本「网络空间部队信息工程大学」⊂ 记录全称
+    //   「中国人民解放军网络空间部队信息工程大学」）→ label 直配失败时用 label
+    //   尾部 8 字兜底（中文校名尾部 8 字特异度足够）；
+    // ②日期证据 start/end **任一**命中即坐实（卡上入学时间被改为 09-30、档案
+    //   09-01，start 单证据会漏判在读记录）。
+    const tail = nr.length >= 8 ? nr.slice(-8) : nr;
+    const hit = ncards.some((card) => {
+      const labelHit = card.includes(nr) || (nr.length >= 8 && card.includes(tail));
+      if (!labelHit) return false;
+      return nd === '' || card.includes(nd) || (ne !== '' && card.includes(ne));
+    });
     if (hit) occupied.add(rec.id);
   }
   return occupied;
