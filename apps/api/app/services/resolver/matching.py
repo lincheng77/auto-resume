@@ -50,6 +50,12 @@ key、映射协议枚举 "alias"，并从槽记录取值（见 pipeline._slot_re
 优先级：label 精确层之后、别名层之前——普通 label 完全相等的目录字段优先（如页面真有
 label 恰为「学校名称」的重复组字段走既有组绑定路径）；前缀命中且剩余词对得上才按槽
 处理（不再与普通别名竞争），剩余对不上（含只有前缀无剩余）落回普通匹配。
+
+T21（2026-11-10，跨区段放行白名单）：站点分区与档案区段错位（如智联「技能/爱好」分区
+标 skills，而「个人爱好」的档案数据在 basics.hobbies）时，强约束会把区段外命中全拒；
+match_field 新增 cross_allow（key 集合，pipeline._CROSS_SECTION_ALLOW 按组 scope 从
+显式登记表取出传入）——_scoped_tiers 在区段判定之前放行 key ∈ cross_allow 的命中；
+登记制、不泛化不自动推导，None 时行为完全不变。
 """
 import re
 import unicodedata
@@ -412,18 +418,28 @@ def _hit_section(key: str) -> str:
     return base.split(".", 1)[0]
 
 
-def _scoped_tiers(tiers, section_scope: str) -> list[tuple[str, list[tuple[str, str]]]]:
+def _scoped_tiers(
+    tiers, section_scope: str, cross_allow: frozenset[str] | None = None
+) -> list[tuple[str, list[tuple[str, str]]]]:
     """T18b-① 强约束：剔除各区层中区段 != section_scope 的命中（空层丢弃）。
 
     key_candidates 层（kind="key"）不剔除——那是用户在 ambiguous 候选里的显式选择，
     组上下文无权否决；其余层（label/alias/norm/slot/页面选项批）一律按区段过滤。
+    T21（2026-11-10）：key ∈ cross_allow 的候选在区段判定之前保留——站点分区与档案
+    区段错位的显式放行白名单（pipeline._CROSS_SECTION_ALLOW 按组 scope 传入，登记制
+    不泛化）；None 时行为与 T21 之前完全一致。
     """
     out: list[tuple[str, list[tuple[str, str]]]] = []
     for kind, hits in tiers:
         if kind == "key":
             out.append((kind, list(hits)))
             continue
-        kept = [(k, t) for k, t in hits if _hit_section(k) == section_scope]
+        kept: list[tuple[str, str]] = []
+        for k, t in hits:
+            if cross_allow and k in cross_allow:  # T21：白名单显式放行，不参与区段判定
+                kept.append((k, t))
+            elif _hit_section(k) == section_scope:
+                kept.append((k, t))
         if kept:
             out.append((kind, kept))
     return out
@@ -459,6 +475,7 @@ def match_field(
     catalog: dict,
     extra_aliases: dict[str, list[str]] | None = None,
     section_scope: str | None = None,
+    cross_allow: frozenset[str] | None = None,
 ) -> tuple[str | None, str, str]:
     """匹配一个页面字段。
 
@@ -477,6 +494,11 @@ def match_field(
     - 原生本就无命中 → (None, "", "")，与无 scope 一致。
     None 时行为完全不变（向后兼容）。
 
+    cross_allow（T21，2026-11-10）：跨区段放行白名单（key 集合，pipeline 依组 scope
+    从 _CROSS_SECTION_ALLOW 显式登记表取出传入）。非 None 时 _scoped_tiers 在区段
+    判定之前放行 key ∈ cross_allow 的命中（如「个人爱好」在 skills 组里命中
+    basics.hobbies，方法/置信度沿用所在层原生命中）；None 时行为完全不变（向后兼容）。
+
     返回 (field_key | None, match_method, confidence)：
     - 命中唯一：("education.school_name", "exact_key"|"alias"|"section_scope"|"page_option"|"slot", "high"|"medium")
       （"section_scope"/"page_option" 为内部标记，不是协议枚举，调用方须映射为 "alias"
@@ -491,7 +513,7 @@ def match_field(
         return _match_hit(tiers, field)
     # T18b-①：先剔除区段外命中，再做既有分层择优
     base = _first_hit(tiers)
-    scoped = _scoped_tiers(tiers, section_scope)
+    scoped = _scoped_tiers(tiers, section_scope, cross_allow)
     hit = _first_hit(scoped)
     if hit is None:
         if base is None:

@@ -120,6 +120,19 @@ _SIBLING_KEYS: dict[tuple[str, str], dict[str, str]] = {
     },
 }
 
+# T21（2026-11-10，跨区段匹配白名单）：站点分区与档案数据归属错位时的显式放行表，
+# 组 scope → 允许跨区段存活的候选 key 集合（作为 cross_allow 传给
+# matching.match_field，_scoped_tiers 在区段判定之前放行）。背景：智联「技能/爱好」
+# 分区 SECTION_MAP=[skills]，分区表单只有「个人爱好」textarea（T18b-① 强约束下
+# basics 前缀命中会被 skills 组 scope 全拒 → missing），而档案数据在
+# basics.hobbies（profile JSON 区段，取值链路既有支持）。T21 显式白名单：站点分区
+# skills 里的爱好字段取 basics.hobbies 数据；新增站点/字段须显式登记，不泛化、
+# 不自动推导（与 _SIBLING_KEYS 同风格，显式可审计）；scope 不在表内 → get 返回
+# None，行为与 T21 之前完全一致。
+_CROSS_SECTION_ALLOW: dict[str, frozenset[str]] = {
+    "skills": frozenset({"basics.hobbies"}),
+}
+
 
 def _value_out(catalog_type: str, value) -> ValueOut:
     if isinstance(value, bool):
@@ -340,9 +353,13 @@ def _build_result(
         return ResolveResultItem(field_id=field.field_id, status="unsupported", reason=reason)
 
     label = field.label or "(未命名)"
-    # 2. 匹配（FIX-B）：组内字段带上下文区段 scope 重判，组上下文消解在匹配层完成
+    # 2. 匹配（FIX-B）：组内字段带上下文区段 scope 重判，组上下文消解在匹配层完成；
+    #    T21：跨区段放行白名单按 scope 查显式登记表（查不到=None，行为不变）
     scope = group_scopes.get(field.group_id) if field.group_id else None
-    key, method, confidence = matching.match_field(field, catalog, extra_aliases, section_scope=scope)
+    key, method, confidence = matching.match_field(
+        field, catalog, extra_aliases, section_scope=scope,
+        cross_allow=_CROSS_SECTION_ALLOW.get(scope),
+    )
 
     # match_field 的组上下文消解命中以内部标记 section_scope 返回 → 映射回协议枚举 alias
     context_reason = ""

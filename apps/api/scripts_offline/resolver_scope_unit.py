@@ -590,8 +590,60 @@ finally:
     pipeline.load_catalog = _orig_load_catalog
     pipeline.effective_aliases = _orig_aliases
     pipeline.select = _orig_select
-    pipeline.FillSession = _orig_session
+    pipeline.FillSession = _FakeFillSession
     pipeline.ResumeRecord = _orig_record
+
+# ===========================================================================
+# Part F. T21 跨区段放行白名单（2026-11-10 智联 CC120896810「技能/爱好」分区实测）：
+# 站点分区标 skills，而「个人爱好」的档案数据在 basics.hobbies（profile JSON 区段）
+# ——目录 1.3.6 加别名（个人爱好/爱好）+ match_field 的 cross_allow 显式放行
+# （pipeline._CROSS_SECTION_ALLOW 按组 scope 传入，登记制不泛化）。
+# ===========================================================================
+
+# F-a 匹配层：scope=skills + cross_allow={'basics.hobbies'} → 别名层唯一命中（alias/high）
+check("F-a scope=skills+cross_allow：「个人爱好」命中 basics.hobbies",
+      matching.match_field(make_field("f21-a", "个人爱好", control_type="textarea"),
+                           REAL, None, "skills", cross_allow=frozenset({"basics.hobbies"})),
+      ("basics.hobbies", "alias", "high"))
+
+# F-b 回归证明：scope=skills 无 cross_allow → 强约束拒绝（白名单只来自 pipeline
+#     显式传参，目录别名本身不弱化 T18b-① 强约束）
+check("F-b scope=skills 无 cross_allow：section_scope_reject",
+      matching.match_field(make_field("f21-b", "个人爱好", control_type="textarea"),
+                           REAL, None, "skills"),
+      (None, "section_scope_reject", ""))
+
+# F-c 无 scope：别名层单候选（目录 1.3.6 新别名生效；与 cross_allow 无关）
+check("F-c 无 scope：「个人爱好」→ basics.hobbies（alias/high）",
+      matching.match_field(make_field("f21-c", "个人爱好", control_type="textarea"), REAL),
+      ("basics.hobbies", "alias", "high"))
+check("F-c' 无 scope：短变体「爱好」→ basics.hobbies（alias/high）",
+      matching.match_field(make_field("f21-c2", "爱好", control_type="textarea"), REAL),
+      ("basics.hobbies", "alias", "high"))
+
+# F-d 端到端：scope=skills 组 + pipeline 常量生效 → resolved、值=basics_json 爱好字符串
+#     （_build_result 的匹配调用点按 scope 读 _CROSS_SECTION_ALLOW；basics 属
+#     PROFILE_JSON_SECTIONS，取值链路直读 basics_json，无需额外打桩）
+_PROFILE_HOBBY = types.SimpleNamespace(
+    id="p1", user_id="u1", revision=7,
+    basics_json={"basics.hobbies": "羽毛球、乒乓球、游泳、跑步、健身"},
+    intention_json={},
+)
+_hobby_item = pipeline._build_result(
+    make_field("f21-d", "个人爱好", group_id="g-skills", control_type="textarea"),
+    REAL, _by_key(REAL), _PROFILE_HOBBY, RECORDS, {"g-skills": "skills"}, {}, None,
+)
+check("F-d 端到端 scope=skills 组 resolved",
+      (_hobby_item.status, _hobby_item.source.field_key), ("resolved", "basics.hobbies"))
+check("F-d 值=basics_json 的爱好字符串",
+      (_hobby_item.value.type, _hobby_item.value.value),
+      ("string", "羽毛球、乒乓球、游泳、跑步、健身"))
+check("F-d match_method=alias/high（首中层未被剔除影响，原生命中）",
+      (_hobby_item.source.match_method, _hobby_item.confidence), ("alias", "high"))
+
+# F-e 常量单元：规模锁定（显式登记制——只此 basics.hobbies×skills 一例，防误泛化）
+check("F-e _CROSS_SECTION_ALLOW 只登记 skills↔basics.hobbies 一例",
+      dict(pipeline._CROSS_SECTION_ALLOW), {"skills": frozenset({"basics.hobbies"})})
 
 # ---------- 汇总 ----------
 failed = [r for r in results if not r[1]]
