@@ -930,10 +930,15 @@ async function waitForDateValue(input: PanelLocateAnchor, target: DateYMD): Prom
 // ---------------------------------------------------------------------------
 
 /** 三级容器选择器（笔记 §2.3：.s-cascader__first/second/third-level，各含 .s-scrollbar__wrap） */
+/** 级联分级容器选择器：兼容两种站点模板——
+ *  旧（监控中心/CC120896810）：__first/second/third-level 纵向三级；
+ *  新（CC424774210 2026-11-11 实测）：首级 s-cascader__first-level + 后续级 .s-cascader-horizontal-list
+ *  横向列表（点「河南省」后市级列横向展开）。findOptionAtLevel 每轮重查容器，
+ *  水平列表内的选项仍是 .s-cascader__option，findSCascaderOption 无需改动。 */
 const SCASCADER_LEVEL_SELECTORS = [
   '.s-cascader__first-level',
-  '.s-cascader__second-level',
-  '.s-cascader__third-level',
+  '.s-cascader__second-level, .s-cascader-horizontal-list',
+  '.s-cascader__third-level, .s-cascader-horizontal-list',
 ] as const;
 
 /**
