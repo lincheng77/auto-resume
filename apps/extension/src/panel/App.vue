@@ -697,7 +697,18 @@ async function autoAddMissingEntries(): Promise<void> {
     // T20b（2026-11-10 真站实测）：编辑态下站点忽略「添加」（点击落空且 autoAddedDone 已置位，
     // 本会话不再重试）。补条目前先退出编辑态——此时填充尚未执行（applyResolve 阶段），表单
     // 无插件改动，「取 消」不丢值（仅可能丢弃用户手输的未保存内容，面板流程中不存在该场景）。
-    if (isEditing(document)) await cancelEdit();
+    // T20d（2026-11-10 家庭分区复现实测）：不可复用 cancelEdit——其尾部 load(true) 会经 enterEdit
+    // 立刻重新打开一张卡，autoAdd 的「添加」点击又落回编辑态被站点吞掉。内联轻量退出：
+    // 点「取 消」→等退出动画→**不重新解析**，页面保持只读态再点「添加」。
+    if (isEditing(document)) {
+      const cancelBtn = [...document.querySelectorAll('button')].find(
+        (b) => b.offsetParent !== null && (b.textContent || '').replace(/\s+/g, '') === '取消',
+      );
+      if (cancelBtn) {
+        tapAddButton(cancelBtn);
+        await sleep(1200); // 表单退出动画 + 只读卡片回填（实测 900ms 不够站点过渡完成）
+      }
+    }
     for (const s of pending) {
       autoAddedDone.value = { ...autoAddedDone.value, [s.section]: true };
       for (let i = 0; i < s.gap; i += 1) {
