@@ -78,6 +78,7 @@ competitor-analysis / field-dictionary-draft——已于 2026-11-03 清理，内
 | T24 | 个人信息申请级字段批次（2026-11-11 实测）：basics.is_chinese_nationality（国籍是否为中国，nationality 含中国派生是/否）、education.has_overseas_study_experience（是否有海外学习经历，任一教育记录海外标记派生）、degree_cert_date aliases += 预计取得毕业证学位证时间、basics.home_address aliases += 通信地址（目录只有「通讯地址」一字之差）；「请选择」退化 label 如实 missing 转人工 | ✅ 2026-11-11（9827e23，release 187→229） |
 | T24b | 区段强约束豁免 basics/intention 候选（2026-11-11 实测）：个人信息混合表单（basics 15+education 2）票选时 basics 命中不计票→education 2 票成唯一 scope→强约束拒尽全表 20 项。_scoped_tiers 放行 _PROFILE_JSON_SECTIONS 候选（basics label 与记录区段几乎不撞，无串数据风险）；记录区段互串防护不变 | ✅ 2026-11-11（a6835a7） |
 | T25 | 教育默认记录在读优先（2026-11-11 实测）：默认记录规则「毕业且层次最高」对在读用户错位——在读硕士被排除，预计取得毕业证学位证时间取到本科 2021-06-30（正确值在硕士在读记录 2027-06-30）。default_record_for_section(education)：有在读→在读中层次最高（并列取 sort_order 第一）；无在读→维持毕业最高。basics.highest_education 派生随新规则（含在读，对齐槽位口径）；graduate_school/graduate_major 维持毕业口径。date_panel 补录分发问题（误走 el-select 串写区号 86→7）查明为主会话补录框定位错行所致，executor 分发本身无误 | ✅ 2026-11-11（07780d8，release 229→249 零翻红；真站预计毕业证时间=2027-06-30 落库）|
+| T26 | 歧义裁决多轮消解断链（2026-11-11 实测）：ambiguous 行选 education.end_date →「重新匹配」两次，key_candidates 未生效（离线同条件 match_field exact_key/high 正常，断点在 rematch→请求构建→后端之间，需插桩定位）。影响：歧义字段无法裁决 | 待开发 |
 
 验收 = pipeline-spec.md §4.5（个人信息+学习经历两大项：全标记、下拉 options 非空、地址有省清单、YAML 可导出、枚举不改值）。
 
