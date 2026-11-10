@@ -1009,6 +1009,19 @@ export async function fillSCascader(input: PanelLocateAnchor, regionPath: string
       const nextSelector = SCASCADER_LEVEL_SELECTORS[i + 1] as string;
       const next = await pollUntil(() => firstVisible(nextSelector), PANEL_TIMEOUT_MS);
       if (!next) {
+        // T23c（2026-11-11 CC424774210 实测）：部分站点级联层级不足（籍贯仅省-市两级），
+        // 点完已有级后输入框已按已有段数回填——值前缀等价（regionEquivalent 已放宽）即成功，
+        // 不再强等下一级容器。值也未回填 → 按原错误抛出（真容器缺失）。
+        const settled = await pollUntil(() => {
+          let el: HTMLInputElement;
+          try {
+            el = locateInputAnchored(input, document);
+          } catch {
+            return null;
+          }
+          return regionEquivalent(regionPath, el.value ?? '') ? (el.value ?? '') : null;
+        }, 2000);
+        if (settled !== null) return true;
         throw new Error(
           `[panel] 点击第 ${i + 1} 级「${segment}」后下一级容器未出现（${nextSelector}，input ${input.locator.selector}）`,
         );
