@@ -71,6 +71,7 @@ competitor-analysis / field-dictionary-draft——已于 2026-11-03 清理，内
 | T20 | 多区段分区补条目（2026-11-10 实测）：①sectionShortages 护栏对齐 §9 文档——have=0 区段在激活分区映射包含它时参与缺口（原「组归属无投票依据」前提随分区识别失效）②消除法 suggestRemainingBinding：新空表单无身份值 → 激活映射池−已占用→恰剩 1 条才绑 ③_SIBLING_KEYS 跨区段键映射（work↔internship 双向 11 键）：绑定记录 section≠命中 key 前缀时显式换前缀取值，reason 注明，查不到如实 missing | ✅ 2026-11-10（4d036a7，release 166→187） |
 | T20b | 自动补条目前退出编辑态（2026-11-10 实测）：编辑态下站点忽略「添加」→点击落空且 autoAddedDone 已置位不再重试。修法：autoAddMissingEntries 点击前 isEditing→cancelEdit()（填充未执行、取消不丢值）| ✅ 2026-11-10（328105e） |
 | T20c | 消除法占用判定（2026-11-10 实测）：只读卡不参与解析→work 记录不在 taken→池 2 条歧义→默认落 work 串数据。修法：RecordSummary+start/end_date，computeOccupiedRecordIds 卡文本含 label 且含 start_date→占用（同名公司靠日期区分）；collectEditEntries 导出+cardText；bindingRows 多区段下拉兜底（label 注记区段名可手选）| ✅ 2026-11-10（b3c9447，identity 35→45；真站实习卡消除法绑 internship+跨区段映射全对） |
+| T22 | 单值字段分区不参与补条目（2026-11-10 实测）：「技能/爱好」分区模板是单值爱好字段（basics.hobbies），但 sectionShortages 按 skills 记录数(14)算缺口→误补 4 张空爱好卡。修法：某分区解析组的字段 key 前缀全属 PROFILE_JSON_SECTIONS(basics/intention)→该分区不参与缺口计算（单值字段无条目概念）| 待开发 |
 
 验收 = pipeline-spec.md §4.5（个人信息+学习经历两大项：全标记、下拉 options 非空、地址有省清单、YAML 可导出、枚举不改值）。
 
