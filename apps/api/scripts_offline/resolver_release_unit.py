@@ -569,6 +569,10 @@ check("G33 is_fresh_graduate 含年份 alias「本教育阶段是否为2027年�
 #       无该角色记录 missing / 单位职务组合值（双方/仅一方/都空）；
 # H3 优先级：label 恰为「学校名称」走既有路径；前缀命中但剩余为空或对不上 → 落回普通匹配；
 # H4 端到端协议形态：source.record_id=槽记录 id、match_method=协议枚举 alias。
+# Part I（T19）：实习/工作经历申请级闸门字段 work.has_experience（2026-11-10 智联
+#     CC120896810 实测）：label 层精确/别名「是否参加工作」命中、端到端派生（work/
+#     internship 任一区段有记录→「是」，两区段均无→「否」，False 亦 resolved 不误报
+#     missing）、record_id=None（不走记录取值路径）、derive 存在性判定纯函数单元。
 from datetime import date as _date
 
 _EDU_FIRST_H = types.SimpleNamespace(
@@ -788,6 +792,72 @@ check("H4 match_method=协议枚举 alias（slot 内部标记已映射）", h4.s
 check("H4 field_key=协议干净基字段 key（槽标记已拆出）", h4.source.field_key, "education.school_name")
 check("H4 confidence=high 且不需人工确认", (h4.confidence, h4.requires_confirmation), ("high", False))
 check("H4 reason 注明槽位来源", "槽位匹配" in (h4.source.reason or ""), True)
+
+
+# ---------- Part I：T19 实习/工作经历闸门字段（2026-11-10 智联 CC120896810 实测） ----------
+# 申请级闸门题：表单仅 1 字段「是否有实习/工作经历」（panel_select，选项 是/否，空）。
+# 产品定义（主会话裁定）：由资料派生——work/internship 任一区段有记录→是(true)，两区段
+# 均无记录→否(false)；资料记录即事实来源（与 has_makeup_exam 同模式，不编造）。字段不在
+# 任何记录 content_json 里，pipeline 不走记录取值路径（record_id=None），目录无 derivation
+# 处理器属性（派生域=跨区段记录存在性），按 key 接通派生分支。
+_I_WORK = types.SimpleNamespace(
+    id="rec-work-t19", profile_id="p1", section="work", sort_order=0,
+    content_json={"work.company_name": "某科技公司", "work.position": "开发工程师"},
+)
+_I_INTERN = types.SimpleNamespace(
+    id="rec-intern-t19", profile_id="p1", section="internship", sort_order=0,
+    content_json={"internship.company_name": "某实习单位"},
+)
+_YES_NO = opts("是", "否")
+
+# I 批 1：匹配层（label 层精确 + 别名；无 scope）
+check("I0 label 层精确定位（_text_tiers 首层=label 且唯一）",
+      matching._text_tiers(["是否有实习/工作经历"], REAL, None)[0],
+      ("label", [("work.has_experience", "是否有实习/工作经历")]))
+check("I1 label「是否有实习/工作经历」label 层精确命中（alias/high）",
+      matching.match_field(make_field("i1", "是否有实习/工作经历", "panel_select", _YES_NO), REAL),
+      ("work.has_experience", "alias", "high"))
+check("I2 label 命中唯一候选（无假歧义）",
+      matching.collect_candidates(make_field("i2", "是否有实习/工作经历", "panel_select", _YES_NO), REAL),
+      ["work.has_experience"])
+check("I3 别名「是否参加工作」命中 work.has_experience",
+      matching.match_field(make_field("i3", "是否参加工作", "panel_select", _YES_NO), REAL),
+      ("work.has_experience", "alias", "high"))
+
+# I 批 2：端到端——1 条 work 记录 → 派生 True →「是」
+i4 = _build(make_field("i4", "是否有实习/工作经历", "panel_select", _YES_NO), REAL, records=[_I_WORK])
+check("I4 端到端 resolved（work 1 条，match_method=alias）",
+      (i4.status, i4.source.field_key, i4.source.match_method),
+      ("resolved", "work.has_experience", "alias"))
+check("I4 值=「是」（string）", (i4.value.type, i4.value.value), ("string", "是"))
+check("I4 reason 含派生来源", "派生" in (i4.source.reason or ""), True)
+check("I4 record_id=None（值来自记录存在性，不指向单条记录）", i4.source.record_id, None)
+check("I4 confidence=high 且不需人工确认", (i4.confidence, i4.requires_confirmation), ("high", False))
+check("I5 internship 1 条同样派生 True →「是」（任一区段皆可）",
+      _build(make_field("i5", "是否有实习/工作经历", "panel_select", _YES_NO), REAL,
+             records=[_I_INTERN]).value.value, "是")
+
+# I 批 3：两区段均无记录 → 派生 False →「否」（False 亦是派生答案，不误报 missing）
+i6 = _build(make_field("i6", "是否有实习/工作经历", "panel_select", _YES_NO), REAL, records=[EDU_REC])
+check("I6 无 work/internship 记录 resolved「否」",
+      (i6.status, i6.source.field_key, i6.value.type, i6.value.value),
+      ("resolved", "work.has_experience", "string", "否"))
+check("I6 False 亦注明派生来源", "派生" in (i6.source.reason or ""), True)
+
+# I 批 4：derive 纯函数单元（存在性判定恒有答案，永不 None）
+check("I7 derive: work 记录 → True", _dv.derive("work.has_experience", PROFILE_MAIN, [_I_WORK]), True)
+check("I8 derive: internship 记录 → True", _dv.derive("work.has_experience", PROFILE_MAIN, [_I_INTERN]), True)
+check("I9 derive: work+internship 并存 → True",
+      _dv.derive("work.has_experience", PROFILE_MAIN, [_I_WORK, _I_INTERN]), True)
+check("I10 derive: 仅无关区段（education）记录 → False",
+      _dv.derive("work.has_experience", PROFILE_MAIN, [EDU_REC]), False)
+check("I11 derive: 空记录 → False", _dv.derive("work.has_experience", PROFILE_MAIN, []), False)
+
+# I 批 5：别名端到端
+i12 = _build(make_field("i12", "是否参加工作", "panel_select", _YES_NO), REAL, records=[_I_WORK])
+check("I12 别名「是否参加工作」端到端 resolved「是」",
+      (i12.status, i12.source.field_key, i12.value.type, i12.value.value),
+      ("resolved", "work.has_experience", "string", "是"))
 
 
 # ---------- 汇总 ----------

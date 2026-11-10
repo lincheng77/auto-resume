@@ -10,6 +10,10 @@ P2.2 实现（任务书范围）：
 - education.has_makeup_exam ← 同记录 education.failed_courses_count
   （derive_has_makeup_exam，T13 2026-11-06 智联真站校准：0/缺省 → False，>0 → True；
   记录取 default_record_for_section，与 pipeline 的确定性默认记录同源）
+- work.has_experience ← work/internship 任一区段有记录（T19 2026-11-10 智联
+  CC120896810 实测：申请级闸门题「是否有实习/工作经历」下拉 是/否；资料记录即事实
+  来源，与 has_makeup_exam 同为「资料派生布尔」，不是编造；存在性判定恒有答案，
+  不返回 None）
 
 存储约定（P2.3 修正，同 commit 0a1bf20 对 pipeline._raw_value 的修正口径）：
 basics_json/intention_json/content_json 的键一律为**完整字段 key**（如 "basics.birth_date"、
@@ -122,6 +126,13 @@ def derive(field_key: str, profile, records: list[ResumeRecord]):
             return None
         failed = _as_int((record.content_json or {}).get("education.failed_courses_count"))
         return bool(failed)  # 0/缺省(None) → False；>0 → True
+
+    if field_key == "work.has_experience":
+        # T19（2026-11-10 智联 CC120896810 实测「是否有实习/工作经历」下拉 是/否）：
+        # 申请级闸门题，由资料派生——work 或 internship 任一区段有记录 → True（页面填
+        # 「是」），两区段均无记录 → False（页面填「否」）。资料记录即事实来源，不编造；
+        # 存在性判定恒有答案（不返回 None），False 也须进入既有布尔转换（True/False→是/否）。
+        return any(r.section in ("work", "internship") for r in records)
 
     return None
 

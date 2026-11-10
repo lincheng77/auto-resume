@@ -32,6 +32,11 @@ edu_highest=层次最高 / f_角色=family.relation 精确等于该角色），�
 （deriving.derive_age_from_birthdate），跳过 date 类型转换直出 number。槽记录不存在
 → missing，reason 注明「无该角色记录」等，如实不编造；其余槽值按基字段类型走既有
 convert_value（converting 不动）。
+T19（2026-11-10，申请级闸门字段）：work.has_experience（是否有实习/工作经历，智联
+CC120896810 实测 panel_select 是/否）不在任何记录 content_json 里，不走记录取值路径；
+值由 derive 按资料派生（work/internship 任一区段有记录→是，均无→否），目录无
+derivation 处理器属性（派生域=跨区段记录存在性），故按 key 接通派生分支，False 亦是
+答案，转换走既有布尔链路（converting 不动）。
 """
 import json
 from datetime import date, timedelta
@@ -357,7 +362,11 @@ def _build_result(
     #    T14/T17 槽位字段例外：直接取槽记录（组绑定机制天然跳过——值只来自槽记录，
     #    不跨记录拼接）；槽记录不存在 → missing，如实注明（不编造）
     record: ResumeRecord | None = None
-    if section not in PROFILE_JSON_SECTIONS:
+    if key == "work.has_experience":
+        # T19 申请级闸门字段：不在任何记录 content_json 里，不走记录取值路径；
+        # record 保持 None（source.record_id=None——值来自记录存在性，不指向单条记录）
+        pass
+    elif section not in PROFILE_JSON_SECTIONS:
         if slot_id:
             record = _slot_record(slot_id, records)
             if record is None:
@@ -381,7 +390,16 @@ def _build_result(
     # 4. 派生优先（有已实现处理器且有依据才派生，否则回落原始值）
     derivation = catalog_field.get("derivation")
     derived_reason = ""
-    if derivation:
+    if key == "work.has_experience":
+        # T19（2026-11-10 智联 CC120896810 实测）：闸门题由资料派生（work/internship
+        # 任一区段有记录→是，均无→否）。派生域是跨区段记录存在性而非单字段处理器，
+        # 目录无 derivation 属性，故按 key 接通；False 亦是派生答案（is not None 判定
+        # 使其通过），随后走既有布尔转换（True→「是」/False→「否」）。
+        derived = derive_value(key, profile, records)
+        if derived is not None:
+            raw = derived
+            derived_reason = "由资料派生：work/internship 任一区段有记录 → 是，均无记录 → 否"
+    elif derivation:
         derive_records = [record] if key.endswith(".date_range") else records
         derived = derive_value(key, profile, derive_records)
         if derived is not None:
