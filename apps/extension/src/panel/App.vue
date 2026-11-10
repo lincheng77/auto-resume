@@ -686,6 +686,10 @@ async function autoAddMissingEntries(): Promise<void> {
   autoAdding.value = true;
   let added = 0;
   try {
+    // T20b（2026-11-10 真站实测）：编辑态下站点忽略「添加」（点击落空且 autoAddedDone 已置位，
+    // 本会话不再重试）。补条目前先退出编辑态——此时填充尚未执行（applyResolve 阶段），表单
+    // 无插件改动，「取 消」不丢值（仅可能丢弃用户手输的未保存内容，面板流程中不存在该场景）。
+    if (isEditing(document)) await cancelEdit();
     for (const s of pending) {
       autoAddedDone.value = { ...autoAddedDone.value, [s.section]: true };
       for (let i = 0; i < s.gap; i += 1) {
