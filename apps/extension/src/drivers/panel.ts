@@ -512,18 +512,42 @@ export async function openElSelect(input: PanelLocateAnchor, optionText: string)
   };
   // 快照必须在「打开面板」之前：夹具/站点的 click 处理常同步建面板，先拍才不会把新面板当残留
   const preExisting = new Set(visibleEls(EL_SELECT_DROPDOWN_SELECTOR)); // 关闭动画中的残留弹层
+  const findOption = () =>
+    pollUntil(() => {
+      for (const dropdown of visibleEls(EL_SELECT_DROPDOWN_SELECTOR)) {
+        if (preExisting.has(dropdown)) continue; // 只认本次新弹出的面板
+        const item = findElSelectItem(dropdown, optionText);
+        if (item) return item;
+      }
+      return null;
+    }, PANEL_TIMEOUT_MS);
+  // T18d（2026-11-10 真站实测）：EP select 内部 expanded 标志可能卡死——首次点击被当作
+  // 「关闭」吞掉、弹层永不出现（实验：连点两下=开+关净零；body 空白点击可复位该状态，
+  // 复位后点 input/wrapper 均可正常弹出）。逐级重试：①复位后再点行 input ②focus+点 input
+  // ③点外层 .el-select wrapper。全部失败才报错（真实缺选项时仍如实报缺，只是多等几轮）。
   pointerTap(inputEl); // 点击行 input（非选项点击，不经 dispatchPointer——红线调用点约束）
-  const option = await pollUntil(() => {
-    for (const dropdown of visibleEls(EL_SELECT_DROPDOWN_SELECTOR)) {
-      if (preExisting.has(dropdown)) continue; // 只认本次新弹出的面板
-      const item = findElSelectItem(dropdown, optionText);
-      if (item) return item;
-    }
-    return null;
-  }, PANEL_TIMEOUT_MS);
+  let option = await findOption();
+  const reopenStrategies: Array<() => void> = [
+    () => pointerTap(inputEl),
+    () => {
+      inputEl.focus();
+      pointerTap(inputEl);
+    },
+    () => {
+      const wrapper = (inputEl.closest('.el-select') as HTMLElement | null) ?? inputEl.parentElement;
+      if (wrapper) pointerTap(wrapper);
+      else pointerTap(inputEl);
+    },
+  ];
+  for (const reopen of reopenStrategies) {
+    if (option) break;
+    await closeAllPoppers(); // 重置卡死的 expanded 状态
+    reopen();
+    option = await findOption();
+  }
   if (!option) {
     throw new Error(
-      `[panel] 等待 el-select 弹层选项「${optionText}」超时（${PANEL_TIMEOUT_MS}ms，可见 ${EL_SELECT_DROPDOWN_SELECTOR} 中无命中，input ${input.locator.selector}）`,
+      `[panel] 等待 el-select 弹层选项「${optionText}」超时（${PANEL_TIMEOUT_MS}ms×${reopenStrategies.length + 1} 次尝试均无新弹层，可见 ${EL_SELECT_DROPDOWN_SELECTOR} 中无命中，input ${input.locator.selector}）`,
     );
   }
   dispatchPointer(option); // 选项点击（红线允许的调用点）
