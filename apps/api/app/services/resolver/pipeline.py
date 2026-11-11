@@ -140,6 +140,22 @@ _SIBLING_KEYS: dict[tuple[str, str], dict[str, str]] = {
 # None，行为与 T21 之前完全一致。
 _CROSS_SECTION_ALLOW: dict[str, frozenset[str]] = {
     "skills": frozenset({"basics.hobbies"}),
+    # T27c（2026-11-11 中国航空集团站实习/工作分区实测）：站点把实习与工作的表单字段
+    # 做成同一套工作向 label（工作单位/入职时间/工作类型/职务/工作描述+「请选择您实习
+    # 单位的离职时间」变体），组票选落 work；实习卡绑定 internship 记录后值经
+    # _SIBLING_KEYS 映射——但匹配层会先把 internship.* 候选当区段外拒掉。故兄弟区段
+    # 对整体放行（scope=work 放行 internship.*，反向对称）。显式登记，不泛化。
+    "work": frozenset({
+        "internship.company_name", "internship.company_size", "internship.department",
+        "internship.position", "internship.start_date", "internship.end_date",
+        "internship.employment_type", "internship.industry", "internship.internship_region",
+        "internship.internship_description", "internship.company_nature",
+    }),
+    "internship": frozenset({
+        "work.company_name", "work.company_size", "work.department", "work.position",
+        "work.start_date", "work.end_date", "work.employment_type", "work.industry",
+        "work.work_region", "work.work_description", "work.company_nature",
+    }),
 }
 
 # T19/T24（2026-11-10/11，申请级闸门字段）：与 work.has_experience（T19）同款——派生域

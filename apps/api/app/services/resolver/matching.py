@@ -437,6 +437,13 @@ def _scoped_tiers(
     唯一 scope → 强约束把全表 basics 候选拒尽。basics/intention 的 label（姓名/籍贯/
     身高等）与记录区段字段几乎不撞，放行无串数据风险；强约束的目标（记录区段之间
     互串，如 work.position→family）不受影响。
+    T27c-r1（2026-11-11 同批回归实测）：cross_allow 命中与 scope 命中**同层相撞时
+    让位剔除**——work↔internship 兄弟区段 label/别名高度重叠（企业性质/公司规模/
+    部门/工作类型/开始时间/结束时间两边同名），整组放行必同层歧义。兄弟命中只在
+    **严格更优**（所在层先于一切 scope 命中，或 scope 侧本就无命中，如「实习单位的
+    离职时间」→internship.end_date）时存活；同层竞争让给 scope 侧命中，取值侧
+    pipeline._SIBLING_KEYS 换前缀兜底，值仍取自绑定记录（与 T24b-rev basics 让位
+    同一语义家族）。key_candidates 层不参与（用户显式选择无权否决，规则不变）。
     """
     out: list[tuple[str, list[tuple[str, str]]]] = []
     for kind, hits in tiers:
@@ -457,6 +464,10 @@ def _scoped_tiers(
                 if any(_hit_section(k2) == section_scope for k2, _t2 in hits):
                     continue
                 kept.append((k, t))
+        # T27c-r1：cross_allow 命中与 scope 命中同层相撞 → 兄弟命中让位剔除
+        #（严格更优才存活，语义见函数 docstring T27c-r1 段）
+        if cross_allow and any(_hit_section(k) == section_scope for k, _t in kept):
+            kept = [(k, t) for k, t in kept if k not in cross_allow]
         if kept:
             out.append((kind, kept))
     return out

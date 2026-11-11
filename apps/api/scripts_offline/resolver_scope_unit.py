@@ -171,6 +171,14 @@ MC_MULTI_IN_SCOPE["sections"][0]["fields"].append(
     {"key": "education.train_start_date", "label": "培训开始", "type": "date", "aliases": ["开始时间"]}
 )
 
+# C4-④（T27c 后）用：project 的 start_date 无「开始时间」alias → scope=project 且
+# project 未登记兄弟对（_CROSS_SECTION_ALLOW 无 project 项）→ 候选并集中无 project
+# 命中 → 区段外全拒语义仍在（T18b-① 防串数据本体不受 T27c 影响）
+MC_NO_PROJECT_ALIAS = copy.deepcopy(MC_MAIN)
+for _f in MC_NO_PROJECT_ALIAS["sections"][3]["fields"]:
+    if _f["key"] == "project.start_date":
+        _f["aliases"] = []
+
 
 def _by_key(cat: dict) -> dict[str, dict]:
     return {f["key"]: f for s in cat["sections"] for f in s["fields"]}
@@ -331,14 +339,49 @@ check("C3 ③ 开始时间经票选消解 resolved",
       ("resolved", "education.start_date", "medium"))
 check("C3 ③ scopes 来源为票选", scopes3, {"g1": "education"})
 
-# C4 ④ 端到端：scope=work 但候选并集中无 work → 区段外命中已拒 → missing（如实注明）
+# C4 ④ 端到端：scope=project（未登记兄弟对）且候选并集中无 project → 区段外命中
+# 已拒 → missing（如实注明）。T27c 后 work/internship 互为登记兄弟对（命中放行/让位），
+# 「区段外全拒」防护语义改锁在未登记区段对上（T18b-① 防串数据本体不受 T27c 影响）
 scopes4 = pipeline._group_match_scopes(
-    types.SimpleNamespace(groups=[_G("g1", ["work"])], fields=[f_start]), {}
+    types.SimpleNamespace(groups=[_G("g1", ["project"])], fields=[f_start]), {}
 )
-item4 = _build(f_start, MC_NO_WORK_ALIAS, scopes4)
+item4 = _build(f_start, MC_NO_PROJECT_ALIAS, scopes4)
 check("C4 ④ 区段外全拒 → missing（无 missing_field_key，不误导补录）",
       (item4.status, getattr(item4, "missing_field_key", None)), ("missing", None))
-check("C4 ④ reason 注明区段与拒绝语义", "区段外命中已拒（组区段=work）" in (item4.reason or ""), True)
+check("C4 ④ reason 注明区段与拒绝语义", "区段外命中已拒（组区段=project）" in (item4.reason or ""), True)
+
+# C4 ⑤ T27c-r1（2026-11-11）：scope=work 且 work 无命中（MC_NO_WORK_ALIAS）→ 唯一
+# internship 兄弟命中**放行存活**（scope 侧无竞争者）→ 不再整体无键拒绝；夹具无
+# internship 记录 → missing 但 missing_field_key 指向 internship.start_date（如实可补录）
+item4b = _build(f_start, MC_NO_WORK_ALIAS, {"g1": "work"})
+check("C4 ⑤ T27c-r1 兄弟命中放行：missing_field_key=internship.start_date（不再无键拒绝）",
+      (item4b.status, getattr(item4b, "missing_field_key", None)),
+      ("missing", "internship.start_date"))
+
+# C4 ⑥ T27c-r1 两分支（带 internship 记录）：
+# ⑥-a 同层让位：「开始时间」在 MC_MAIN 命中 work.start_date(alias) + internship.
+#     start_date(cross 同层) → 兄弟命中让位 → scope 侧唯一 → work.start_date
+# ⑥-b 放行存活：work 无命中（MC_NO_WORK_ALIAS）→ internship.start_date 存活 →
+#     默认记录取 internship 记录值
+_INTERN_REC = types.SimpleNamespace(
+    id="rec-intern-1", profile_id="p1", section="internship", sort_order=0,
+    content_json={"internship.company_name": "上海金融期货信息技术有限公司",
+                  "internship.start_date": "2020-07-01"},
+)
+item4c = pipeline._build_result(
+    f_start, MC_MAIN, _by_key(MC_MAIN), PROFILE, RECORDS + [_INTERN_REC],
+    {"g1": "work"}, {}, None,
+)
+check("C4 ⑥-a 同层让位：cross 同层撞 scope 命中 → 让位 → work.start_date resolved",
+      (item4c.status, item4c.source.field_key, item4c.source.record_id),
+      ("resolved", "work.start_date", "rec-work-1"))
+item4d = pipeline._build_result(
+    f_start, MC_NO_WORK_ALIAS, _by_key(MC_NO_WORK_ALIAS), PROFILE,
+    RECORDS + [_INTERN_REC], {"g1": "work"}, {}, None,
+)
+check("C4 ⑥-b 放行存活：scope 无命中 → internship.start_date resolved（值取 internship 记录）",
+      (item4d.status, item4d.source.field_key, item4d.source.record_id),
+      ("resolved", "internship.start_date", "rec-intern-1"))
 
 # C5 优先级：section_candidates 唯一 > 票选（票选 education，组声明 work）
 req5 = types.SimpleNamespace(groups=[_G("g1", ["work"])], fields=[f_school, f_start])
@@ -642,9 +685,15 @@ check("F-d 值=basics_json 的爱好字符串",
 check("F-d match_method=alias/high（首中层未被剔除影响，原生命中）",
       (_hobby_item.source.match_method, _hobby_item.confidence), ("alias", "high"))
 
-# F-e 常量单元：规模锁定（显式登记制——只此 basics.hobbies×skills 一例，防误泛化）
-check("F-e _CROSS_SECTION_ALLOW 只登记 skills↔basics.hobbies 一例",
-      dict(pipeline._CROSS_SECTION_ALLOW), {"skills": frozenset({"basics.hobbies"})})
+# F-e 常量单元：规模锁定（显式登记制——skills↔basics.hobbies 一例 + T27c
+# work↔internship 兄弟区段对，其键集必须与 _SIBLING_KEYS 镜像一致，防误泛化；
+# T27c-r1 同层让位规则在 matching._scoped_tiers，常量本身体现「登记镜像键」口径）
+_SIB = pipeline._SIBLING_KEYS
+check("F-e _CROSS_SECTION_ALLOW 规模锁定：skills 一例 + work↔internship 兄弟镜像",
+      dict(pipeline._CROSS_SECTION_ALLOW),
+      {"skills": frozenset({"basics.hobbies"}),
+       "work": frozenset(_SIB[("work", "internship")].values()),
+       "internship": frozenset(_SIB[("internship", "work")].values())})
 
 # ---------- 汇总 ----------
 failed = [r for r in results if not r[1]]
