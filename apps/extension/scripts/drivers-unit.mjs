@@ -6,6 +6,9 @@
 //   - panel.ts   日期数值等价（dateEquivalent，FIX-A：executor 回读与 fillZhaopinDate 共用）
 //   - panel.ts   月份等价与月份值归一（monthEquivalent / toMonthValue，T11：month_only 字段
 //                直填 YYYY-MM、回读按年月相等；.apply-form-date-now / .el-date-editor--month 变体）
+//   - generic.ts month_only 判定收窄（T29：--date 变体与无 .el-date-editor 祖先的裸 input 不判
+//                month；--month / 无修饰类 + apply-form-date-now 包裹仍判 month；检测序增
+//                .apply-form-date-now → date_panel，防 readonly 回退误判 panel_select）
 //   - panel.ts   执行期定位加固（locateInputAnchored，T10 行标签锚定重定位；jsdom 片段：
 //                锚定命中 label 带 */括注、locator 命中不走锚定、label 空/纯占位抛原错误、
 //                行内无可用 input 抛锚定回退失败）
@@ -259,6 +262,54 @@ eq('toMonthValue 单位数月补零（2021-7-1 → 2021-07）', panel.toMonthVal
 eq('toMonthValue 首尾空白容忍', panel.toMonthValue(' 2020-02-29 '), '2020-02');
 eq('toMonthValue 无法解析原样返回（不伪造值）', panel.toMonthValue('abc'), 'abc');
 eq('toMonthValue 空串容错返回空串', panel.toMonthValue(undefined ?? ''), '');
+
+// ---------------------------------------------------------------------------
+// 4a-2) T29 month_only 判定收窄（2026-11-11 中国航空集团站 CC424774210 实测：该站所有日期
+//     控件都套 .apply-form-date-now 前缀（语义=带至今快捷的通用日期控件，弹出完整日期面板
+//     job_date_end 实证）但要求完整 YYYY-MM-DD、站点校验拒绝缺日值——旧逻辑「apply-form-
+//     date-now 包裹 → month_only」误判致只填年月、回读 monthEquivalent 假阳性、保存被拦）：
+//     a. .el-date-editor 带 --month → month_only=true（T11 原证据 2 保留）；
+//     b. 带 --date（apply-form-date-now 包裹）→ 不判 month（T29 主修复路径，走完整日期直填）；
+//     c. editor 无变体修饰类 + apply-form-date-now 包裹 → month_only=true（T11 旧证据防回归，
+//        CC120896810 合同起止时间实测场景）；
+//     d. 无 .el-date-editor 祖先的裸 input（本站 input0 废节点）→ 不判 month；检测序增
+//        .apply-form-date-now → date_panel（防 readonly 回退误判 panel_select）。
+// ---------------------------------------------------------------------------
+{
+  const t29Root = domDocument.createElement('div');
+  t29Root.id = 't29-root';
+  t29Root.innerHTML = `
+  <form class="el-form">
+    <div class="el-form-item"><label for="t29-month">合同开始时间</label>
+      <div class="apply-form-date-now"><div class="apply-form-date-now__inner"><div class="el-date-editor el-date-editor--month"><input id="t29-month" type="text" readonly /></div></div></div>
+    </div>
+    <div class="el-form-item"><label for="t29-date">实习单位的离职时间</label>
+      <div class="apply-form-date-now"><div class="apply-form-date-now__inner"><div class="el-date-editor el-date-editor--date"><input id="t29-date" type="text" readonly /></div></div></div>
+    </div>
+    <div class="el-form-item"><label for="t29-plain">入职时间</label>
+      <div class="apply-form-date-now"><div class="apply-form-date-now__inner"><div class="el-date-editor"><input id="t29-plain" type="text" readonly /></div></div></div>
+    </div>
+    <div class="el-form-item"><label for="t29-bare">实习单位的入职时间</label>
+      <div class="apply-form-date-now"><div class="apply-form-date-now__inner"><div class="el-input apply-form-date-now__ipt"><input id="t29-bare" type="text" readonly /></div></div></div>
+    </div>
+    <div class="el-form-item"><label for="t29-ro-text">普通只读下拉</label>
+      <div><input id="t29-ro-text" type="text" readonly /></div>
+    </div>
+  </form>`;
+  domDocument.body.appendChild(t29Root);
+  const t29 = generic.parseGenericForm(domDocument, { visibilityCheck: false });
+  const t29Field = (id) => t29.fields.find((f) => f.locator.selector === `#${id}`);
+  const t29MonthOnly = (id) => t29Field(id)?.control?.constraints?.month_only;
+  check('T29-a --month 变体（apply-form-date-now 包裹）→ month_only=true', t29MonthOnly('t29-month') === true);
+  check('T29-b --date 变体（apply-form-date-now 包裹，CC424774210 主修复）→ 不判 month', t29MonthOnly('t29-date') === undefined);
+  eq('T29-b --date 变体仍为 date_panel（走完整日期直填路径）', t29Field('t29-date')?.control?.type, 'date_panel');
+  check('T29-c editor 无修饰类 + apply-form-date-now 包裹 → month_only=true（T11 旧证据防回归）', t29MonthOnly('t29-plain') === true);
+  check('T29-d 裸 input 无 editor 祖先 → 不判 month（month_only 缺省）', t29MonthOnly('t29-bare') === undefined);
+  eq('T29-d 裸 input（apply-form-date-now__ipt 内 readonly）→ date_panel（防 panel_select 误判）', t29Field('t29-bare')?.control?.type, 'date_panel');
+  eq('T29 detectCustomControlType 直测：apply-form-date-now 包裹的裸 input → date_panel', generic.detectCustomControlType(domDocument.getElementById('t29-bare')), 'date_panel');
+  eq('T29 回归：apply-form-date-now 外的 readonly 文本 input 仍走回退启发 → panel_select', generic.detectCustomControlType(domDocument.getElementById('t29-ro-text')), 'panel_select');
+  domDocument.body.removeChild(t29Root);
+}
 
 // ---------------------------------------------------------------------------
 // 4b) 能力探针纯提取函数（P4.5 probe.ts：jsdom 弹层片段 → 选项清单。
@@ -1203,6 +1254,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性 / T22 单值字段分区判定 / T27 并列轮换挑卡）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / T29 month_only 判定收窄 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性 / T22 单值字段分区判定 / T27 并列轮换挑卡）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

@@ -160,6 +160,8 @@ function closestMatches(el: Element, selector: string): boolean {
  * 识别序（fill/executor 的映射以此为准，control.type 分派 panel 驱动）：
  * 1. P4.2 Element Plus 结构特征（真站校准，docs/adapter-zhaopin-dom-notes.md §1/§2；优先级高于 data-role）：
  *    input 上溯 .el-select → panel_select；上溯 .el-date-editor → date_panel；
+ *    T29：上溯 .apply-form-date-now → date_panel（站点「带至今快捷」的通用日期控件——
+ *    其 input0 变体无 .el-date-editor 祖先，防 readonly 回退误判 panel_select）；
  *    上溯 .s-cascader（或行 .el-form-item 内含 .s-cascader）→ region_cascade；
  *    P4.3（笔记 §6/§7）：input 上溯 .el-autocomplete → search_select（Element Plus autocomplete，
  *    如学习经历「学校名称」——键入后弹出 .el-autocomplete-suggestion 建议面板）；
@@ -173,6 +175,7 @@ function closestMatches(el: Element, selector: string): boolean {
 export function detectCustomControlType(input: HTMLInputElement): ControlType | null {
   // 1) Element Plus 结构特征（真站校准，优先级高于 data-role）
   if (closestMatches(input, '.el-select')) return 'panel_select';
+  if (closestMatches(input, '.apply-form-date-now')) return 'date_panel'; // T29：站点带至今快捷的日期控件（input0 无 editor 祖先也命中，防 panel_select 误判）
   if (closestMatches(input, '.el-date-editor')) return 'date_panel';
   if (closestMatches(input, '.el-autocomplete')) return 'search_select'; // P4.3 autocomplete（学校名称等）
   if (closestMatches(input, '.s-cascader')) return 'region_cascade';
@@ -194,19 +197,27 @@ export function detectCustomControlType(input: HTMLInputElement): ControlType | 
 }
 
 /**
- * T11 月份日期变体判定（docs/pipeline-spec.md §5.2 控件矩阵「month 变体」行）：
- * - input 的最近祖先含 .apply-form-date-now 包裹（真站合同起止时间等月份选择器），或
- * - 其 .el-date-editor 带 --month 修饰类（Element Plus month 变体 el-date-editor--month）。
- * 命中时 control.type 仍为 date_panel，仅新增 control.constraints.month_only = true
- * （fill/回读按年月等价处理，drivers/panel.ts fillZhaopinMonthDate/monthEquivalent）。
+ * T11 月份日期变体判定（docs/pipeline-spec.md §5.2 控件矩阵「month 变体」行；T29 收窄判据，
+ * 细节见函数体内注释）。命中时 control.type 仍为 date_panel，仅新增
+ * control.constraints.month_only = true（fill/回读按年月等价处理，
+ * drivers/panel.ts fillZhaopinMonthDate/monthEquivalent）。
  */
 function isMonthOnlyDate(el: Element): boolean {
-  if (closestMatches(el, '.apply-form-date-now')) return true;
+  // T29（2026-11-11 中国航空集团站实测）：.apply-form-date-now 前缀是站点「带至今快捷
+  // 的通用日期控件」名（完整日期面板 job_date_end 实证，站点校验拒绝缺日值），不再单独
+  // 构成 month 变体证据。判定以 Element Plus 编辑器修饰类为准：
+  // - .el-date-editor 带 --month → month 变体（T11 原证据 2）；
+  // - 带 --date → 完整日期变体（T29 新证据，明确排除）；
+  // - editor 无变体修饰类时维持 T11 旧证据（apply-form-date-now 包裹——CC120896810
+  //   合同起止时间实测场景，防回归）；
+  // - 无 .el-date-editor 祖先的裸 input 不判 month（本站 input0 废节点场景）。
   try {
     const editor = el.closest('.el-date-editor');
     if (!editor) return false;
     const cls = typeof (editor as HTMLElement).className === 'string' ? (editor as HTMLElement).className : '';
-    return /(?:^|\s)\S*--month(?:\s|$)/.test(cls);
+    if (/(?:^|\s)\S*--month(?:\s|$)/.test(cls)) return true;
+    if (/(?:^|\s)\S*--date(?:\s|$)/.test(cls)) return false;
+    return closestMatches(el, '.apply-form-date-now');
   } catch {
     return false;
   }
