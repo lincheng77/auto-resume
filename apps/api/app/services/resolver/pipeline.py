@@ -53,6 +53,14 @@ T24（2026-11-11，申请级闸门字段批次二）：basics.is_chinese_nationa
 「预计取得毕业证、学位证时间」等（真站 label 带括注说明，归一化剥离后走别名兜底）、
 home_address +=「通信地址」（真站写法，CC120896810 曾命中、CC424774210 missing 的
 缺口补正）。
+T28（2026-11-11，经历卡闸门字段+证明人跨区段映射）：智联 CC424774210 站实习卡申请题
+「是否有证明人」（panel_select 是/否）→ 目录新字段 work.has_referee，同 T19/T24 口径按
+key 接通派生分支（登记表 _GATE_DERIVE_REASONS），但派生域是**单条经历记录**而非全区段：
+绑定记录（无绑定回退默认记录 work→internship）的证明人姓名非空→是、为空→否、无记录→
+missing（deriving.derive_has_referee）。选「是」后站点展开的证明人明细字段经 _SIBLING_KEYS
+跨区段取值（referee_name/referee_phone/referee_position 三键双向映射），_CROSS_SECTION_ALLOW
+随行放行（allow 集 = 同方向 _SIBLING_KEYS 值集不变式）；目录同批 1.3.11：别名
+证明人姓名/职务/联系电话补正。
 """
 import json
 from datetime import date, timedelta
@@ -113,6 +121,12 @@ _SIBLING_KEYS: dict[tuple[str, str], dict[str, str]] = {
         "work.company_size": "internship.company_size",
         "work.work_description": "internship.internship_description",
         "work.work_region": "internship.internship_region",
+        # T28（2026-11-11 智联 CC424774210）：实习卡闸门题答「是」后展开的证明人明细
+        # 三键——工作向 label（证明人姓名/联系电话/职务）命中 work.*，绑定 internship
+        # 记录时换前缀取值（同名对直接换前缀）。
+        "work.referee_name": "internship.referee_name",
+        "work.referee_phone": "internship.referee_phone",
+        "work.referee_position": "internship.referee_position",
     },
     ("internship", "work"): {
         "internship.company_name": "work.company_name",
@@ -126,6 +140,10 @@ _SIBLING_KEYS: dict[tuple[str, str], dict[str, str]] = {
         "internship.company_size": "work.company_size",
         "internship.internship_description": "work.work_description",
         "internship.internship_region": "work.work_region",
+        # T28：反向对称（internship.* 命中绑 work 记录）
+        "internship.referee_name": "work.referee_name",
+        "internship.referee_phone": "work.referee_phone",
+        "internship.referee_position": "work.referee_position",
     },
 }
 
@@ -150,11 +168,16 @@ _CROSS_SECTION_ALLOW: dict[str, frozenset[str]] = {
         "internship.position", "internship.start_date", "internship.end_date",
         "internship.employment_type", "internship.industry", "internship.internship_region",
         "internship.internship_description", "internship.company_nature",
+        # T28（2026-11-11 智联 CC424774210）：证明人明细三键随 _SIBLING_KEYS 映射放行
+        # （allow 集 = 同方向 _SIBLING_KEYS 值集不变式，resolver_scope_unit F-e 锁定）
+        "internship.referee_name", "internship.referee_phone", "internship.referee_position",
     }),
     "internship": frozenset({
         "work.company_name", "work.company_size", "work.department", "work.position",
         "work.start_date", "work.end_date", "work.employment_type", "work.industry",
         "work.work_region", "work.work_description", "work.company_nature",
+        # T28：反向对称三键
+        "work.referee_name", "work.referee_phone", "work.referee_position",
     }),
 }
 
@@ -167,6 +190,9 @@ _GATE_DERIVE_REASONS: dict[str, str] = {
     "work.has_experience": "由资料派生：work/internship 任一区段有记录 → 是，均无记录 → 否",
     "basics.is_chinese_nationality": "由资料派生：basics.nationality 含「中国」 → 是，否则 → 否",
     "education.has_overseas_study_experience": "由资料派生：任一教育记录标记海外留学 → 是，全部缺失或假 → 否",
+    # T28（2026-11-11 智联 CC424774210）：经历卡闸门题，派生域是单条经历记录（非全区段），
+    # 在 _build_result 派生分支单独取绑定/默认记录后调 deriving.derive_has_referee
+    "work.has_referee": "由资料派生：绑定（或默认）经历记录的证明人姓名非空 → 是，为空 → 否",
 }
 
 
@@ -504,7 +530,18 @@ def _build_result(
     # 4. 派生优先（有已实现处理器且有依据才派生，否则回落原始值）
     derivation = catalog_field.get("derivation")
     derived_reason = ""
-    if key in _GATE_DERIVE_REASONS:
+    if key == "work.has_referee":
+        # T28（2026-11-11 智联 CC424774210 实测「是否有证明人」）：经历卡闸门题，派生域
+        # 是**单条经历记录**而非全区段——优先取组绑定记录，无绑定回退默认记录（work→
+        # internship）；无任何经历记录 → derived=None 走既有 missing 路径（不编造）。
+        rec = bound.get(field.group_id) if field.group_id else None
+        if rec is None:
+            rec = _default_record("work", records) or _default_record("internship", records)
+        derived = deriving.derive_has_referee(rec)
+        if derived is not None:
+            raw = derived
+            derived_reason = _GATE_DERIVE_REASONS[key]
+    elif key in _GATE_DERIVE_REASONS:
         # T19/T24（2026-11-10/11 智联实测）：申请级闸门题由资料派生（来源文案登记在
         # _GATE_DERIVE_REASONS）。派生域是跨区段记录存在性/profile JSON 而非单字段
         # 处理器，目录无 derivation 属性，故按 key 接通；False 亦是派生答案（is not

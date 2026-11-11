@@ -881,7 +881,8 @@ check("I12 别名「是否参加工作」端到端 resolved「是」",
 #      （唯一不同名对）；另验 work.start_date 日期值同路；
 #   c) 无绑定/同区段绑定回归：默认记录路径不变、不触发 sibling 分支（reason 无映射字样）；
 #   d) sibling 目标 key 不在记录内容 → missing 如实；目标值为空串 → missing 如实；
-#      映射表查不到（非兄弟 key，如 work.referee_name）→ missing 维持现状；
+#      映射命中但绑定记录无目标键 → missing 如实（T28 后 referee 三键已入映射表，
+#      原该场景改由 Part M ③ 正向断言覆盖）；
 #   e) 反向 internship→work 同样成立；source.field_key 保持命中 key、record_id=绑定记录。
 _J_WORK = types.SimpleNamespace(
     id="rec-work-j", profile_id="p1", section="work", sort_order=0,
@@ -973,9 +974,9 @@ check("J7 目标值为空白串 → missing 如实（不以空值冒充 resolved
       (j7.status, j7.missing_field_key), ("missing", "work.company_name"))
 j8 = _build(
     make_field("j8", "证明人", "text", key_candidates=["work.referee_name"], group_id="gj"),
-    REAL, records=_J_BOTH, bound={"gj": _J_INTERN},  # referee_name 不在映射表：查不到维持现状
+    REAL, records=_J_BOTH, bound={"gj": _J_INTERN},  # T28：referee_name 已入映射表，但 _J_INTERN 无目标键
 )
-check("J8 非兄弟 key（referee_name）查不到映射 → missing 维持现状",
+check("J8 映射命中但绑定记录无 internship.referee_name → missing 如实",
       (j8.status, j8.missing_field_key), ("missing", "work.referee_name"))
 
 # J 批 6（场景 e）：反向 internship→work；绑定 work 记录 + internship.position 命中 → work.position
@@ -989,11 +990,12 @@ check("J9 反向 reason 注明 internship.position→work.position",
       "跨区段键映射 internship.position→work.position" in (j9.source.reason or ""), True)
 check("J9 反向 record_id=work 绑定记录", j9.source.record_id, "rec-work-j")
 
-# 映射表单元：规模锁定（防误改/误泛化——只有 work↔internship 一对，各 10 键）
+# 映射表单元：规模锁定（防误改/误泛化——只有 work↔internship 一对；T28 起每方向
+# 14 键 = 12 同名换前缀 + description/region 两个不同名对）
 check("J0 _SIBLING_KEYS 方向对", sorted(pipeline._SIBLING_KEYS.keys()),
       [("internship", "work"), ("work", "internship")])
-check("J0 每方向 11 键（9 同名 + description + region 对）",
-      sorted(len(v) for v in pipeline._SIBLING_KEYS.values()), [11, 11])
+check("J0 每方向 14 键（12 同名 + description + region 对；T28 +referee 三键）",
+      sorted(len(v) for v in pipeline._SIBLING_KEYS.values()), [14, 14])
 check("J0 唯一不同名对锁定", pipeline._SIBLING_KEYS[("work", "internship")]["work.work_description"],
       "internship.internship_description")
 
@@ -1326,6 +1328,108 @@ _l_e8 = _build(make_field("l-e9", "最高学历", "panel_select", _edu_opts), RE
                records=[_L_EDU_BACHELOR, _L_EDU_MASTER])
 check("L-e8 端到端 最高学历派生在读优先：下拉 resolved=硕士研究生（非本科）",
       (_l_e8.status, _l_e8.value.value), ("resolved", "硕士研究生"))
+
+
+# ---------- Part M：T28 经历卡闸门字段 work.has_referee + 证明人跨区段映射（2026-11-11 智联 CC424774210 实测） ----------
+# 背景：实习卡申请题「是否有证明人」（panel_select 是/否）目录无字段 → 面板报「未匹配
+# 到字段目录」；选「是」后站点展开证明人明细（证明人姓名/职务/联系电话），组票选
+# scope=work（工作向模板）而实习卡绑定 internship 记录 → 取值需 _SIBLING_KEYS 跨区段
+# 映射。覆盖：
+#   a) 闸门匹配层：label「是否有证明人」label 层精确命中 work.has_referee（无假歧义）；
+#   b) 闸门端到端（派生域=单条绑定/默认经历记录，deriving.derive_has_referee）：
+#      绑定 internship 记录（referee_name 非空）→「是」；绑定无 referee_name 记录 →
+#      「否」（False 亦是答案）；无 work/internship 记录 → missing 如实；无绑定回退
+#      默认记录（work 缺 → internship）→「是」；
+#   c) 证明人明细跨区段：scope=work + 绑定 internship 记录，label 证明人姓名/联系电话/
+#      职务 → work.* 命中（同层兄弟让位）经 _SIBLING_KEYS 取 internship.* 值
+#      （reason 注明映射）；目录 1.3.11 别名批生效；
+#   d) derive_has_referee 纯函数：None→None、空记录→False、姓名空白→False、
+#      work/internship 前缀任一非空→True、仅职务/电话非空不算。
+_M_INTERN_REF = types.SimpleNamespace(
+    id="rec-intern-m-ref", profile_id="p1", section="internship", sort_order=0,
+    content_json={
+        "internship.company_name": "瑞达期货",
+        "internship.position": "实习生",
+        "internship.referee_name": "郭俊辉",
+        "internship.referee_position": "期货团队主管",
+        "internship.referee_phone": "13771710641",
+    },
+)
+_M_INTERN_BARE = types.SimpleNamespace(
+    id="rec-intern-m-bare", profile_id="p1", section="internship", sort_order=1,
+    content_json={"internship.company_name": "某实习单位"},  # 无证明人姓名
+)
+_M_WORK_REF = types.SimpleNamespace(
+    id="rec-work-m-ref", profile_id="p1", section="work", sort_order=0,
+    content_json={"work.company_name": "某公司", "work.referee_name": "张三"},
+)
+
+# M 批 a：闸门匹配层
+check("M-a1 label「是否有证明人」label 层精确定位（首层=label 且唯一）",
+      matching._text_tiers(["是否有证明人"], REAL, None)[0],
+      ("label", [("work.has_referee", "是否有证明人")]))
+check("M-a2 label「是否有证明人」命中（alias/high）",
+      matching.match_field(make_field("m-a2", "是否有证明人", "panel_select", _YES_NO), REAL),
+      ("work.has_referee", "alias", "high"))
+check("M-a3 候选唯一（无假歧义）",
+      matching.collect_candidates(make_field("m-a3", "是否有证明人", "panel_select", _YES_NO), REAL),
+      ["work.has_referee"])
+
+# M 批 b：闸门端到端（派生域=单条绑定/默认经历记录）
+_m_b1 = _build(make_field("m-b1", "是否有证明人", "panel_select", _YES_NO, group_id="gm"),
+               REAL, records=[_M_INTERN_REF], group_scopes={"gm": "work"}, bound={"gm": _M_INTERN_REF})
+check("M-b1 组 scope=work 绑定 internship 记录 resolved（match_method=alias）",
+      (_m_b1.status, _m_b1.source.field_key, _m_b1.source.match_method),
+      ("resolved", "work.has_referee", "alias"))
+check("M-b1 值=「是」（True 走既有布尔转换）", (_m_b1.value.type, _m_b1.value.value), ("string", "是"))
+check("M-b1 reason 注明派生来源", "派生" in (_m_b1.source.reason or ""), True)
+check("M-b1 record_id=绑定记录", _m_b1.source.record_id, "rec-intern-m-ref")
+_m_b2 = _build(make_field("m-b2", "是否有证明人", "panel_select", _YES_NO, group_id="gm"),
+               REAL, records=[_M_INTERN_BARE], group_scopes={"gm": "work"}, bound={"gm": _M_INTERN_BARE})
+check("M-b2 绑定记录无 referee_name →「否」（False 亦是派生答案）",
+      (_m_b2.status, _m_b2.value.value), ("resolved", "否"))
+check("M-b2 False 亦注明派生来源", "派生" in (_m_b2.source.reason or ""), True)
+_m_b3 = _build(make_field("m-b3", "是否有证明人", "panel_select", _YES_NO), REAL, records=[EDU_REC])
+check("M-b3 无 work/internship 记录（默认回退落空）→ missing 如实",
+      (_m_b3.status, _m_b3.missing_field_key), ("missing", "work.has_referee"))
+_m_b4 = _build(make_field("m-b4", "是否有证明人", "panel_select", _YES_NO), REAL, records=[_M_INTERN_REF])
+check("M-b4 无绑定回退默认记录（work 缺 → internship）→「是」",
+      (_m_b4.status, _m_b4.value.value), ("resolved", "是"))
+
+# M 批 c：证明人明细跨区段（scope=work + 绑定 internship 记录，_SIBLING_KEYS 取值）
+_m_c1 = _build(make_field("m-c1", "证明人姓名", "text", group_id="gm"),
+               REAL, records=[_M_INTERN_REF], group_scopes={"gm": "work"}, bound={"gm": _M_INTERN_REF})
+check("M-c1 「证明人姓名」scope=work resolved（同层兄弟让位 → work.referee_name）",
+      (_m_c1.status, _m_c1.source.field_key, _m_c1.source.match_method),
+      ("resolved", "work.referee_name", "alias"))
+check("M-c1 经 _SIBLING_KEYS 取到 internship.referee_name=郭俊辉",
+      (_m_c1.value.type, _m_c1.value.value), ("string", "郭俊辉"))
+check("M-c1 reason 注明跨区段键映射",
+      "跨区段键映射 work.referee_name→internship.referee_name" in (_m_c1.source.reason or ""), True)
+check("M-c1 record_id=绑定 internship 记录", _m_c1.source.record_id, "rec-intern-m-ref")
+_m_c2 = _build(make_field("m-c2", "证明人联系电话", "text", group_id="gm"),
+               REAL, records=[_M_INTERN_REF], group_scopes={"gm": "work"}, bound={"gm": _M_INTERN_REF})
+check("M-c2 「证明人联系电话」→ internship.referee_phone=13771710641",
+      (_m_c2.status, _m_c2.source.field_key, _m_c2.value.value),
+      ("resolved", "work.referee_phone", "13771710641"))
+_m_c3 = _build(make_field("m-c3", "证明人职务", "text", group_id="gm"),
+               REAL, records=[_M_INTERN_REF], group_scopes={"gm": "work"}, bound={"gm": _M_INTERN_REF})
+check("M-c3 「证明人职务」→ internship.referee_position=期货团队主管",
+      (_m_c3.status, _m_c3.source.field_key, _m_c3.value.value),
+      ("resolved", "work.referee_position", "期货团队主管"))
+
+# M 批 d：derive_has_referee 纯函数（绑定/默认记录即事实来源，不编造）
+check("M-d1 derive_has_referee(None) → None（调用方按 missing）", _dv.derive_has_referee(None), None)
+check("M-d2 空记录 → False", _dv.derive_has_referee(types.SimpleNamespace(content_json={})), False)
+check("M-d3 content_json 缺省（None）→ False",
+      _dv.derive_has_referee(types.SimpleNamespace(content_json=None)), False)
+check("M-d4 internship.referee_name 非空 → True", _dv.derive_has_referee(_M_INTERN_REF), True)
+check("M-d5 work.referee_name 非空 → True", _dv.derive_has_referee(_M_WORK_REF), True)
+check("M-d6 姓名「   」空白 → False（strip 后非空才算）",
+      _dv.derive_has_referee(types.SimpleNamespace(content_json={"internship.referee_name": "   "})), False)
+check("M-d7 仅职务/电话非空（姓名空）→ False（只看证明人姓名）",
+      _dv.derive_has_referee(types.SimpleNamespace(
+          content_json={"internship.referee_position": "主管", "work.referee_phone": "137"})), False)
 
 
 # ---------- 汇总 ----------

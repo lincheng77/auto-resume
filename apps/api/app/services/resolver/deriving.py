@@ -22,6 +22,10 @@ P2.2 实现（任务书范围）：
 - education.has_overseas_study_experience ← 任一教育记录的
   is_overseas_study/is_overseas_school/is_overseas 为真（T24 同站实测「是否有海外学习
   经历」下拉 是/否；申请级汇总口径，与记录级 is_overseas_study「本段」区分）
+- work.has_referee ← 绑定（或默认）经历记录的证明人姓名（derive_has_referee，T28
+  2026-11-11 智联 CC424774210 实测：实习卡闸门题「是否有证明人」panel_select 是/否；
+  派生域是单条经历记录而非全区段——记录 work.referee_name 或 internship.referee_name
+  任一非空 → True，为空 → False；记录不存在 → None 调用方按 missing 处理）
 
 存储约定（P2.3 修正，同 commit 0a1bf20 对 pipeline._raw_value 的修正口径）：
 basics_json/intention_json/content_json 的键一律为**完整字段 key**（如 "basics.birth_date"、
@@ -193,6 +197,26 @@ def derive(field_key: str, profile, records: list[ResumeRecord]):
         )
 
     return None
+
+
+def derive_has_referee(record: ResumeRecord | None) -> bool | None:
+    """T28（2026-11-11 智联 CC424774210 实测「是否有证明人」下拉 是/否）：经历卡闸门题，
+    派生域是单条经历记录而非全区段（与 work.has_experience 的跨区段存在性判定不同）。
+
+    绑定（或默认）记录即事实来源，不编造：记录为 None → None（调用方按 missing 处理）；
+    记录 content_json 中 work.referee_name 或 internship.referee_name 任一非空
+    （strip 后非空字符串）→ True（页面填「是」）；记录存在但两个键都空 → False
+    （页面填「否」——False 亦是答案，调用方须让它进入既有布尔转换 True/False→是/否）。
+    只看证明人姓名（不看职务/电话）：站点闸门题答「是」后展开的明细以姓名为锚。
+    """
+    if record is None:
+        return None
+    content = record.content_json or {}
+    for key in ("work.referee_name", "internship.referee_name"):
+        value = content.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+    return False
 
 
 def default_record_for_section(section: str, records: list[ResumeRecord]) -> ResumeRecord | None:
