@@ -87,6 +87,14 @@ export function failStep(id: Exclude<StepId, 'idle'>, detail: string): void {
   pipeline.busy = false;
 }
 
+/** 重新进入某步骤（分步运行逐字段多轮循环，T45）：该步及其后各步移出 done 再 begin——
+ *  上一轮已完成的「智能匹配/执行填写」不能在新一轮进行时继续显示为 ✓ */
+export function rebeginStep(id: Exclude<StepId, 'idle'>, detail?: string): void {
+  const index = RUN_STEPS.indexOf(id);
+  pipeline.done = pipeline.done.filter((done) => RUN_STEPS.indexOf(done as Exclude<StepId, 'idle'>) < index);
+  beginStep(id, detail);
+}
+
 /** 复位到初始 idle（新一轮开始前清理上一轮，或全部完成后收起进度卡） */
 export function resetPipeline(): void {
   pipeline.step = 'idle';

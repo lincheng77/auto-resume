@@ -780,7 +780,7 @@ check("G-f 别名「职务」宿主锁定（恰四区段，含 1.3.12 project.pr
 check("G-f' 别名「项目简述」宿主唯一（project.project_description）",
       _alias_keys(REAL, "项目简述"),
       ["project.project_description"])
-check("G-f'' 目录版本（1.3.12 批引入，当前 1.3.20）", load_catalog()["catalog_version"], "1.3.20")
+check("G-f'' 目录版本（1.3.12 批引入，当前 1.3.21）", load_catalog()["catalog_version"], "1.3.21")
 
 # G-g 端到端：project 组「职务」取值来自 project 记录的角色值，绝不串用 work 记录
 #     的职位值（scope 强约束的价值所在——同名别名跨区段取值隔离）
@@ -1032,7 +1032,7 @@ check("I-e ③ 绑定父亲记录：值=父亲",
 
 # J-a 版本纪律：1.3.15 两条新别名宿主唯一 + 无 scope「姓名」仍本人（basics.full_name，
 #     label 层精确命中优先于别名层——个人表单行为完全不回归）
-check("J-a 目录版本 1.3.20", load_catalog()["catalog_version"], "1.3.20")
+check("J-a 目录版本 1.3.21", load_catalog()["catalog_version"], "1.3.21")
 check("J-a' 别名「姓名」宿主唯一（family.member_name）",
       _alias_keys(REAL, "姓名"), ["family.member_name"])
 check("J-a'' 别名「工作职务」宿主唯一（family.position）",

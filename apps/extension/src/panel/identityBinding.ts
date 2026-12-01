@@ -35,6 +35,7 @@ export interface IdentitySuggestion {
  *  「学历」等非身份字段不入集（防学历层次值把组误绑到同名记录）。 */
 export const IDENTITY_LABELS: ReadonlySet<string> = new Set([
   '学校名称',
+  '学校', // 银联模板（cid=10150073）教育经历表单的院校字段标签即「学校」，2026-12-01 实测
   '毕业院校',
   '院校',
   '公司名称',
@@ -354,6 +355,16 @@ export function computeOccupiedRecordIds(
   return occupied;
 }
 
+/** T44b（2026-12-01）：预选记录在页面的只读卡下标——卡文本按 cardClaimsRecord 的既有占用语义
+ *  （label 直配/尾 8 字 + 起止任一年份命中）认领该记录；无卡认领返回 -1。纯函数；供面板决定
+ *  解析前预选记录对应开哪张表单（有卡→该卡「编辑」，无卡→「添加」）。 */
+export function findCardIndexForRecord(cardTexts: readonly string[], record: RecordSummary): number {
+  return (cardTexts ?? []).findIndex((text) => {
+    const card = normalizeIdentityText(text ?? '');
+    return card !== '' && cardClaimsRecord(card, record);
+  });
+}
+
 /**
  * T36（2026-11-11 中国航空集团站实测）分区既有条目计数（sectionShortages 的 have 口径纯函数）：
  * 旧口径只数「解析编辑组」（按 resolve field_key 前缀投票归属区段）——只读卡不产生解析组，
@@ -396,4 +407,34 @@ export function sectionHaveCounts(
     if (g.section) bump(g.section); // ③ 未绑定非空编辑组保守 +1
   }
   return counts;
+}
+
+/** T42（2026-11-30 用户决策）：顺序绑定兜底——通用于全部可重复分区。
+ *
+ * 消除法（suggestRemainingBinding）靠身份证据能解「有多卡/有身份值」的场景；空表单+
+ * 多候选时证据不足会不绑。本兜底按分区记录的确定性顺序（sort_order 升序）依次对齐：
+ * 第 1 个未决组取第一条未被占用的记录，后续组顺延——「第一个已填（占用），第二个自动
+ * 对下一条」。身份证据建议先入 taken，优先级恒高于顺序；多候选身份冲突场景仍以证据为准。
+ * 纯函数：调用方传入该分区记录（已过滤分区）、未决组 id 序列（页面组文档序）与已占用集合。
+ */
+export function sequentialBindingAssignments(
+  groupIds: readonly string[],
+  sectionRecords: readonly RecordSummary[],
+  takenRecordIds: ReadonlySet<string>,
+): Array<{ groupId: string; recordId: string; basis: string }> {
+  const ordered = [...sectionRecords].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+  const used = new Set(takenRecordIds);
+  const out: Array<{ groupId: string; recordId: string; basis: string }> = [];
+  for (const groupId of groupIds) {
+    const rec = ordered.find((r) => !used.has(r.id));
+    if (!rec) break; // 记录用尽：不再分（多余组走未绑定，由决策层按缺记录阻断）
+    used.add(rec.id);
+    const idx = ordered.findIndex((r) => r.id === rec.id);
+    out.push({
+      groupId,
+      recordId: rec.id,
+      basis: `顺序绑定：分区第 ${idx + 1} 条记录（${rec.label}）`,
+    });
+  }
+  return out;
 }

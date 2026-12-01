@@ -741,6 +741,70 @@ const T36_REC_INTERN = () => makeRecord('rec-i', 'internship', T36_LABEL, 1, '20
 }
 
 // ---------------------------------------------------------------------------
+// T42. sequentialBindingAssignments 顺序绑定兜底（2026-11-30 用户决策：通用全可重复分区）
+// ---------------------------------------------------------------------------
+{
+  const recs = [
+    { id: 'r1', section: 'education', sort_order: 0, label: '中国人民解放军网络空间部队信息工程大学' },
+    { id: 'r2', section: 'education', sort_order: 1, label: '郑州轻工业大学' },
+    { id: 'w1', section: 'work', sort_order: 2, label: '某公司' },
+  ];
+  // 基本顺序对齐：两个未决组依次取第 1、2 条（sort_order 升序）
+  eq('T42-a 顺序对齐：g1→第1条 g2→第2条',
+     identity.sequentialBindingAssignments(['g1', 'g2'], recs, new Set()).map((a) => [a.groupId, a.recordId]),
+     [['g1', 'r1'], ['g2', 'r2']]);
+  // 已占用跳过：第 1 条被占用 → 首个未决组顺延到第 2 条
+  eq('T42-b 已占用跳过：首组取下一条',
+     identity.sequentialBindingAssignments(['g1'], recs, new Set(['r1'])).map((a) => [a.groupId, a.recordId]),
+     [['g1', 'r2']]);
+  // 记录用尽：两组但只剩一条 → 只分一条（多余组不分配，由决策层阻断）
+  eq('T42-c 记录用尽：只分到可用记录为止',
+     identity.sequentialBindingAssignments(['g1', 'g2'], recs.slice(0, 1), new Set()).length, 1);
+  // 分区过滤由调用方负责：传入非本分区记录时同样顺序取用（本函数不做分区断言）
+  eq('T42-d 跨分区记录由调用方过滤',
+     identity.sequentialBindingAssignments(['g1'], [recs[2]], new Set()).map((a) => [a.groupId, a.recordId]),
+     [['g1', 'w1']]);
+  // sort_order 乱序也按升序对齐
+  const shuffled = [{ ...recs[1] }, { ...recs[0] }];
+  eq('T42-e sort_order 升序确定性',
+     identity.sequentialBindingAssignments(['g1', 'g2'], shuffled, new Set()).map((a) => a.recordId),
+     ['r1', 'r2']);
+}
+
+// ---------------------------------------------------------------------------
+// T44b. findCardIndexForRecord 预选记录的只读卡定位（2026-12-01 用户决策：解析前预选决定开哪张表单——
+//      页面有该记录的卡 → 其「编辑」；没有 → 「添加」）+ 银联模板院校标签「学校」入身份标签集
+// ---------------------------------------------------------------------------
+{
+  const master = makeRecord('rec-master', 'education', '中国人民解放军网络空间部队信息工程大学', 0, '2024-09-01', '2027-06-30');
+  const bachelor = makeRecord('rec-bachelor', 'education', '郑州轻工业大学', 1, '2017-09-01', '2021-06-30');
+  const cards = [
+    '中国人民解放军网络空间部队信息工程大学 2024-09-01 2027-06-30 硕士研究生编辑',
+    '郑州轻工业大学 2017-09-01 2021-06-30 本科编辑',
+  ];
+  eq('T44b-a 认领硕士卡下标', identity.findCardIndexForRecord(cards, master), 0);
+  eq('T44b-b 认领本科卡下标', identity.findCardIndexForRecord(cards, bachelor), 1);
+  eq('T44b-c 页面只有硕士卡时预选本科 → -1（走添加）', identity.findCardIndexForRecord([cards[0]], bachelor), -1);
+  eq('T44b-d 同校且年份无交集的另一条记录不认领本科卡',
+     identity.findCardIndexForRecord([cards[1]], { ...bachelor, id: 'rec-bachelor-2', start_date: '2022-09-01', end_date: '2024-06-30' }), -1);
+  // 历史占用语义（T27b 年粒度）不变：同校且年份有交集 → 保守认领，走该卡「编辑」而非重复「添加」
+  eq('T44b-d2 同校且年份有交集（T27b 年粒度）保守认领 → 编辑而非重复添加',
+     identity.findCardIndexForRecord([cards[1]], { ...bachelor, id: 'rec-bachelor-2', start_date: '2021-09-01', end_date: '2023-06-30' }), 0);
+  eq('T44b-e 空卡文本/空列表 → -1', identity.findCardIndexForRecord(['', '   '], master), -1);
+  eq('T44b-f 无卡 → -1', identity.findCardIndexForRecord([], master), -1);
+  // 银联模板（cid=10150073）教育经历表单院校标签即「学校」：编辑已有卡时按页面院校值识别记录
+  const unionPayForm = [makeField('f_school', { groupId: 'g1', section: 'education', label: '学校', currentValue: '郑州轻工业大学' })];
+  const bySchool = identity.suggestIdentityBindings(unionPayForm, [master, bachelor], ['education']);
+  eq('T44b-g 「学校」标签作身份字段唯一命中本科', bySchool.g1?.recordId ?? null, bachelor.id);
+  eq('T44b-h 「学校」标签多命中不猜（同校两条记录）',
+     identity.suggestIdentityBindings(
+       [makeField('f_school', { groupId: 'g1', section: 'education', label: '学校', currentValue: '郑州轻工业大学' })],
+       [bachelor, { ...bachelor, id: 'rec-bachelor-2' }],
+       ['education'],
+     ).g1 ?? null, null);
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -748,4 +812,4 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界；T20 suggestRemainingBinding 消除法：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 / 池空不绑 / 有身份值不盲绑；T20c computeOccupiedRecordIds 占用判定：label+日期双证据占用 / 日期缺失保守占用 / 空卡与无命中不占用 / 全角日期归一化命中；T26 buildRematchFields 二次请求 fields 组装：带 chosen→keyCandidates=[所选] / 无 chosen→原样同引用 / 原入参零改写 / 空 chosen 与未知 field_id 无副作用；T31 合并分区身份匹配 allowedSections：无标注组合并池唯一命中 / 缺省旧行为不变 / 跨分区标注不绑；同名公司 start/end 角色日期严格消歧：冲突淘汰唯一幸存 / end 同年 start 矛盾仍淘汰（初审反例回归）/ 无日期证据不猜 / 单命中路径不变；extractDateYears 格式容错 / pageDateEvidence 角色拆分起止不明不入 / dateEvidenceConflicts 缺证据角色不构成冲突；T36 防误添加：历史占用语义锁定（简称-only 卡不占用）/ 合成两卡同司日期双占用 → have=need 无缺口禁 add / sectionHaveCounts 占用∪绑定按 record ID 去重不双计 / 未绑定非空组保守 +1 / 全空表单不计 have / 绑定记录按自身区段 / 占用池空消除法不绑默认记录）`);
+console.log(`PASS: ${pass} 项断言全部通过（T42 顺序绑定兜底 / T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界；T20 suggestRemainingBinding 消除法：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 / 池空不绑 / 有身份值不盲绑；T20c computeOccupiedRecordIds 占用判定：label+日期双证据占用 / 日期缺失保守占用 / 空卡与无命中不占用 / 全角日期归一化命中；T26 buildRematchFields 二次请求 fields 组装：带 chosen→keyCandidates=[所选] / 无 chosen→原样同引用 / 原入参零改写 / 空 chosen 与未知 field_id 无副作用；T31 合并分区身份匹配 allowedSections：无标注组合并池唯一命中 / 缺省旧行为不变 / 跨分区标注不绑；同名公司 start/end 角色日期严格消歧：冲突淘汰唯一幸存 / end 同年 start 矛盾仍淘汰（初审反例回归）/ 无日期证据不猜 / 单命中路径不变；extractDateYears 格式容错 / pageDateEvidence 角色拆分起止不明不入 / dateEvidenceConflicts 缺证据角色不构成冲突；T36 防误添加：历史占用语义锁定（简称-only 卡不占用）/ 合成两卡同司日期双占用 → have=need 无缺口禁 add / sectionHaveCounts 占用∪绑定按 record ID 去重不双计 / 未绑定非空组保守 +1 / 全空表单不计 have / 绑定记录按自身区段 / 占用池空消除法不绑默认记录）`);

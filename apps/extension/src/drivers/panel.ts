@@ -655,28 +655,61 @@ export async function fillAutocomplete(input: PanelLocateAnchor, text: string): 
       `[panel] 等待 autocomplete 建议面板超时（${PANEL_TIMEOUT_MS}ms，键入「${text}」后 ${AUTOCOMPLETE_POPPER_SELECTOR} 未新弹出——若真站偶发，多为远程检索超时，input ${input.locator.selector}）`,
     );
   }
-  const itemEls = collectAutocompleteItems(popper);
-  if (!itemEls.length) {
-    throw new Error(
-      `[panel] autocomplete 建议面板内无可用建议项（li / [class*=item] 均为空或不可见，input ${input.locator.selector}）`,
-    );
+  const newPopper = (): HTMLElement | null => {
+    const poppers = visibleEls(AUTOCOMPLETE_POPPER_SELECTOR);
+    return poppers.find((p) => !preExisting.has(p)) ?? null; // 只认本次键入弹出的面板
+  };
+  let best = '';
+  let wanted = '';
+  try {
+    // 建议项可能晚于面板出现（EP 远程检索：loading 态先弹面板，列表约 1s 后才渲染）——轮询到有可用
+    // 建议项再匹配，超时才报错。此前面板一出现就取项，列表未渲染即误报「无可用建议项」并留下敞开的面板
+    //（2026-12-01 银联模板「专业」实测）。每轮重新定位面板：列表渲染可能换节点。
+    const itemEls = await pollUntil(() => {
+      const current = newPopper();
+      return current && collectAutocompleteItems(current).length ? collectAutocompleteItems(current) : null;
+    }, PANEL_TIMEOUT_MS);
+    if (!itemEls) {
+      throw new Error(
+        `[panel] autocomplete 建议面板内无可用建议项（等待 ${PANEL_TIMEOUT_MS}ms，li / [class*=item] 均为空或不可见，input ${input.locator.selector}）`,
+      );
+    }
+    const texts = itemEls.map((el) => (el.textContent ?? '').trim());
+    best = bestSuggestion(text, texts) ?? '';
+    if (!best) {
+      throw new Error(
+        `[panel] 建议项与目标「${text}」无归一化匹配（精确/前缀/包含均未命中；建议=[${texts.join(' | ')}]，input ${input.locator.selector}）`,
+      );
+    }
+    wanted = normalizeOptionText(best);
+    const locateTarget = (): HTMLElement | null => {
+      const current = newPopper();
+      if (!current) return null;
+      return collectAutocompleteItems(current).find((el) => normalizeOptionText(el.textContent ?? '') === wanted) ?? null;
+    };
+    const target = locateTarget();
+    if (!target) {
+      throw new Error(
+        `[panel] 已匹配建议「${best}」但未能在建议面板中重新定位对应建议项（input ${input.locator.selector}）`,
+      );
+    }
+    dispatchPointer(target); // 建议项点击（红线允许的调用点）
+    // 选中后组件应收起建议面板；仍在 = 点击未被接受（受控值未落）→ 重新定位重点一次，仍不收起则如实报错。
+    // 不以「键入文本恰好等于目标」冒充选中（回读只看得到 input 文本）。
+    const waitClosed = (ms: number) => pollUntil(() => (newPopper() ? null : true), ms);
+    if ((await waitClosed(800)) !== true) {
+      const again = locateTarget();
+      if (again) dispatchPointer(again); // 建议项点击（红线允许的调用点）
+      if ((await waitClosed(PANEL_TIMEOUT_MS)) !== true) {
+        throw new Error(
+          `[panel] autocomplete 建议项「${best}」点击后建议面板未收起（组件未接受选择），input ${input.locator.selector}`,
+        );
+      }
+    }
+  } catch (e) {
+    await closeAllPoppers(); // 失败不留敞开的建议面板遮挡页面按钮
+    throw e;
   }
-  const texts = itemEls.map((el) => (el.textContent ?? '').trim());
-  const best = bestSuggestion(text, texts);
-  if (!best) {
-    throw new Error(
-      `[panel] 建议项与目标「${text}」无归一化匹配（精确/前缀/包含均未命中；建议=[${texts.join(' | ')}]，input ${input.locator.selector}）`,
-    );
-  }
-  const wanted = normalizeOptionText(best);
-  const target =
-    itemEls.find((el) => normalizeOptionText(el.textContent ?? '') === wanted) ?? null;
-  if (!target) {
-    throw new Error(
-      `[panel] 已匹配建议「${best}」但未能在建议面板中重新定位对应建议项（input ${input.locator.selector}）`,
-    );
-  }
-  dispatchPointer(target); // 建议项点击（红线允许的调用点）
   const hit = await pollUntil(() => {
     let el: HTMLInputElement;
     try {

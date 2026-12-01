@@ -144,9 +144,19 @@ def convert_value(field_key: str, catalog_field: dict, control, profile_value):
         return (True, hit) if hit is not None else (True, b)
 
     if ftype in ("enum", "dict_ref"):
-        hit = _match_option(options, profile_value)
-        if hit is not None:
-            return True, hit
+        # T43（2026-11-30 用户需求）：多候选值优先级——字符串值可用「|」携带候选链
+        # （如「统招|非定向」，优先级从左到右），逐候选按页面选项匹配，第一个命中的胜出；
+        # 全部未命中且页面有选项 → 如实失败；页面无选项（探针降级）→ 整链透传，
+        # 由插件填充端 splitValueCandidates 逐候选尝试。单值行为完全不变。
+        candidates = (
+            [c.strip() for c in str(profile_value).split("|") if c.strip()]
+            if isinstance(profile_value, str)
+            else [profile_value]
+        )
+        for cand in candidates:
+            hit = _match_option(options, cand)
+            if hit is not None:
+                return True, hit
         if options:
             return False, f"资料值「{profile_value}」不在控件选项中"
         if isinstance(profile_value, (str, int, float)) and not isinstance(profile_value, bool):

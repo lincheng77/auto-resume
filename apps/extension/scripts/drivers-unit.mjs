@@ -1378,6 +1378,69 @@ if (typeof origGetClientRects === 'function') {
 }
 
 // ---------------------------------------------------------------------------
+// Part T41. enterEdit 空分区兜底：无「编辑」按钮且无表单时点「添加」开首表单（2026-11-30 用户指示）
+// jsdom 直测：可见性桩 + document 切换 + 添加点击处理器同步插入 .el-form（pollUntil 真实定时器）
+// ---------------------------------------------------------------------------
+{
+  const protoT41 = dom.window.Element.prototype;
+  const prevRectsT41 = protoT41.getClientRects;
+  protoT41.getClientRects = function () {
+    return [{}];
+  };
+  const prevDocT41 = globalThis.document;
+  const prevGlobalsT41 = {};
+  for (const name of ['PointerEvent', 'HTMLInputElement', 'HTMLSelectElement', 'HTMLTextAreaElement']) {
+    prevGlobalsT41[name] = globalThis[name];
+    if (!globalThis[name] && dom.window[name]) globalThis[name] = dom.window[name];
+  }
+  if (!globalThis.PointerEvent) {
+    // node 无 PointerEvent，桩一个最小实现供 enterEdit 派发
+    globalThis.PointerEvent = class PointerEvent extends dom.window.Event {
+      constructor(type, init = {}) {
+        super(type, init);
+        this.clientX = init.clientX ?? 0;
+        this.clientY = init.clientY ?? 0;
+      }
+    };
+  }
+  globalThis.document = domDocument;
+  try {
+    const root = domDocument.createElement('div');
+    root.id = 't41-add-root';
+    root.innerHTML = `<button type="button" id="t41-add-btn" class="el-button">添加</button>`;
+    domDocument.body.appendChild(root);
+    let addClicks = 0;
+    document.getElementById('t41-add-btn').addEventListener('click', () => {
+      addClicks += 1;
+      root.insertAdjacentHTML('beforeend', '<form class="el-form"><input id="t41-input"></form>');
+    });
+    await zhaopin.enterEdit();
+    check('T41 enterEdit 空分区兜底：点「添加」开首表单（不再报未找到编辑按钮）',
+      addClicks === 1 && !!domDocument.querySelector('#t41-add-root .el-form'));
+    // 表单已开复用：再次 enterEdit 早退，不重复点添加
+    await zhaopin.enterEdit();
+    eq('T41 enterEdit 表单已开直接复用（不重复点添加）', addClicks, 1);
+    domDocument.body.removeChild(root);
+  } finally {
+    globalThis.document = prevDocT41;
+    for (const name of Object.keys(prevGlobalsT41)) {
+      if (prevGlobalsT41[name] === undefined) delete globalThis[name];
+      else globalThis[name] = prevGlobalsT41[name];
+    }
+    protoT41.getClientRects = prevRectsT41;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// T43. splitValueCandidates 多候选值优先级（2026-11-30 用户需求：统招优先，非定向次之）
+// ---------------------------------------------------------------------------
+eq('T43-a 单值不受影响', executor.splitValueCandidates('非定向'), ['非定向']);
+eq('T43-b 候选链按序拆分', executor.splitValueCandidates('统招|非定向'), ['统招', '非定向']);
+eq('T43-c 空白候选剔除', executor.splitValueCandidates('统招 |  非定向'), ['统招', '非定向']);
+eq('T43-d 空串回退空元素（原行为）', executor.splitValueCandidates(''), ['']);
+eq('T43-e 末尾分隔符不产生空候选', executor.splitValueCandidates('统招|'), ['统招']);
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -1386,6 +1449,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / T29 month_only 判定收窄 / T30 日期重复去重 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性 / T22 单值字段分区判定 / T27 并列轮换挑卡）`);
-console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / T29 month_only 判定收窄 / T30 日期重复去重 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性 / T22 单值字段分区判定 / T27 并列轮换挑卡 / T43 多候选值拆分）`);
+console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖（enterEdit 空分区「添加」兜底已入 Part T41），');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

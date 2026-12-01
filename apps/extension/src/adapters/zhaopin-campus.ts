@@ -495,24 +495,39 @@ export async function enterEdit(): Promise<void> {
   // 真实开卡路径轮换语义不变。
   if (hasEditForm(document)) return;
   const entries = collectEditEntries(document);
-  if (!entries.length) {
-    throw new Error('[zhaopin] 未找到「编辑」按钮且当前无可见表单控件，无法进入编辑态');
+  let openedBy = '编辑';
+  if (entries.length) {
+    const picked = pickEditEntryIndex(
+      entries.map((e) => e.emptyScore),
+      lastTiePickIdx,
+    );
+    lastTiePickIdx = picked.nextLastTiePickIdx;
+    const btn = entries[picked.index]!.btn;
+    const r = btn.getBoundingClientRect();
+    const px = r.x + Math.min(10, r.width / 2);
+    const py = r.y + Math.min(10, r.height / 2);
+    btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, clientX: px, clientY: py }));
+    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, clientX: px, clientY: py }));
+    btn.click(); // 编辑=进入编辑态，非提交类按钮（红线只禁保存/投递/预览）
+  } else {
+    // T41（用户指示 2026-11-30）：空分区只有「添加」没有「编辑」——先点添加开首表单。
+    // 新表单的记录绑定仍由面板/决策层把关（未绑定记录字段阻断、多候选停下，不盲绑）；
+    // 表单已开时本兜底不触发（上方 hasEditForm 早退），无重复添加循环。
+    const addBtn = findAddEntryButton(document);
+    if (!addBtn) {
+      throw new Error('[zhaopin] 未找到「编辑」/「添加」按钮且当前无可见表单控件，无法进入编辑态');
+    }
+    openedBy = '添加';
+    const r = addBtn.getBoundingClientRect();
+    const px = r.x + Math.min(10, r.width / 2);
+    const py = r.y + Math.min(10, r.height / 2);
+    addBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, clientX: px, clientY: py }));
+    addBtn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, clientX: px, clientY: py }));
+    addBtn.click();
   }
-  const picked = pickEditEntryIndex(
-    entries.map((e) => e.emptyScore),
-    lastTiePickIdx,
-  );
-  lastTiePickIdx = picked.nextLastTiePickIdx;
-  const btn = entries[picked.index]!.btn;
-  const r = btn.getBoundingClientRect();
-  const px = r.x + Math.min(10, r.width / 2);
-  const py = r.y + Math.min(10, r.height / 2);
-  btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, clientX: px, clientY: py }));
-  btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, clientX: px, clientY: py }));
-  btn.click(); // 编辑=进入编辑态，非提交类按钮（红线只禁保存/投递/预览）
   const appeared = await pollUntil(() => (hasEditForm(document) ? true : null), PANEL_TIMEOUT_MS);
   if (!appeared) {
-    throw new Error(`[zhaopin] 点击「编辑」后编辑表单（.el-form）未出现（等待 ${PANEL_TIMEOUT_MS}ms）`);
+    throw new Error(`[zhaopin] 点击「${openedBy}」后编辑表单（.el-form）未出现（等待 ${PANEL_TIMEOUT_MS}ms）`);
   }
   // 2026-11-07 真站校准（监控中心模板 cid=10146014）：控件逐个懒挂载——第一个 input 出现
   // 时其余还在队列，立即 parse 会抓空并缓存 0 字段。加稳定窗口：可见控件数连续两次采样
@@ -531,8 +546,8 @@ export async function enterEdit(): Promise<void> {
   }
 }
 
-/** 可见编辑表单内的控件计数（enterEdit 稳定窗口用） */
-function countVisibleControls(doc: Document): number {
+/** 可见编辑表单内的控件计数（enterEdit 稳定窗口用；T44b 起导出：面板按预选记录开表单后同款等稳定） */
+export function countVisibleControls(doc: Document): number {
   let n = 0;
   for (const form of Array.from(doc.querySelectorAll('.el-form'))) {
     if (!isVisible(form)) continue;

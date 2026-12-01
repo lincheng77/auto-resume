@@ -109,8 +109,40 @@ async function fillByControlType(control: ControlInfo, field: ParsedField, value
   }
 }
 
-/** 单字段执行：写入 → blur → 回读验证，产出 filled/failed 项（adhoc 字段标 source） */
+/**
+ * T43（2026-11-30 用户需求）：多候选值优先级——通用机制，字段值可用半角「|」携带候选链
+ * （如「统招|非定向」，优先级从左到右）。选择类控件逐候选尝试：页面选项里有哪个就填哪个
+ * （站点没有「统招」选项时自动落「非定向」）；回读与任一候选等价即算一致。
+ * 单候选/无「|」的字段行为完全不变。
+ */
+export function splitValueCandidates(input: string): string[] {
+  const parts = (input ?? '').split('|').map((s) => s.trim()).filter((s) => s !== '');
+  return parts.length > 0 ? parts : [''];
+}
+
+/** 单字段执行：写入 → blur → 回读验证，产出 filled/failed 项（adhoc 字段标 source）。
+ *  T43：值带「|」候选链时逐候选尝试填充+回读，任一候选成功即 filled；全部失败取末次原因。 */
 async function fillAndVerify(field: ParsedField, input: string, fieldId: string, adhoc: boolean): Promise<ReportItem> {
+  const source = adhoc ? { source: 'adhoc' as const } : {};
+  const candidates = splitValueCandidates(input);
+  let last: ReportItem | null = null;
+  for (const candidate of candidates) {
+    const item = await fillAndVerifyOnce(field, candidate, fieldId, adhoc);
+    if (item.status === 'filled' && item.verified) return item;
+    last = item;
+  }
+  return last ?? {
+    field_id: fieldId,
+    status: 'failed',
+    verified: false,
+    ...source,
+    reason: '控件定位或写入失败',
+    error_code: 'fill_failed',
+  };
+}
+
+/** 单候选一次尝试：写入 → blur → 回读验证 */
+async function fillAndVerifyOnce(field: ParsedField, input: string, fieldId: string, adhoc: boolean): Promise<ReportItem> {
   const source = adhoc ? { source: 'adhoc' as const } : {};
   let ok = false;
   let failReason: string | null = null;
