@@ -1,5 +1,5 @@
 {
-  "catalog_version": "1.3.11",
+  "catalog_version": "1.3.20",
   "updated_at": "2026-11-11",
   "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。「400+」口径说明：为竞品资料展开后的字段实例量级，非唯一字段定义数（P0 调研结论，底稿已清理）。",
   "conventions": {
@@ -32,7 +32,8 @@
       "derive_current_education": "由教育记录计算当前在读学历（education_status=在读）",
       "derive_from_highest_education_record": "毕业院校/专业取自最高学历记录的学校/专业",
       "derive_range_from_start_end": "起止时间 = 开始时间 ~ 结束时间（结束为 present 时显示 至今）",
-      "derive_has_makeup_exam": "是否有补考 = 由同记录 education.failed_courses_count 派生（0/缺省 → 否，>0 → 是）"
+      "derive_has_makeup_exam": "是否有补考 = 由同记录 education.failed_courses_count 派生（0/缺省 → 否，>0 → 是）",
+      "derive_graduation_date_from_education": "毕业时间取自教育记录：在读最高记录的 education.end_date（预计取得毕业证时间），无在读回退最高已毕业记录"
     }
   },
   "dictionaries": [
@@ -93,7 +94,8 @@
             "电话",
             "联系电话",
             "手机号码",
-            "联系方式"
+            "联系方式",
+            "请优先输入中国大陆手机号，用于接收后续通知"
           ]
         },
         {
@@ -165,7 +167,12 @@
           "key": "basics.party_join_date",
           "label": "入党时间",
           "type": "date",
-          "null_semantics": "not_applicable(非党员时)"
+          "null_semantics": "not_applicable(非党员时)",
+          "aliases": [
+            "政治面貌加入时间",
+            "加入党组织时间",
+            "政治面貌加入日期"
+          ]
         },
         {
           "key": "basics.league_join_date",
@@ -237,7 +244,8 @@
             "现居住地址",
             "居住地",
             "目前所在地",
-            "现居住城市"
+            "现居住城市",
+            "居住地址"
           ]
         },
         {
@@ -266,7 +274,8 @@
           "label": "籍贯",
           "type": "region",
           "aliases": [
-            "籍贯（省市）"
+            "籍贯（省市）",
+            "出生地"
           ]
         },
         {
@@ -293,7 +302,8 @@
           "label": "户口所在地",
           "type": "region",
           "aliases": [
-            "现户口所在地"
+            "现户口所在地",
+            "户籍地址"
           ]
         },
         {
@@ -367,14 +377,16 @@
         {
           "key": "basics.graduation_date",
           "label": "毕业时间",
-          "type": "date"
+          "type": "date",
+          "derivation": "derive_graduation_date_from_education"
         },
         {
           "key": "basics.is_fresh_graduate",
           "label": "是否应届生",
           "type": "boolean",
           "aliases": [
-            "是否应届毕业生"
+            "是否应届毕业生",
+            "是否应届"
           ]
         },
         {
@@ -491,7 +503,10 @@
           "key": "basics.emergency_contact_relation",
           "label": "紧急联系人关系",
           "type": "string",
-          "sensitive": true
+          "sensitive": true,
+          "aliases": [
+            "紧急联系人与本人关系"
+          ]
         },
         {
           "key": "basics.emergency_contact_phone",
@@ -500,7 +515,8 @@
           "sensitive": true,
           "aliases": [
             "紧急联系电话",
-            "紧急联系手机"
+            "紧急联系手机",
+            "紧急联系人手机号码"
           ]
         },
         {
@@ -601,7 +617,11 @@
         {
           "key": "basics.archives_unit",
           "label": "档案保管单位",
-          "type": "string"
+          "type": "string",
+          "aliases": [
+            "人事档案存放单位名称",
+            "人事档案存放单位"
+          ]
         },
         {
           "key": "basics.height",
@@ -670,6 +690,57 @@
           "aliases": [
             "职业生涯规划"
           ]
+        },
+        {
+          "key": "basics.children_count",
+          "label": "子女数",
+          "type": "integer",
+          "aliases": [
+            "子女人数",
+            "子女数量"
+          ],
+          "description": "现有子女数量；无子女填 0"
+        },
+        {
+          "key": "basics.archives_unit_address",
+          "label": "人事档案存放单位地址",
+          "type": "string",
+          "aliases": [
+            "档案存放单位地址",
+            "档案保管单位地址",
+            "人事档案存放地址"
+          ],
+          "description": "人事档案存放单位的详细地址"
+        },
+        {
+          "key": "basics.emergency_contact_email",
+          "label": "紧急联系人电子邮箱",
+          "type": "string",
+          "aliases": [
+            "请正确填写紧急联系人电子邮箱"
+          ],
+          "description": "紧急联系人电子邮箱；选填"
+        },
+        {
+          "key": "basics.has_overseas_permanent_residence",
+          "label": "是否取得境外永久居留权",
+          "type": "boolean",
+          "aliases": [
+            "境外永久居留权",
+            "是否取得境外永久居留"
+          ],
+          "description": "是否取得境外永久居留权；申请级口径按资料布尔存储"
+        },
+        {
+          "key": "basics.has_overseas_long_residence_permit",
+          "label": "是否取得境外长期居留许可",
+          "type": "boolean",
+          "aliases": [
+            "境外长期居留许可",
+            "是否取得境外长期居留许可（不包括留学签证）",
+            "是否取得境外长期居留许可（不包括留学签证）"
+          ],
+          "description": "是否取得境外长期居留许可（不包括留学签证）；留学签证不算"
         }
       ]
     },
@@ -706,7 +777,8 @@
           "label": "预计入职时间",
           "type": "date",
           "aliases": [
-            "到岗时间"
+            "到岗时间",
+            "预计到岗时间"
           ]
         },
         {
@@ -732,6 +804,26 @@
           "label": "可面试城市",
           "type": "multi_enum",
           "item_type": "region"
+        },
+        {
+          "key": "intention.expected_salary_monthly_min",
+          "label": "最低薪资",
+          "type": "integer",
+          "unit": "元/月",
+          "aliases": [
+            "最低月薪",
+            "期望最低月薪"
+          ]
+        },
+        {
+          "key": "intention.expected_salary_monthly_max",
+          "label": "最高薪资",
+          "type": "integer",
+          "unit": "元/月",
+          "aliases": [
+            "最高月薪",
+            "期望最高月薪"
+          ]
         },
         {
           "key": "intention.expected_salary_monthly",
@@ -1661,7 +1753,8 @@
           "type": "string",
           "aliases": [
             "担任角色",
-            "项目角色"
+            "项目角色",
+            "职务"
           ]
         },
         {
@@ -1739,7 +1832,8 @@
           "type": "text",
           "required_for_completion": true,
           "aliases": [
-            "项目简介"
+            "项目简介",
+            "项目简述"
           ]
         },
         {
@@ -2050,12 +2144,18 @@
             "GRE",
             "日语N1-N5",
             "其他"
+          ],
+          "aliases": [
+            "获得证书"
           ]
         },
         {
           "key": "language.total_score",
           "label": "总分",
-          "type": "number"
+          "type": "number",
+          "aliases": [
+            "等级/分数"
+          ]
         },
         {
           "key": "language.score_detail",
@@ -2102,7 +2202,8 @@
           "sensitive": true,
           "required_for_completion": true,
           "aliases": [
-            "亲属姓名"
+            "亲属姓名",
+            "姓名"
           ]
         },
         {
@@ -2122,7 +2223,8 @@
           "sensitive": true,
           "required_for_completion": true,
           "aliases": [
-            "关系"
+            "关系",
+            "请选择主要家庭成员"
           ]
         },
         {
@@ -2196,7 +2298,8 @@
           "type": "string",
           "sensitive": true,
           "aliases": [
-            "职位"
+            "职位",
+            "工作职务"
           ]
         },
         {
@@ -2568,10 +2671,10 @@
   "counts": {
     "sections": 16,
     "repeatable_sections": 14,
-    "unique_fields_total": 271,
+    "unique_fields_total": 278,
     "by_section": {
-      "basics": 69,
-      "intention": 13,
+      "basics": 74,
+      "intention": 15,
       "education": 50,
       "work": 21,
       "internship": 18,
@@ -2588,6 +2691,5 @@
       "training": 8
     },
     "note": "by_section 与 unique_fields_total 由脚本统计（2026-11-06 校验：JSON 合法、无重复 key、前缀与分区一致）。后续修改目录必须重跑统计脚本更新本块，禁止手改。"
-  },
-  "_source": "synced from docs/field-catalog-v1.json — 修改请编辑源文件后重新同步"
+  }
 }

@@ -25,10 +25,11 @@
 
 <script setup lang="ts">
 // 扩展授权确认页（无需登录侧栏）。读 ?id&state&redirect_uri：
+// - 进入页面先预检 /auth/me：未登录直接提示先登录（登录后原路回跳本页再批准）
 // - 批准 → POST /auth/ext/approve（web 会话 Cookie）→ {code}
 // - redirect_uri 为扩展的 chrome.identity.getRedirectURL()（*.chromiumapp.org）时自动重定向；
 //   否则（扩展不可用/手动打开）展示授权码供手动复制。P2.2 简化为自动重定向+页面显示"已完成"。
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { http, errText, message } from '@/api'
 
@@ -48,6 +49,16 @@ const redirected = ref(false)
 
 // 回调地址只接受扩展 chrome.identity 域（https://<ext-id>.chromiumapp.org/），拒绝开放重定向
 const REDIRECT_RE = /^https:\/\/[a-z0-9-]+\.chromiumapp\.org\/$/
+
+// 进入页面即预检登录态：未登录直接亮出"先登录"提示，不用等用户点批准撞 401
+onMounted(async () => {
+  if (!id) return
+  try {
+    await http.get('/auth/me')
+  } catch {
+    needLogin.value = true
+  }
+})
 
 async function approve() {
   loading.value = true

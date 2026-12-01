@@ -1,7 +1,7 @@
 {
   "name": "extension",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.5",
   "type": "module",
   "description": "auto-resume 浏览器扩展（WXT + Vue3 + MV3）。P2.1：仅本地解析展示，不联网。",
   "scripts": {
@@ -11,7 +11,10 @@
     "test:parser": "node scripts/parser-smoke.mjs",
     "test:drivers": "node scripts/drivers-unit.mjs",
     "test:identity": "node scripts/identity-unit.mjs",
+    "test:cancel-dialog": "node scripts/cancel-dialog-unit.mjs",
     "test:routing": "node scripts/background-routing-unit.mjs",
+    "test:autonomous": "node scripts/autonomous-unit.mjs",
+    "test:panel-startup": "node scripts/panel-startup-unit.mjs",
     "test:yaml": "node scripts/yaml-unit.mjs"
   },
   "dependencies": {

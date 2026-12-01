@@ -12,9 +12,10 @@
 //       动态增删兄弟节点导致 nth-of-type 位置路径错位时按行标签找回同一行 input；panel 型
 //       字段的 blur+回读也用锚定定位后的同一行 input（native blurControl/readBackNative 只认
 //       裸 locator，错位时会「填 A 读 B」）；其余类型仍走 native（drivers/native.ts 不在改动范围）。
-// T11：date_panel 月份变体（constraints.month_only，.apply-form-date-now 包裹 /
-//       .el-date-editor--month）分派仍走 fillZhaopinDate，驱动内转月份直填路径（只收 YYYY-MM，
-//       drivers/panel.ts fillZhaopinMonthDate）；回读按 monthEquivalent「年月相等」判据（日忽略）。
+// T11：date_panel 月份变体（constraints.month_only，T29 判据：.el-date-editor 带 --month 修饰 /
+//       无修饰类 + .apply-form-date-now 包裹兼容）分派仍走 fillZhaopinDate，驱动内转月份直填
+//       路径（只收 YYYY-MM，drivers/panel.ts fillZhaopinMonthDate）；回读按 monthEquivalent
+//       「年月相等」判据（日忽略）。
 // 执行态语义（协议 §3）：filled=已写入且回读一致（verified 来自真实回读）；
 // skipped=策略性跳过；failed=尝试但失败；stale=执行时字段已从 DOM 消失。
 // P2.3：opts.adhocValues 为 missing 现场补录「仅本次」的值，命中字段直接填充并同样回读，
@@ -44,6 +45,7 @@ export interface FillOptions {
   overrides: Set<string>;
   /** P2.3：missing 现场补录「仅本次」的值（field_id → 输入文本） */
   adhocValues: Map<string, string>;
+  shouldStop?: () => boolean;
 }
 
 /** 协议值 → 控件输入字符串 */
@@ -184,6 +186,7 @@ export async function executeFill(
   const handled = new Set<string>();
 
   for (const result of results) {
+    if (opts.shouldStop?.()) break;
     if (result.status !== 'resolved' || !result.value) continue; // 只有 resolved 字段参与执行
     const field = byId.get(result.field_id);
     handled.add(result.field_id);
@@ -202,6 +205,7 @@ export async function executeFill(
 
   // P2.3：现场补录「仅本次」字段——不走 resolve 结果，直接填充并同样回读验证
   for (const [fieldId, raw] of opts.adhocValues ?? []) {
+    if (opts.shouldStop?.()) break;
     const value = (raw ?? '').toString();
     if (!value || handled.has(fieldId)) continue;
     handled.add(fieldId);

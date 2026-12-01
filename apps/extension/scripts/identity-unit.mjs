@@ -68,14 +68,15 @@ function eq(name, actual, expected) {
   }
 }
 
-/** ParsedField 运行时替身（suggestIdentityBindings 只读 groupId/section/label/current_value） */
-function makeField(fieldId, { groupId = null, section = null, label, currentValue = null } = {}) {
-  return { fieldId, groupId, section, label, current_value: currentValue };
+/** ParsedField 运行时替身（suggestIdentityBindings 只读 groupId/section/label/current_value；
+ *  T31 起可选 control——日期证据判定读 control.type） */
+function makeField(fieldId, { groupId = null, section = null, label, currentValue = null, control = null } = {}) {
+  return { fieldId, groupId, section, label, current_value: currentValue, ...(control ? { control } : {}) };
 }
 
-/** RecordSummary 替身（T20c 起可带 start_date，computeOccupiedRecordIds 判定用） */
-function makeRecord(id, section, label, sortOrder = 0, startDate = null) {
-  return { id, section, sort_order: sortOrder, label, start_date: startDate };
+/** RecordSummary 替身（T20c 起可带 start_date；T31 起可带 end_date——角色日期消歧判定用） */
+function makeRecord(id, section, label, sortOrder = 0, startDate = null, endDate = null) {
+  return { id, section, sort_order: sortOrder, label, start_date: startDate, ...(endDate ? { end_date: endDate } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -224,6 +225,23 @@ for (const placeholder of ['--', '无', '——', '  ']) {
     [MASTER_REC],
   );
   eq('f 该区段无候选 → 无建议', out, {});
+}
+
+// 项目记录的页面身份标签变体均可唯一匹配；多个候选仍不猜。
+{
+  const project = makeRecord('rec-project', 'project', '智数通——智能问数平台');
+  for (const label of ['项目名称', '课题名称', '项目/课题名称']) {
+    const out = identity.suggestIdentityBindings(
+      [makeField('f-project', { groupId: 'g-project', section: 'project', label, currentValue: '智数通——智能问数平台' })],
+      [project], ['project'],
+    );
+    eq(`项目身份标签 ${label} 唯一命中`, out['g-project']?.recordId ?? null, project.id);
+  }
+  const ambiguous = identity.suggestIdentityBindings(
+    [makeField('f-project', { groupId: 'g-project', section: 'project', label: '项目/课题名称', currentValue: '智数通' })],
+    [project, makeRecord('rec-project-2', 'project', '智数通项目')], ['project'],
+  );
+  eq('项目名称多候选不猜', ambiguous, {});
 }
 
 // ---------------------------------------------------------------------------
@@ -473,6 +491,256 @@ const T20C_CARD_WORK = `工作经历 ${T20C_LABEL} 2021-07-01 至今 职位 量�
 }
 
 // ---------------------------------------------------------------------------
+// T31（2026-11-11 实习/工作合并分区 T12 自动续填实测）：
+//   1. allowedSections：合并分区无 T18 标注的组在激活映射 sections 内做身份匹配
+//      （旧版整组跳过 → 续填轮绑定必丢 → 默认 work 记录串数据）；
+//   2. 同名公司多命中 start/end 角色日期严格消歧：冲突候选淘汰，恰好剩 1 条才建议；
+//   3. 主会话初审反例回归：表单 2020~2024 vs 候选 start2021/end2024（end 同年但 start
+//      矛盾）→ 冲突淘汰，不再误命中；
+//   4. 无日期证据的多命中维持不猜；allowedSections 缺省行为不变（无标注组跳过）；
+//   5. extractDateYears 格式容错 / pageDateEvidence 角色拆分 / dateEvidenceConflicts。
+// ---------------------------------------------------------------------------
+
+// 日期替身：开始/结束时间字段（date_panel 控件类型，值形如真站 el-date-editor 回显）
+function makePeriodFields(groupId, section, startVal, endVal) {
+  return [
+    makeField('f_start', { groupId, section, label: '开始时间', currentValue: startVal, control: { type: 'date_panel' } }),
+    makeField('f_end', { groupId, section, label: '结束时间', currentValue: endVal, control: { type: 'date_panel' } }),
+    makeField('f_company', { groupId, section, label: '工作单位', currentValue: '智联科技有限公司' }),
+  ];
+}
+
+// 1) 无标注合并分区组 + allowedSections → 唯一命中 internship 记录（旧版 sections.length!==1 直接跳过）
+{
+  const recs = [
+    makeRecord('rec-work', 'work', '智联科技有限公司', 1, '2019-07-01', '2022-06-30'),
+    makeRecord('rec-intern', 'internship', '智联科技有限公司', 1, '2024-07-01', '2025-01-31'),
+  ];
+  const fields = makePeriodFields('g-form-1', null, '2024-07-01', '2025-01-31');
+  const out = identity.suggestIdentityBindings(fields, recs, ['internship', 'work']);
+  eq('T31-1 合并分区无标注组在 allowedSections 池内唯一命中', out['g-form-1']?.recordId, 'rec-intern');
+  check('T31-1 basis 含页面身份与命中记录', (out['g-form-1']?.basis ?? '').includes('智联科技有限公司') && (out['g-form-1']?.basis ?? '').includes('页面身份'));
+
+  // 旧版行为回归：无 allowedSections → 无标注组仍跳过（宁缺毋滥不放开）
+  const outLegacy = identity.suggestIdentityBindings(fields, recs);
+  eq('T31-4a 无 allowedSections → 无标注组仍不绑（旧行为不变）', outLegacy['g-form-1'], null);
+}
+
+// 2) 同名公司双命中 + start/end 角色日期消歧 → 淘汰 start 冲突的工作记录，唯一剩实习
+{
+  const recs = [
+    makeRecord('rec-work', 'work', '智联科技有限公司', 1, '2021-01-01', '2024-01-01'),
+    makeRecord('rec-intern', 'internship', '智联科技有限公司', 1, '2024-07-01', '2025-01-31'),
+  ];
+  const fields = makePeriodFields('g-form-1', null, '2024.07', '2025.01'); // 月变体回显格式
+  const out = identity.suggestIdentityBindings(fields, recs, ['internship', 'work']);
+  eq('T31-2 角色消歧后唯一命中实习记录', out['g-form-1']?.recordId, 'rec-intern');
+  check('T31-2 basis 注明起止年份佐证', (out['g-form-1']?.basis ?? '').includes('起止年份佐证'));
+}
+
+// 3) 主会话初审反例：end 同年相交但 start 矛盾 → 冲突淘汰，不误命中（0 幸存 → 不绑）
+{
+  const page = identity.pageDateEvidence(makePeriodFields('g', null, '2020-01-01', '2024-12-31'));
+  eq('T31-3a 页面证据 start=[2020] end=[2024]', [page.start, page.end], [['2020'], ['2024']]);
+  const a = identity.recordDateEvidence(makeRecord('a', 'work', 'x', 1, '2021-01-01', '2024-06-30'));
+  const b = identity.recordDateEvidence(makeRecord('b', 'work', 'x', 2, '2020-01-01', '2023-06-30'));
+  check('T31-3b 候选A start2021 与页面 start2020 冲突', identity.dateEvidenceConflicts(page, a) === true);
+  check('T31-3c 候选B end2023 与页面 end2024 冲突', identity.dateEvidenceConflicts(page, b) === true);
+  const recs = [
+    makeRecord('rec-a', 'work', '智联科技有限公司', 1, '2021-01-01', '2024-06-30'),
+    makeRecord('rec-b', 'work', '智联科技有限公司', 2, '2020-01-01', '2023-06-30'),
+  ];
+  const out = identity.suggestIdentityBindings(makePeriodFields('g-form-1', null, '2020-01-01', '2024-12-31'), recs, ['work']);
+  eq('T31-3d 双候选均冲突 → 恰好 0 幸存，不自动绑', out['g-form-1'], null);
+}
+
+// 4) 无页面日期证据的多命中维持不猜；单命中路径不受影响
+{
+  const recs = [
+    makeRecord('rec-work', 'work', '智联科技有限公司', 1, '2019-07-01', '2022-06-30'),
+    makeRecord('rec-intern', 'internship', '智联科技有限公司', 1, '2024-07-01', '2025-01-31'),
+  ];
+  const noDates = [makeField('f_c', { groupId: 'g-form-1', label: '工作单位', currentValue: '智联科技有限公司' })];
+  eq('T31-4b 无日期证据多命中 → 不猜', identity.suggestIdentityBindings(noDates, recs, ['internship', 'work'])['g-form-1'], null);
+  const recsSingle = [makeRecord('rec-intern', 'internship', '智联科技有限公司', 1)];
+  const outSingle = identity.suggestIdentityBindings(noDates, recsSingle, ['internship', 'work']);
+  eq('T31-4c 单命中不依赖日期证据（basis 无佐证后缀）', outSingle['g-form-1']?.recordId, 'rec-intern');
+  check('T31-4c basis 无佐证后缀', !(outSingle['g-form-1']?.basis ?? '').includes('起止年份佐证'));
+}
+
+// 5) 标注区段不在 allowedSections → 跨分区不绑；标注在映射内维持原区段池
+{
+  const eduFields = [makeField('f_s', { groupId: 'g-form-1', section: 'education', label: '学校名称', currentValue: '网络空间部队信息工程大学' })];
+  const recs = [makeRecord('rec-edu', 'education', '中国人民解放军网络空间部队信息工程大学', 1)];
+  eq(
+    'T31-5a 标注 education 不在激活映射 [internship,work] → 跳过',
+    identity.suggestIdentityBindings(eduFields, recs, ['internship', 'work'])['g-form-1'],
+    null,
+  );
+  eq(
+    'T31-5b 标注 education 在映射 [education] → 照常唯一命中',
+    identity.suggestIdentityBindings(eduFields, recs, ['education'])['g-form-1']?.recordId,
+    'rec-edu',
+  );
+}
+
+// 6) extractDateYears 格式容错与年份过滤
+eq('T31-6a YYYY-MM-DD / YYYY.MM / 中文年月 / 纯年', [identity.extractDateYears('2024-07-01'), identity.extractDateYears('2024.07'), identity.extractDateYears('2024年7月'), identity.extractDateYears('2019')], [['2024'], ['2024'], ['2024'], ['2019']]);
+eq('T31-6b 非 19xx/20xx 四位数字不当年份', identity.extractDateYears('12024 0701'), []);
+
+// 7) pageDateEvidence 角色拆分：角色不明标签不入证据（宁缺证据不猜角色）
+{
+  const ev = identity.pageDateEvidence([
+    makeField('f_s', { groupId: 'g', label: '入职时间', currentValue: '2024-07-01', control: { type: 'date_panel' } }),
+    makeField('f_e', { groupId: 'g', label: '毕业时间', currentValue: '2025-01-31', control: { type: 'date_panel' } }),
+    makeField('f_r', { groupId: 'g', label: '起止时间', currentValue: '1999-01-01', control: { type: 'date_panel' } }),
+  ]);
+  eq('T31-7 角色拆分（入职→start、毕业→end、起止不明不入）', [ev.start, ev.end], [['2024'], ['2025']]);
+}
+
+// 8) dateEvidenceConflicts 缺证据角色不构成冲突
+{
+  const page = { start: ['2020'], end: [] };
+  check(
+    'T31-8 页面 end 无证据、记录 start 命中 → 不冲突',
+    identity.dateEvidenceConflicts(page, { start: ['2020'], end: ['2019'] }) === false,
+  );
+  check(
+    'T31-8b 页面 start 有证据、记录 start 缺年份 → 无从否定不冲突',
+    identity.dateEvidenceConflicts(page, { start: [], end: ['2024'] }) === false,
+  );
+  check(
+    'T31-8c 双角色均有证据且 start 不相交 → 冲突',
+    identity.dateEvidenceConflicts({ start: ['2020'], end: ['2024'] }, { start: ['2021'], end: ['2024'] }) === true,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// T36（2026-11-11 中国航空集团站实测（页面含中金所经历卡）：经历两卡均已保存，重新解析后 autoAdd 误开重复空表单）
+//   1. computeOccupiedRecordIds 历史 T20c/T27 占用语义锁定（主会话明确要求不改）：简称-only
+//      卡（label 互不包含）不占用——该场景由 App.vue「有值未绑定记录组」安全门槛兜住（停自动
+//      添加），不在占用判定扩规则；
+//   2. 合成两卡同司日期回归（卡文本带全称 label + 各自起止日期，历史语义可判）：双记录均被
+//      占用 → sectionHaveCounts have=need → 无缺口（禁止 add）；空表单不计 have；
+//   3. sectionHaveCounts have 口径：占用∪绑定按 record ID 去重不双计 / 未绑定非空组保守 +1 /
+//      全空组（未保存新表单）不计 / 绑定记录按自身区段计数；
+//   4. suggestRemainingBinding：占用后池空 → 空表单不自动绑默认记录。
+// ---------------------------------------------------------------------------
+
+const T36_LABEL = '上海中金所技术发展有限公司';
+const T36_CARD_WORK =
+  '工作经历上海中金所技术发展有限公司2021-07-01至2024-08-23职务系统工程师';
+const T36_CARD_INTERN =
+  '实习经历上海中金所技术发展有限公司2024-09-01至2025-01-31职务开发实习生';
+const T36_REC_WORK = () => makeRecord('rec-w', 'work', T36_LABEL, 1, '2021-07-01', '2024-08-23');
+const T36_REC_INTERN = () => makeRecord('rec-i', 'internship', T36_LABEL, 1, '2024-09-01', '2025-01-31');
+
+// 1) 历史语义锁定：简称-only 卡不占用（未扩占用规则——主会话最终审查要求）
+{
+  const shortCardOnly = '工作经历中金所技术公司（简称:中金所技术公司）2021-07-01至2024-08-23';
+  eq(
+    'T36-1 简称-only 卡 × 全称 label → 历史语义不占用（改动锁定为不扩）',
+    [...identity.computeOccupiedRecordIds([shortCardOnly], [T36_REC_WORK()])],
+    [],
+  );
+}
+
+// 2) 合成两卡同司日期（全称卡，历史语义可判）：双记录占用 → have=need → 无缺口
+{
+  const recs = [T36_REC_WORK(), T36_REC_INTERN()];
+  const occupied = identity.computeOccupiedRecordIds([T36_CARD_WORK, T36_CARD_INTERN], recs);
+  check(
+    'T36-2a 两卡同司（全称+日期）→ 双记录均被占用',
+    occupied.has('rec-w') && occupied.has('rec-i'),
+  );
+  const have = identity.sectionHaveCounts(recs, occupied, [
+    { section: 'work', hasValue: false, recordId: null }, // autoAdd 误开的空表单（未保存，不算卡）
+  ]);
+  const need = { work: 1, internship: 1 };
+  check(
+    'T36-2b 两卡已在页 + 空表单不计 have → work/internship 均无缺口（禁止 add）',
+    Object.entries(need).every(([sec, n]) => (have.get(sec) ?? 0) >= n),
+  );
+}
+
+// 3) sectionHaveCounts：去重 / 保守未绑定 / 空表单不算 / 记录自身区段
+{
+  const recs = [T36_REC_WORK(), T36_REC_INTERN()];
+  // 3a 现场合成：两卡占用 + 一张 autoAdd 误开的未保存空表单（work 投票、无值）→ 无缺口
+  const have = identity.sectionHaveCounts(recs, new Set(['rec-w', 'rec-i']), [
+    { section: 'work', hasValue: false, recordId: null },
+  ]);
+  eq('T36-3a 两卡占用 + 空表单不计 → work=1/internship=1', [have.get('work'), have.get('internship')], [1, 1]);
+  // 3b 去重：编辑组绑定 rec-w 且 rec-w 又被只读卡占用 → 只计一次
+  const haveDup = identity.sectionHaveCounts(recs, new Set(['rec-w', 'rec-i']), [
+    { section: 'work', hasValue: true, recordId: 'rec-w' },
+  ]);
+  eq('T36-3b 绑定记录与只读占用同记录去重 → work=1', haveDup.get('work'), 1);
+  // 3c 绑定记录按自身区段计数（组投票 work、绑定 internship 记录 → internship 入账）
+  const haveCross = identity.sectionHaveCounts(recs, new Set(), [
+    { section: 'work', hasValue: true, recordId: 'rec-i' },
+  ]);
+  eq('T36-3c 绑定 internship 记录按记录区段入账 → internship=1/work 无入账', [haveCross.get('work'), haveCross.get('internship')], [undefined, 1]);
+  // 3d 未绑定非空组保守 +1（无法判定对应记录也计既有条目，宁大不小不误 add）
+  const haveUnbound = identity.sectionHaveCounts(recs, new Set(), [
+    { section: 'work', hasValue: true, recordId: null },
+  ]);
+  eq('T36-3d 未绑定非空编辑组保守 +1 → work=1', haveUnbound.get('work'), 1);
+}
+
+// 4) 消除法回归：两记录都被只读卡占用 → taken 池空 → 空表单不自动绑默认记录
+{
+  const recs = [T36_REC_WORK(), T36_REC_INTERN()];
+  const occupied = identity.computeOccupiedRecordIds([T36_CARD_WORK, T36_CARD_INTERN], recs);
+  const emptyForm = [makeField('f_c', { groupId: 'g-form-3', label: '工作单位', currentValue: null })];
+  eq(
+    'T36-4 占用池空 → 消除法不绑（杜绝默认 work 串入空表单）',
+    identity.suggestRemainingBinding(emptyForm, recs, occupied, ['internship', 'work']),
+    null,
+  );
+}
+
+// 5) T36 逐卡未知占用门槛（App.vue sectionShortages 的纯函数内核：逐张卡单独
+//    computeOccupiedRecordIds([cardText], activeRecords).size===0 即阻断 autoAdd）
+{
+  const recs = [T36_REC_WORK(), T36_REC_INTERN()];
+  const activeRecords = recs.filter((r) => ['internship', 'work'].includes(r.section));
+  const shortCardOnly = '实习经历上海金融期货信息技术有限公司(简称:中金所技术公司)2024-09-01至2025-01-31';
+  eq(
+    'T36-5a 简称/异名只读卡对激活记录归零 → 门槛阻断 autoAdd（停止而非盲补）',
+    identity.computeOccupiedRecordIds([shortCardOnly], activeRecords).size,
+    0,
+  );
+  check(
+    'T36-5b 全称卡可归属（size>0）→ 门槛放行',
+    identity.computeOccupiedRecordIds([T36_CARD_WORK], activeRecords).size > 0,
+  );
+  check(
+    'T36-5c 激活分区无对应记录 → 保守阻断（App.vue 侧 activeRecords.length===0 分支，纯输入模拟）',
+    activeRecords.length > 0 && identity.computeOccupiedRecordIds([T36_CARD_WORK], []).size === 0,
+  );
+}
+
+// 项目空表单：只允许单一同组项目字段绑定唯一未占用项目记录。
+{
+  const emptyProjectForm = [
+    makeField('f_project_1', { groupId: 'g-project', section: 'project', label: '项目/课题名称' }),
+    makeField('f_project_2', { groupId: 'g-project', section: 'project', label: '项目开始时间' }),
+    makeField('f_project_3', { groupId: 'g-project', section: 'project', label: '项目结束时间' }),
+    makeField('f_project_4', { groupId: 'g-project', section: 'project', label: '职务' }),
+    makeField('f_project_5', { groupId: 'g-project', section: 'project', label: '项目简述' }),
+  ];
+  const project = makeRecord('rec-project-empty', 'project', '智数通——智能问数平台');
+  const suggestion = identity.suggestRemainingBinding(emptyProjectForm, [project], new Set(), ['project']);
+  eq('项目空表单唯一候选绑定', suggestion?.recordId ?? null, project.id);
+  check('项目唯一候选绑定依据可解释', suggestion?.basis.includes('唯一未占用项目记录') ?? false, true);
+  eq('项目空表单候选已占用则停止', identity.suggestRemainingBinding(emptyProjectForm, [project], new Set([project.id]), ['project']), null);
+  eq('项目空表单多候选则停止', identity.suggestRemainingBinding(emptyProjectForm, [project, makeRecord('rec-project-2', 'project', '另一个项目')], new Set(), ['project']), null);
+  eq('项目字段组不一致则停止', identity.suggestRemainingBinding([emptyProjectForm[0], { ...emptyProjectForm[1], groupId: 'g-other' }], [project], new Set(), ['project']), null);
+  eq('项目字段区段冲突则停止', identity.suggestRemainingBinding([emptyProjectForm[0], { ...emptyProjectForm[1], section: 'work' }], [project], new Set(), ['project']), null);
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -480,4 +748,4 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界；T20 suggestRemainingBinding 消除法：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 / 池空不绑 / 有身份值不盲绑；T20c computeOccupiedRecordIds 占用判定：label+日期双证据占用 / 日期缺失保守占用 / 空卡与无命中不占用 / 全角日期归一化命中；T26 buildRematchFields 二次请求 fields 组装：带 chosen→keyCandidates=[所选] / 无 chosen→原样同引用 / 原入参零改写 / 空 chosen 与未知 field_id 无副作用）`);
+console.log(`PASS: ${pass} 项断言全部通过（T18c-① identityBinding：包含匹配唯一命中 / 多命中不猜 / 短占位不绑定 / section 多值跳过 / 非身份标签忽略 / 无命中不绑定 / 分组与空值边界；T20 suggestRemainingBinding 消除法：剩余唯一建议 / 歧义不猜 / 无激活映射不绑 / 池空不绑 / 有身份值不盲绑；T20c computeOccupiedRecordIds 占用判定：label+日期双证据占用 / 日期缺失保守占用 / 空卡与无命中不占用 / 全角日期归一化命中；T26 buildRematchFields 二次请求 fields 组装：带 chosen→keyCandidates=[所选] / 无 chosen→原样同引用 / 原入参零改写 / 空 chosen 与未知 field_id 无副作用；T31 合并分区身份匹配 allowedSections：无标注组合并池唯一命中 / 缺省旧行为不变 / 跨分区标注不绑；同名公司 start/end 角色日期严格消歧：冲突淘汰唯一幸存 / end 同年 start 矛盾仍淘汰（初审反例回归）/ 无日期证据不猜 / 单命中路径不变；extractDateYears 格式容错 / pageDateEvidence 角色拆分起止不明不入 / dateEvidenceConflicts 缺证据角色不构成冲突；T36 防误添加：历史占用语义锁定（简称-only 卡不占用）/ 合成两卡同司日期双占用 → have=need 无缺口禁 add / sectionHaveCounts 占用∪绑定按 record ID 去重不双计 / 未绑定非空组保守 +1 / 全空表单不计 have / 绑定记录按自身区段 / 占用池空消除法不绑默认记录）`);

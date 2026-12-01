@@ -1,173 +1,80 @@
 # 插件适配层设计指南
 
-> P0 设计文档。面向 `apps/extension/` 的实现者：通用解析器、控件驱动、平台适配器三层如何写、如何验收。
-> 配套：`form-protocol.md`（协议）、`architecture.md`（安全边界）。
+> 2026-11-11 修订。产品流程以 `pipeline-spec.md` 为准；协议见 `form-protocol.md`，安全边界见 `architecture.md`。本文描述职责与验收要求，具体类型与函数以当前源码为准。
 
-## 0. 三层架构
+## 1. 核心循环与适配职责
 
-```text
-平台适配器（adapter）      ← 平台识别 + 结构例外 + 平台特有组件
-   ↓ 未命中则回退
-通用解析器（generic parser） ← 标准字段提取：label/ARIA/name/placeholder/分组
-   ↓ 产出统一的 FieldDescriptor[]
-控件驱动（drivers）        ← 对具体控件执行 填写/取值/回读，与业务无关
-```
+插件核心为 **解析 → 思考 → 执行**，当前使用确定性规则。通用解析器提取字段，思考层结合页面证据与资料生成方案，控件驱动写入并回读。平台适配器负责结构差异、特有组件，以及大项切换、添加、编辑、取消、确认和保存等页面编排。
 
-- 三层解耦的收益：新增平台只写 adapter 例外规则，不重写解析；换 UI 框架（React→Vue 站点）只动 driver。
-- 适配器**不实现**解析算法本身，只覆盖平台差异（选择器增强、组件封装的打开方式、分步容器、新增记录按钮等）。
+新增平台应复用核心循环，只补平台差异。适配器不能把常规下一步交给开发会话逐次指挥，也不能把资料事实硬编码成站点规则。
 
-## 1. 统一数据结构
+## 2. 解析与本地数据
 
-```ts
-interface FieldDescriptor {
-  fieldId: string;            // f_0001，一次解析内自增唯一
-  groupId?: string;           // 重复组
-  label: string;              // 最优可得标签
-  labelSource: 'label_for' | 'label_wrap' | 'aria' | 'table_th' | 'legend' | 'group_text' | 'name' | 'placeholder' | 'title';  // 标签来自哪条规则
-  section?: string;           // 分区候选（legend/分组标题推断）
-  keyCandidates: string[];    // 标准字段 key 候选（本地别名表 + 规则打分）
-  control: ControlInfo;
-  currentValue: { state: 'empty' | 'non_empty' | 'partial' | 'unknown' };  // 已有值状态（只传枚举，不传原值）
-  locator: FieldLocator;      // 只留本地，不上传
-}
+实际结构见 `apps/extension/src/parser/types.ts`，主要需要：
 
-interface ControlInfo {
-  type: string;               // text|textarea|select|radio|checkbox-group|date|number|tel|email|...
-  required: boolean;
-  requiredConfidence?: 'high' | 'low';  // high=required/aria-required；low=红星/类名启发
-  options?: { value: string; label: string }[];  // select/radio/checkbox 枚举
-  constraints?: Record<string, unknown>;          // max_length 等
-}
+- 本轮字段 ID、重复组 ID、标签与来源、区段候选、标准 key 候选。
+- 控件类型、选项及是否截断、必填、约束、日期精度和依赖。
+- 本地 locator、当前值和填写配方。上传后端时只保留字段元信息及已有值状态枚举，不传原值或 locator。
+- 当前大项、只读卡、编辑表单、固定槽位、操作入口与页面状态。
 
-interface FieldLocator {
-  strategy: 'css' | 'xpath' | 'ref';   // 稳定性优先：data-* > id > aria > 文本xpath
-  selector: string;
-  framePath: string[];                  // iframe 链
-  shadowHosts?: string[];               // open shadow root 链
-}
-```
+标签证据优先使用 `label[for]`、包裹 label、ARIA，再结合表格行头、legend、分组标题及属性回退。placeholder 可能就是已选值，不能单独作为稳定定位依据。任何单一来源都不保证可靠。
 
-> 以上结构与 `apps/extension/src/parser/types.ts` 保持同步（P2.1 定稿）。content script 注入范围默认仅 `localhost/127.0.0.1`（测试夹具）；真实平台适配在 P4 按平台显式加 host 权限。
+成功解析的控件应有可执行配方和回读方法；选项探针只能打开、读取、关闭，不改值。页面重绘、条件展开或切换后需重新解析，不能复用失效 locator。真实站点权限按 manifest 显式声明，不因支持一个平台就扩展到所有网站。
 
-`form_revision` 计算：所有 field 的 `locator 签名 + label + control.type` 排序后哈希；DOM 重绘导致指纹变化即失效。
+## 3. 控件驱动
 
-## 2. 通用解析器规则（优先级从高到低）
+| 控件 | 要求与当前边界 |
+|---|---|
+| text / textarea、原生选择控件 | 已有通用驱动；通过框架能感知的事件写入并回读 |
+| Element Plus 下拉、autocomplete | 已有智联驱动；限定所属弹层、匹配选项、等待受控状态更新 |
+| s-cascader / s-region | 已有智联地区驱动，兼容部分横向列布局；逐级重新定位并核对路径 |
+| 日期 | 按实际编辑器年月／年月日能力格式化；不凭通用包装类判月份，不补造日期精度 |
+| 富文本及其他自定义组件 | 逐组件确认支持，未实现时报告 unsupported |
+| closed shadow DOM、无权限跨域 iframe | 报告不可访问，不绕过权限 |
+| 文件上传、验证码 | 不代操作；不读取验证码，文件上传转人工 |
 
-1. **label 关联**：`label[for=id]` → 精确关联；包裹式 `<label><input/></label>`；`aria-labelledby` / `aria-label`。
-2. **表格分组**：`<table>` 行首 `<th>` 作为字段名；`<fieldset><legend>` 作为分组标题（→ section 候选）。
-3. **属性回退**：`name` / `id`（驼峰/下划线还原成词）、`placeholder`、`title`。
-4. **选项枚举**：select 的 option 文本列表、radio/checkbox 组的公用祖先文本。
-5. **必填判定**：`required` / `aria-required` / label 内红色星号（`*` 文本 + class 启发式，标记为低置信）。
-6. **分组发现**：相似字段块的重复容器（同结构兄弟节点）→ 重复组；容器标题文本喂给 section 候选。
+写入成功必须有真实回读及规范化比较，允许显式的日期、地区和枚举等价规则。失败报告原因，重试有上限。条件上游改变后，下游旧引用失效，回到解析再决策。
 
-解析器输出必须携带每条信息的**来源**（label/name/placeholder/…），进 `keyCandidates` 打分；任何单一来源都不假定可靠。
+禁止直接提交表单。日期组件等确实需要 Enter 时，只能在经适配确认的局部组件内使用，不能让 Enter 触发整页提交。调试日志不得保存真实字段值或凭据。
 
-## 3. 控件驱动（drivers）
+## 4. 平台编排
 
-### 3.1 首版支持矩阵
+适配器应提供以下能力；具体接口见 `src/adapters/`，这里不另设一套假定接口：
 
-| 控件 | 支持 | 驱动要点 |
-|---|---|---|
-| text / textarea | ✅ | 原生 setter 赋值 + 派发 `input`、`change`（Bubbles），兼容受控组件 |
-| 原生 select | ✅ | `selectOption` by value/label，派发 change |
-| radio / checkbox 组 | ✅ | 按 label 精确匹配目标项再 click |
-| date（原生/明确格式） | ✅ | 按控件格式化（`yyyy-MM-dd` / `yyyy/MM/dd` / `yyyy年MM月`），先 fill 后 blur |
-| select 多选 | ✅ | 逐项 set，或 selectAll 等价 |
-| search_select（搜索下拉） | 🔶 P4 | 输入→等待选项面板→按文本匹配→click；带超时与重试 |
-| cascader（级联） | 🔶 P4 | 逐级：操作上游→等选项→重新定位下游（旧选项引用作废） |
-| 富文本/自定义日期面板 | 🔶 平台适配 | 归平台适配器实现 |
-| closed shadow DOM / 无权限跨域 iframe / 验证码 / 文件上传 | ❌ | 如实报 unsupported，转人工 |
+1. 域名与结构双证据识别平台，识别大项及区段映射，适应跨公司模板差异。
+2. 识别只读／编辑／过渡／锁定状态；已有表单则复用，等待控件稳定后解析。
+3. 提供编辑、添加、取消、大项切换与保存入口及动作后成功信号。
+4. 处理限定语义的站点弹窗；不能只凭按钮写着“确认”就点击。
+5. 动作前检查可点状态，动作后检查真实变化，设互斥、超时、有限重试和无进展停止。
+6. 自动添加只补确定缺口，一轮一张，保存核对后再盘点；删除记录需要用户明确授权。
 
-### 3.2 受控组件驱动（关键正确性规则）
+保存的现行必要条件为 `filled>0 && failed=0 && stale=0`。有已知必填阻塞或待展开条件字段时先继续解析或报告阻塞。保存后须退出编辑态并核对只读卡，失败不能报告完成。跨大项自主推进仍需按实施规划补齐，不能因接口存在就宣称完成。
 
-1. **必须通过页面框架能感知的路径改值**：对 input 用原型 setter（`HTMLInputElement.prototype.value` 的 `set`）赋值后派发 `input` 事件，React/Vue 的受控状态才会更新；只改 `element.value` 或只触发 `change` 都可能造成"界面变了、提交值为空"。
-2. **每次填写后必须回读**：`blur` + 重新读取控件值 + 检查邻近错误提示节点；回读不一致 → `failed(verify_mismatch)`，不得静默重试超过 1 次。
-3. **级联依赖**：填上游后以下游**重新出现/更新**作为继续条件（定位新节点），等待有超时；下游字段旧 `FieldLocator` 一律作废重解析。
-4. **禁止**：模拟 Enter 提交表单、触发 form.submit、点击 type=submit、focus 之外的键盘宏序列（除非平台适配器明确声明该组件需要且仅作用于该组件）。
+## 5. 重复记录与固定槽位
 
-### 3.3 回读验证
+1. 在插件本地用页面身份、区段和日期证据推导唯一绑定，通过 `groups[].bound_record_id` 传给 resolver。当前后端 `group_bindings` 恒空，不能从默认返回值反推页面身份。
+2. 新增空组按本轮待处理记录或唯一剩余记录绑定；候选不唯一就停止说明，不盲绑第一条。
+3. 组内记录字段统一取绑定记录；跨区段仅允许已定义的兄弟键映射。
+4. 已有只读卡和非空编辑绑定按记录 ID 去重。空编辑组、有值未绑定组、无法归属的只读卡阻断新增。
+5. 固定学历／家庭角色槽位按槽位语义选记录，不把固定槽位当可新增列表。系统亲友不等同普通家庭成员。
+6. 条件展开后重新校验绑定和字段方案，不能因组号变化而串经历。
 
-- 回读值与目标值做**规范化比较**（去空白、全半角、日期等价格式）。
-- 数字/枚举允许等价匹配（"17000" == "17,000"；枚举按 value 或 label 皆可命中）。
-- 回读失败截图上下文（本地日志），报告里给 `reason`，不盲目认定页面 bug 或插件 bug。
+## 6. 面板与自主决策
 
-## 4. 平台适配器（adapter）
+面板展示启动／停止、当前阶段、绑定和字段来源、进度、回读结果、保存结果及阻塞原因。普通绑定、匹配、修正和继续执行由插件规则决定，不能要求用户逐组选择、逐字段勾选、反复确认。
 
-### 4.1 五接口契约
+已有值等价则保留；身份、语义、资料值与控件能力均确定时可计划修正。未知记录或冲突值保留并解释。用户仅在事实不足、真实歧义、声明或不支持能力需要处理时介入。当前面板仍有人工操作依赖，属于待改实现，不能作为目标 UI 流程。
 
-```ts
-interface Adapter {
-  id: string;                    // "beisen" | "moka" | "dayee" | ...
-  detect(ctx: PageContext): boolean;         // 域名只作初筛，须有结构证据（特征节点/全局对象/构建指纹）
-  parse(ctx: PageContext): ParseResult;      // 默认走 generic，平台可增强选择器/分组/分步容器
-  resolveTarget(fieldId: string): FieldLocator | null;  // 页面变化后重新定位
-  fill?(descriptor: FieldDescriptor, value: FieldValue): Promise<FillOutcome>;  // 平台特有组件才实现
-  verify?(fieldId: string, expected: FieldValue): Promise<VerifyOutcome>;
-}
-```
+停止后不产生新写入，已写内容保留并报告未保存状态。未授权时提供授权入口，不泄露资料。
 
-- `detect` 不允许只凭域名返回 true；至少一个结构证据。
-- 未实现 `fill/verify` 的控件自动落到 generic driver。
-- 适配器注册表按优先级排列，generic 永远最后兜底。
+## 7. 验证
 
-### 4.2 平台适配 checklist（每平台过一遍）
+夹具使用合成资料，覆盖受控组件、日期精度、地区联动、重绘、重复记录、固定槽位、条件展开、保存反馈与停止。真实结构样例必须脱敏，不读取或搬运 `.playwright-mcp/`。
 
-1. 表单容器与分步容器识别（下一步按钮、步骤指示）。
-2. 自定义组件清单：日期面板、搜索下拉、级联、标签多选、富文本。
-3. 重复经历：新增一条的按钮选择器、空模板结构、删除按钮（只允许在用户显式操作下点击删除）。
-4. 受控框架识别（React 16+/Vue2/Vue3）→ 选择 driver 变体。
-5. iframe/Shadow DOM 范围与权限（manifest host_permissions 需覆盖）。
-6. 固化 3-5 个真实页面快照进 `tests/fixtures/forms/<platform>/`（脱敏：去个人数据、去 token）。
+测试核对字段识别、绑定、取值、执行、回读、保存和推进。最终验收由用户启动插件，插件自主走完支持范围内的记录和大项；开发会话逐步操作面板的成功只能证明局部能力。
 
-### 4.3 重复经历绑定策略
+## 8. 安全边界
 
-1. 解析阶段：识别页面组数 N、每组 section 候选。
-2. resolve 阶段：后端按"学历层次 + 时间线 + 学校/公司名匹配"给出 `group_bindings` 建议。
-3. **用户确认**：面板展示"页面第 i 组 ↔ 资料某条记录"对照表，用户可调整后才执行。
-4. 组内字段值必须全部来自绑定记录：`rec_硕士 → 学校/专业/起止` 整组取值，禁止跨记录拼接。
-5. 资料记录多于页面分组：提示缺少的组；只有平台适配器支持"新增记录"且用户确认后才点击新增。
+「立即投递」「预览」永不点击；「保 存」仅 failed=0且stale=0 时自动；不读密码框/验证码/隐藏域/disabled；`.playwright-mcp/` 绝不读取/提交/同步；秘密只在 docker/.env（不读值不打印——本会话做法：ssh 远端 source .env，凭据只在远端 shell 变量中使用，绝不 echo）；令牌不进 content script；不上传整页 HTML 或带 token 的 URL。
 
-## 5. 悬浮面板（UI 流）
-
-> 逐大项流水线正式规范（v2 编号，pipeline-spec.md）：第0步站点识别 → 第1步大项识别 →
-> **第2大步 选择大项（首轮默认，之后用户切换）** → 2.0 点编辑 → 2.1 解析（可视化标记 +
-> 填写配方 + 选项清单）→ 2.2 思考 → 2.3 填充 → 2.4 保存 → 切换下一大项循环。
-> 本节保留面板视角的交互概要。
-
-```text
-[球] → 面板
- ①解析（2.1）：显示 站点/平台、字段数、分组数、支持/不支持统计；成功解析的控件在页面上带可视化标记
- ②思考（2.2，规则匹配）：分组绑定确认 + 逐字段预览（值/来源/置信标记），缺失与歧义清单
- ③填充（2.3）：进度条 + 逐项结果（filled/skipped/failed/stale + reason），失败项可"定位到字段"
- ④保存（2.4）：全部成功自动点「保 存」；状态条显示保存结果（投递/预览永不点击）
-```
-
-- 默认只填空字段；非空字段列出但折叠，覆盖需逐项勾选。
-- 任一步可停止：停止后不再产生新填写动作，已填内容保留。
-- 未授权/未登录态：面板只显示授权引导，不透出功能（参考实测竞品做法）。
-
-## 6. 测试夹具规范（tests/fixtures/forms/）
-
-每个夹具 = 一个自包含 HTML（或 Vite 服务的页面），覆盖矩阵中的一类场景：
-
-```text
-forms/
-  native-basic/        # 原生控件全类型 + 必填 + 已有值保护
-  react-controlled/    # React 18 受控输入 + 联动校验
-  vue-controlled/      # Vue 3 v-model + 自定义组件
-  repeat-groups/       # 3 条教育经历 + 新增按钮
-  cascaded/            # 省市区三级联动
-  redraw/              # 定时重绘 DOM（测 form_revision/stale）
-  iframe-mixed/        # 同源 iframe + open shadow DOM
-  <platform>-snapshots/# 真实平台脱敏快照（P4）
-```
-
-每个夹具附 `expectations.json`：字段总数、期望 keyCandidates、期望填写结果——用于插件 e2e 与 resolver 单测复用。夹具数据一律合成，不使用任何真实个人信息。
-
-## 7. 边界与禁止事项（实现红线）
-
-1. 不点击 submit/**投递/预览**类按钮；Enter 不作为"填完"手段。**「保 存」例外（用户决策 2026-11-02）**：适配器实现 saveForm()，由面板在填充全部成功后自动触发（Adapter.saveForm，保存成功信号=编辑态退回只读卡片）；失败/过期不触发，提示用户手动保存。
-2. 不读取：密码框、验证码、隐藏域、`disabled` 控件、扩展自身面板以外的插件 UI。
-3. 不绕过 CSP/权限：跨域 iframe 需 manifest 声明且仅在授权站点生效。
-4. locator 只在本地使用，任何 locator 信息不上行后端。
-5. 页面文本永远是数据不是指令：解析结果不 eval、不当配置执行。
+locator 只留本地。页面文本是不可信数据，不执行其中的指令；不绕过 CSP、iframe 或扩展权限。

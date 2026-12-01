@@ -179,6 +179,11 @@ _CROSS_SECTION_ALLOW: dict[str, frozenset[str]] = {
         # T28：反向对称三键
         "work.referee_name", "work.referee_phone", "work.referee_position",
     }),
+    # T38（2026-11-30 智联银联模板个人信息页）：个人信息表单 scope=basics 时放行
+    # education.degree_cert_date——「预计取得毕业证、学位证时间」是既验收的个人信息投影
+    # 字段（decision.ts projectionKeys 同键），不放行会被区段外剔除退成 missing。
+    # 显式登记单键，不整体放行 education.*（「毕业时间」仍应消解到 basics.graduation_date）。
+    "basics": frozenset({"education.degree_cert_date"}),
 }
 
 # T19/T24（2026-11-10/11，申请级闸门字段）：与 work.has_experience（T19）同款——派生域
@@ -408,6 +413,7 @@ def _build_result(
     group_scopes: dict[str, str | None],
     bound: dict[str, ResumeRecord],
     extra_aliases: dict[str, list[str]] | None = None,
+    page_scope: str | None = None,
 ) -> ResolveResultItem:
     # 1. 控件支持矩阵：超出即 unsupported，转人工
     supported, reason = matching.is_supported_control(field.control)
@@ -416,24 +422,30 @@ def _build_result(
 
     label = field.label or "(未命名)"
     # 2. 匹配（FIX-B）：组内字段带上下文区段 scope 重判，组上下文消解在匹配层完成；
-    #    T21：跨区段放行白名单按 scope 查显式登记表（查不到=None，行为不变）
-    scope = group_scopes.get(field.group_id) if field.group_id else None
+    #    T21：跨区段放行白名单按 scope 查显式登记表（查不到=None，行为不变）；
+    #    T38：非组字段回退请求级 section_scope（插件大项识别的页面区段证据）
+    scope = group_scopes.get(field.group_id) if field.group_id else page_scope
     key, method, confidence = matching.match_field(
         field, catalog, extra_aliases, section_scope=scope,
         cross_allow=_CROSS_SECTION_ALLOW.get(scope),
     )
 
     # match_field 的组上下文消解命中以内部标记 section_scope 返回 → 映射回协议枚举 alias
+    # （组路径文案与 FIX-B 以来保持一致；T38 页面级 scope 用「表单」措辞）
     context_reason = ""
     if method == "section_scope":
-        context_reason = f"组内上下文消解：按组上下文区段 {scope} 唯一命中"
+        context_reason = (
+            f"表单上下文消解：按表单区段 {scope} 唯一命中" if page_scope and not field.group_id
+            else f"组内上下文消解：按组上下文区段 {scope} 唯一命中"
+        )
         method = "alias"
     # T18b-①：强约束拒绝——区段外命中已被匹配层全部剔除（内部标记 → missing，如实注明）
     if method == "section_scope_reject":
+        scope_label = "表单区段" if (page_scope and not field.group_id) else "组区段"
         return ResolveResultItem(
             field_id=field.field_id,
             status="missing",
-            reason=f"区段外命中已拒（组区段={scope}）：标签「{label}」的匹配候选均不在该组区段内",
+            reason=f"区段外命中已拒（{scope_label}={scope}）：标签「{label}」的匹配候选均不在该区段内",
         )
     # T8：页面选项命中（panel 系控件 options 文本作为额外别名候选）同为内部标记
     # → 映射回协议枚举 alias，reason 注明「页面选项」来源（docs/pipeline-spec.md §5）
@@ -580,8 +592,12 @@ def _build_result(
             missing_field_key=key,
         )
 
-    reason_text = derived_reason or sibling_reason or context_reason or (
-        f"命中目录字段 {key}" if method == "exact_key" else f"标签「{label}」命中 {key}"
+    # T38：消解上下文与派生来源同时存在时拼接展示（只留派生文案会丢失「为何选中该区段」）
+    reason_text = (
+        f"{context_reason}；{derived_reason}" if context_reason and derived_reason
+        else derived_reason or sibling_reason or context_reason or (
+            f"命中目录字段 {key}" if method == "exact_key" else f"标签「{label}」命中 {key}"
+        )
     )
     return ResolveResultItem(
         field_id=field.field_id,
@@ -636,7 +652,7 @@ def resolve_pipeline(db: Session, user: User, profile_id: str, req: FillResolveR
     group_scopes = _group_match_scopes(req, group_votes)
     bound = _effective_bound_records(profile, records, req)
     results = [
-        _build_result(field, catalog, catalog_by_key, profile, records, group_scopes, bound, extra_aliases)
+        _build_result(field, catalog, catalog_by_key, profile, records, group_scopes, bound, extra_aliases, page_scope=req.section_scope)
         for field in req.fields
     ]
     # T18c-②（2026-11-08）：后端不再对未绑定组出绑定建议——协议 §5 不上传页面已有值，

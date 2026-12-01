@@ -10,6 +10,9 @@
 // 6. 分组发现：同结构兄弟容器（相似字段块）→ 重复组
 // 7. T15 表单即组：可见 .el-form 一个组（g-form-N，文档序 1 起）；重复组（规则 6，条目级）优先，
 //    form 外字段不归组；groupId 不参与 form_revision 哈希（只含 locator/label/type）
+// 8. T30 日期重复去重：.apply-form-date-now 同一日期包装内裸 input（__ipt 废节点）与可用
+//    .el-date-editor input 同存时只收 editor input；无可用 editor 时保留裸 input（兼容）。
+//    行内控件计数（重复组 / form-item label）同口径去重，唯一真实控件获得行 label
 //
 // 红线（architecture.md 安全边界）：
 // - 不读取 password / hidden / 按钮类控件；不读取 disabled；不读取疑似验证码字段
@@ -34,6 +37,7 @@ const EXCLUDED_INPUT_TYPES = new Set(['hidden', 'password', 'submit', 'button', 
 const CAPTCHA_RE = /(captcha|verif?y[-_]?code|验证码)/i;
 const STAR_RE = /[*＊✱]/;
 const REQUIRED_CLASS_RE = /(?:^|\s)(?:is-)?required(?:\s|$)/;
+const GENERIC_PLACEHOLDER_LABEL_RE = /^(?:请选择|请输入|请填写|请按照要求填写)$/;
 
 const DOC_POSITION_FOLLOWING = 4;
 const DOC_POSITION_PRECEDING = 2;
@@ -83,7 +87,7 @@ export function parseGenericForm(doc: Document, options: ParseOptions = {}): Par
   const units = buildUnits(controls);
   const repeatMap = findRepeatGroups(doc);
   const formGroups = buildFormGroups(doc, visibilityCheck); // T15：可见 .el-form 即组
-  const fields = units.map((unit, index) => buildField(doc, unit, index, repeatMap, formGroups));
+  const fields = filterGenericPlaceholderFields(units.map((unit, index) => buildField(doc, unit, index, repeatMap, formGroups)));
   const stats = computeStats(fields);
   const formRevision = computeFormRevision(fields);
 
@@ -96,6 +100,12 @@ export function parseGenericForm(doc: Document, options: ParseOptions = {}): Par
     stats,
     fields,
   };
+}
+
+function filterGenericPlaceholderFields(fields: ParsedField[]): ParsedField[] {
+  return fields
+    .filter((field) => !(field.labelSource === 'placeholder' && GENERIC_PLACEHOLDER_LABEL_RE.test(field.label)))
+    .map((field, index) => ({ ...field, fieldId: `f_${String(index + 1).padStart(4, '0')}` }));
 }
 
 function safeUrl(doc: Document): string {
@@ -123,9 +133,11 @@ function isEligibleControl(el: Element): boolean {
   return true;
 }
 
-function collectControls(doc: Document, visibilityCheck: boolean): HTMLElement[] {
+/** 资格过滤后的候选控件（input/select/textarea 过 isEligibleControl；visibilityCheck 开启时再滤不可见）。
+ *  T30 去重在本清单之上进行——「可用 editor input」由本清单成员资格定义。 */
+function eligibleControls(root: Element | Document, visibilityCheck: boolean): HTMLElement[] {
   const out: HTMLElement[] = [];
-  doc.querySelectorAll('input, select, textarea').forEach((raw) => {
+  root.querySelectorAll('input, select, textarea').forEach((raw) => {
     if (!isEligibleControl(raw)) return;
     const el = raw as HTMLElement;
     if (visibilityCheck && typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return;
@@ -134,12 +146,48 @@ function collectControls(doc: Document, visibilityCheck: boolean): HTMLElement[]
   return out;
 }
 
+function collectControls(doc: Document, visibilityCheck: boolean): HTMLElement[] {
+  const candidates = eligibleControls(doc, visibilityCheck);
+  // T30：.apply-form-date-now 裸 input 与真实 editor input 同存时只收 editor input（重复去重）；
+  // 去重在可见性过滤之后——可见裸 input 不被「不可见的 editor input」抑制
+  return candidates.filter((el) => !isDuplicateDateNowBareInput(el, candidates));
+}
+
+/**
+ * T30 日期重复去重：站点「带至今快捷」的通用日期控件（.apply-form-date-now，T29 校准）
+ * 同一 form-item 会渲染两个可见 input——外层 .apply-form-date-now__ipt 的裸 input（废节点）
+ * 与 .el-date-editor 内真实编辑器 input。裸 input（在 .apply-form-date-now 包装内、但不在
+ * .el-date-editor 内）与可用 editor input 同存时是重复废节点 → 抑制；同一日期包装内确无
+ * 可用 editor input（无 editor / editor input 被 disabled 等资格过滤）时保留裸 input
+ * （T29 兼容：input0 变体无 editor 祖先，裸控件即唯一可用目标）。
+ * 入参 candidates 已过 isEligibleControl（collectControls 语义下还过了可见性过滤），
+ * 「可用」由该前置过滤保证。editor input 的 .apply-form-date-now 包装必须与裸 input 的
+ * 是同一个（other.closest === wrapper），防嵌套日期包装（内层包装的 editor）误抑制外层裸 input。
+ */
+function isDuplicateDateNowBareInput(el: HTMLElement, candidates: HTMLElement[]): boolean {
+  try {
+    if (closestMatches(el, '.el-date-editor')) return false; // 真实 editor input 不抑制
+    const wrapper = el.closest('.apply-form-date-now');
+    if (!wrapper) return false; // 不在日期包装内，与本规则无关
+    // 同一日期包装内存在真实 editor input → 裸 input 重复
+    return candidates.some((other) => {
+      if (other === el) return false;
+      if (other.closest('.apply-form-date-now') !== wrapper) return false; // 防嵌套包装误抑制
+      const editor = other.closest('.el-date-editor');
+      return editor !== null && wrapper.contains(editor);
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** T30：资格过滤 + 日期重复去重后的控件计数（不做可见性判定——jsdom 无布局，语义同旧实现）。
+ *  重复组发现（§2.6）与 resolveLabel 规则 2b 的「行内控件数」共用此口径：
+ *  .apply-form-date-now 双 input 行只数真实 editor input，唯一真实控件获得行 label
+ *  （否则 label 退化为 placeholder，真站场景在工作卡误匹配 internship.end_date）。 */
 function countEligibleControls(container: Element): number {
-  let n = 0;
-  container.querySelectorAll('input, select, textarea').forEach((raw) => {
-    if (isEligibleControl(raw)) n += 1;
-  });
-  return n;
+  const candidates = eligibleControls(container, false);
+  return candidates.filter((el) => !isDuplicateDateNowBareInput(el, candidates)).length;
 }
 
 // ---------------------------------------------------------------------------
@@ -390,9 +438,12 @@ function resolveLabel(doc: Document, el: HTMLElement): LabelResult {
   const th = tableThLabel(el);
   if (th) return th;
   // 2b. Element Plus 表单项标签（真站校准 2026-11-02：智联 label[for] 带 id 但 input 无 id，
-  //     label-for 断链退化到 placeholder「请按照要求填写」；行内只有一个控件时才启用，避免单标签多控件误归）
+  //     label-for 断链退化到 placeholder「请按照要求填写」；行内只有一个控件时才启用，避免单标签多控件误归。
+  //     T30：控件数走 countEligibleControls 口径（资格过滤 + 日期重复去重，无可见性语义）——
+  //     .apply-form-date-now 双 input 行只数真实 editor input，唯一真实控件获得行 label；
+  //     否则 label 退化为 placeholder「请选择您实习单位的离职时间」，在工作卡误匹配 internship.end_date）
   const formItem = el.closest('.el-form-item');
-  if (formItem && formItem.querySelectorAll('input, textarea, select').length === 1) {
+  if (formItem && countEligibleControls(formItem) === 1) {
     const itemLabel = formItem.querySelector('.el-form-item__label');
     const text = itemLabel ? cleanLabel(itemLabel.textContent ?? '') : '';
     if (text) return { text, source: 'form-item-label', el: itemLabel };

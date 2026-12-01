@@ -60,6 +60,32 @@
   overflow: hidden;
 }
 
+/* 顶部高度拖拽把手（2026-11-30 用户需求：面板上下长度可调） */
+.ar-resize-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.ar-resize-grip {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: #e5e6eb;
+}
+
+.ar-resize-handle:hover .ar-resize-grip,
+.ar-resize-handle:active .ar-resize-grip {
+  background: #165dff;
+}
+
 .ar-head {
   display: flex;
   align-items: center;
@@ -154,6 +180,112 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ar-autonomous {
+  /* 2026-11-30 收紧为自然高度：不再弹性占满（此前拉伸导致折叠时两个展板间出现大片空白）；
+     内容超高时自身收缩并滚动 */
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 8px 12px;
+  color: #4e5969;
+}
+
+.ar-autonomous-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ar-guided-steps {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+  color: #86909c;
+}
+
+.ar-guided-steps [aria-current='step'] {
+  color: #165dff;
+  font-weight: 600;
+}
+
+/* ---------- 折叠展板统一卡片样式（2026-11-30 用户反馈：两块展板一致、与上方内容隔开、互不覆盖） ----------
+   .ar-autonomous-details（阻塞/处理说明）与 .ar-diagnostics（解析与执行详情）共用同一套展板外观：
+   卡片边框 + 灰底标题条 + 展开时内容区内部滚动。 */
+
+.ar-diagnostics {
+  /* 折叠时只占标题条高度；展开后弹性占满面板剩余空间、内容内部滚动 */
+  flex: 0 0 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  margin: 8px 12px 10px;
+  border: 1px solid #e5e6eb;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.ar-diagnostics[open] {
+  flex: 1 1 auto;
+}
+
+.ar-diagnostics > summary,
+.ar-autonomous-details > summary {
+  padding: 7px 10px;
+  cursor: pointer;
+  font-weight: 500;
+  color: #4e5969;
+  background: #f7f8fa;
+  border-radius: 8px;
+  user-select: none;
+  line-height: 1.5;
+}
+
+.ar-diagnostics[open] > summary,
+.ar-autonomous-details[open] > summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-bottom: 1px solid #f0f1f3;
+  border-radius: 8px 8px 0 0;
+}
+
+.ar-autonomous-actions .ar-btn {
+  flex: 0 0 auto;
+  align-self: flex-start;
+}
+
+.ar-autonomous-status {
+  margin: 6px 0;
+  max-height: 72px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.ar-autonomous-details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  margin-top: 8px;
+  border: 1px solid #e5e6eb;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.ar-autonomous-details ul {
+  max-height: 40vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  margin: 6px 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
 }
 
 .ar-stats {

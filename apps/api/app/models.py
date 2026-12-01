@@ -35,7 +35,8 @@ class ExtensionAuthorization(Base):
     __tablename__ = "extension_authorizations"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # start 匿名创建（未登录也可发起）；approve 时绑定当前会话用户
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
     state_hash: Mapped[str] = mapped_column(String(64))
     code_challenge: Mapped[str] = mapped_column(String(64))  # S256：BASE64URL(SHA256(verifier))
     code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 批准后写入

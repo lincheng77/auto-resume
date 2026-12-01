@@ -115,6 +115,8 @@ from app.catalog import load_catalog  # noqa: E402
 from app.schemas.fill import ControlMeta, CurrentValue, ResolveField  # noqa: E402
 from app.services.resolver import matching  # noqa: E402
 from app.services.resolver import pipeline  # noqa: E402
+from app.services.resolver import deriving  # noqa: E402
+from app.services.resolver.deriving import derive  # noqa: E402
 
 results: list[tuple[str, bool, str]] = []
 
@@ -306,7 +308,7 @@ class _G:
 
 g_edu = _G("g1", ["education"])
 scopes1 = pipeline._group_match_scopes(
-    types.SimpleNamespace(groups=[g_edu], fields=[f_start]), {"g1": "work"}  # 票选 work 也应被压过
+    types.SimpleNamespace(section_scope=None, groups=[g_edu], fields=[f_start]), {"g1": "work"}  # 票选 work 也应被压过
 )
 item1 = _build(f_start, MC_MAIN, scopes1)
 check("C1 ① status resolved", (item1.status, item1.source.field_key), ("resolved", "education.start_date"))
@@ -325,7 +327,7 @@ check("C2 ② 无组上下文仍 ambiguous（候选 4 个）",
 check("C2 ② 原因提示用户选择", "需用户选择" in (item2.reason or ""), True)
 
 # C3 ③ 端到端 votes 路径：组未给 section_candidates，先学校命中 → 票选 education
-req3 = types.SimpleNamespace(groups=[_G("g1", [])], fields=[f_school, f_start])
+req3 = types.SimpleNamespace(section_scope=None, groups=[_G("g1", [])], fields=[f_school, f_start])
 matches3 = {f.field_id: matching.match_field(f, MC_MAIN) for f in req3.fields}
 votes3 = pipeline._group_section_votes(req3.fields, matches3)
 scopes3 = pipeline._group_match_scopes(req3, votes3)
@@ -343,7 +345,7 @@ check("C3 ③ scopes 来源为票选", scopes3, {"g1": "education"})
 # 已拒 → missing（如实注明）。T27c 后 work/internship 互为登记兄弟对（命中放行/让位），
 # 「区段外全拒」防护语义改锁在未登记区段对上（T18b-① 防串数据本体不受 T27c 影响）
 scopes4 = pipeline._group_match_scopes(
-    types.SimpleNamespace(groups=[_G("g1", ["project"])], fields=[f_start]), {}
+    types.SimpleNamespace(section_scope=None, groups=[_G("g1", ["project"])], fields=[f_start]), {}
 )
 item4 = _build(f_start, MC_NO_PROJECT_ALIAS, scopes4)
 check("C4 ④ 区段外全拒 → missing（无 missing_field_key，不误导补录）",
@@ -384,7 +386,7 @@ check("C4 ⑥-b 放行存活：scope 无命中 → internship.start_date resolve
       ("resolved", "internship.start_date", "rec-intern-1"))
 
 # C5 优先级：section_candidates 唯一 > 票选（票选 education，组声明 work）
-req5 = types.SimpleNamespace(groups=[_G("g1", ["work"])], fields=[f_school, f_start])
+req5 = types.SimpleNamespace(section_scope=None, groups=[_G("g1", ["work"])], fields=[f_school, f_start])
 votes5 = pipeline._group_section_votes(req5.fields, {f.field_id: matching.match_field(f, MC_MAIN) for f in req5.fields})
 scopes5 = pipeline._group_match_scopes(req5, votes5)
 item5 = _build(f_start, MC_MAIN, scopes5)
@@ -393,7 +395,7 @@ check("C5 section_candidates 唯一优先于票选 → work.start_date",
       ("work", "resolved", "work.start_date"))
 
 # C6 未声明的 group_id 退回票选（与 P2.3 votes 消解口径一致）
-req6 = types.SimpleNamespace(groups=[], fields=[f_school, f_start])
+req6 = types.SimpleNamespace(section_scope=None, groups=[], fields=[f_school, f_start])
 votes6 = pipeline._group_section_votes(req6.fields, {f.field_id: matching.match_field(f, MC_MAIN) for f in req6.fields})
 scopes6 = pipeline._group_match_scopes(req6, votes6)
 item6 = _build(f_start, MC_MAIN, scopes6)
@@ -403,7 +405,7 @@ check("C6 未声明 group 退回票选 → education.start_date",
 
 # C7 section_candidates 多值且无票选 → scope None → ambiguous
 scopes7 = pipeline._group_match_scopes(
-    types.SimpleNamespace(groups=[_G("g1", ["education", "work"])], fields=[f_start]), {}
+    types.SimpleNamespace(section_scope=None, groups=[_G("g1", ["education", "work"])], fields=[f_start]), {}
 )
 item7 = _build(f_start, MC_MAIN, scopes7)
 check("C7 section_candidates 非唯一且无票选 → ambiguous",
@@ -448,7 +450,7 @@ check("D5 真实目录 scope=basics：section_scope_reject",
 # D6 真实目录端到端 votes 路径（学校字段先命中教育区段）
 f_rschool = make_field("fr-school", "学校名称", "g1")
 f_rstart = make_field("fr-start", "开始时间", "g1")
-req_d = types.SimpleNamespace(groups=[_G("g1", [])], fields=[f_rschool, f_rstart])
+req_d = types.SimpleNamespace(section_scope=None, groups=[_G("g1", [])], fields=[f_rschool, f_rstart])
 votes_d = pipeline._group_section_votes(req_d.fields, {f.field_id: matching.match_field(f, REAL) for f in req_d.fields})
 scopes_d = pipeline._group_match_scopes(req_d, votes_d)
 item_d = _build(f_rstart, REAL, scopes_d)
@@ -606,6 +608,7 @@ try:
         schema_version=1,
         request_id="req-t18c-20261108",
         profile_id="p1",
+        section_scope=None,
         adapter=types.SimpleNamespace(id="generic", version="1"),
         page=types.SimpleNamespace(host_hint="xiaoyuan.zhaopin.com", document_id="doc-1", form_revision="rev-1",
                                    application_context=None),
@@ -693,7 +696,532 @@ check("F-e _CROSS_SECTION_ALLOW 规模锁定：skills 一例 + work↔internship
       dict(pipeline._CROSS_SECTION_ALLOW),
       {"skills": frozenset({"basics.hobbies"}),
        "work": frozenset(_SIB[("work", "internship")].values()),
-       "internship": frozenset(_SIB[("internship", "work")].values())})
+       "internship": frozenset(_SIB[("internship", "work")].values()),
+       # T38（2026-11-30）：个人信息页 scope=basics 放行 degree_cert_date 投影单键
+       "basics": frozenset({"education.degree_cert_date"})})
+
+# ===========================================================================
+# Part G. 目录 1.3.12（2026-11-11 中国航空集团智联项目表单实测）：项目区段职务/简述
+# 别名补齐 + scope 保护。真站项目表单 label=项目名称/项目开始时间/项目结束时间/
+# 职务/项目简述；前三者已有映射，而「职务」此前只在 work/campus/social_practice
+# 有别名（project 区段内无候选 → section_scope_reject），「项目简述」完全无候选
+# （missing）。修复：project.project_role 增别名「职务」（1.3.12）、
+# project.project_description 增别名「项目简述」。防串护栏：目录别名本身不弱化
+# T18b-① 强约束——「职务」在各记录区段 scope 内各归各（project 组内绝不串用
+# work 记录的职位值）；「项目简述」与项目职责/项目成果语义分离（职责/成果不混淆）。
+# ===========================================================================
+
+# G-a 匹配层：scope=project 时「职务」→ project.project_role（section_scope/medium，
+#     胜者因剔除改变——无 scope 时该别名横跨 work/project/campus/social_practice）
+check("G-a 1.3.12 scope=project：「职务」命中 project.project_role",
+      matching.match_field(make_field("g12-a", "职务", control_type="text"),
+                           REAL, None, "project"),
+      ("project.project_role", "section_scope", "medium"))
+
+# G-b scope 保护（防污染工作区段）：scope=work 时「职务」仍命中 work.position，
+#     1.3.12 新增的 project.project_role 别名在区段过滤后被剔除，不改变既有判定
+check("G-b scope 保护：scope=work 时「职务」仍命中 work.position（不被 project 别名污染）",
+      matching.match_field(make_field("g12-b", "职务", control_type="text"),
+                           REAL, None, "work"),
+      ("work.position", "section_scope", "medium"))
+
+# G-b' 兄弟记录区段同理（campus/social_practice 各归各）
+check("G-b' scope 保护：scope=campus / social_practice 时「职务」各归各",
+      (matching.match_field(make_field("g12-b2", "职务", control_type="text"),
+                            REAL, None, "campus"),
+       matching.match_field(make_field("g12-b3", "职务", control_type="text"),
+                            REAL, None, "social_practice")),
+      (("campus.position", "section_scope", "medium"),
+       ("social_practice.practice_role", "section_scope", "medium")))
+
+# G-c 无 scope 回归保护：「职务」跨区段歧义维持 ambiguous（四个候选，目录序）
+check("G-c 无 scope：「职务」ambiguous（候选含 project.project_role 且横跨四区段）",
+      matching.collect_candidates(make_field("g12-c", "职务", control_type="text"), REAL),
+      ["work.position", "project.project_role", "campus.position",
+       "social_practice.practice_role"])
+check("G-c' 无 scope：「职务」判定仍为 ambiguous",
+      matching.match_field(make_field("g12-c2", "职务", control_type="text"), REAL),
+      (None, "ambiguous", ""))
+
+# G-d 匹配层：「项目简述」→ project.project_description（alias/high；无 scope 亦唯一）
+check("G-d 1.3.12 scope=project：「项目简述」命中 project.project_description",
+      matching.match_field(make_field("g12-d", "项目简述", control_type="textarea"),
+                           REAL, None, "project"),
+      ("project.project_description", "alias", "high"))
+check("G-d' 无 scope：「项目简述」唯一命中（alias/high）",
+      matching.match_field(make_field("g12-d2", "项目简述", control_type="textarea"), REAL),
+      ("project.project_description", "alias", "high"))
+
+# G-e 语义分离（职责/成果不混淆）：「项目职责」→ responsibilities、「项目成果」→
+#     achievements，与「项目简述」→ project_description 互不串；scope=work 时
+#     「项目简述」区段外全拒（project 别名不外溢）
+check("G-e 语义分离：「项目职责」→ project.responsibilities",
+      matching.match_field(make_field("g12-e1", "项目职责", control_type="textarea"),
+                           REAL, None, "project"),
+      ("project.responsibilities", "alias", "high"))
+check("G-e' 语义分离：「项目成果」→ project.achievements",
+      matching.match_field(make_field("g12-e2", "项目成果", control_type="textarea"),
+                           REAL, None, "project"),
+      ("project.achievements", "alias", "high"))
+check("G-e'' scope 保护：scope=work 时「项目简述」→ section_scope_reject",
+      matching.match_field(make_field("g12-e3", "项目简述", control_type="textarea"),
+                           REAL, None, "work"),
+      (None, "section_scope_reject", ""))
+
+# G-f 目录别名清单锁定（版本纪律）：两条新别名的宿主与全文唯一性——「职务」恰为
+#     四个记录区段 position/role 字段共享，「项目简述」仅属 project.project_description
+def _alias_keys(cat, alias):
+    return [f["key"] for s in cat["sections"] for f in s["fields"] if alias in (f.get("aliases") or [])]
+
+check("G-f 别名「职务」宿主锁定（恰四区段，含 1.3.12 project.project_role）",
+      _alias_keys(REAL, "职务"),
+      ["work.position", "project.project_role", "campus.position",
+       "social_practice.practice_role"])
+check("G-f' 别名「项目简述」宿主唯一（project.project_description）",
+      _alias_keys(REAL, "项目简述"),
+      ["project.project_description"])
+check("G-f'' 目录版本（1.3.12 批引入，当前 1.3.20）", load_catalog()["catalog_version"], "1.3.20")
+
+# G-g 端到端：project 组「职务」取值来自 project 记录的角色值，绝不串用 work 记录
+#     的职位值（scope 强约束的价值所在——同名别名跨区段取值隔离）
+_PROJECT_REC = types.SimpleNamespace(
+    id="rec-proj-1", profile_id="p1", section="project", sort_order=0,
+    content_json={"project.project_name": "统一支付平台",
+                  "project.start_date": "2023-03-01",
+                  "project.end_date": "2024-05-31",
+                  "project.project_role": "前端负责人",
+                  "project.project_description": "负责支付前端重构"},
+)
+_WORK_POS_REC2 = types.SimpleNamespace(
+    id="rec-work-2", profile_id="p1", section="work", sort_order=0,
+    content_json={"work.position": "Java全栈开发工程师"},
+)
+_proj_item = pipeline._build_result(
+    make_field("g12-g", "职务", group_id="g-proj", control_type="text"),
+    REAL, _by_key(REAL), PROFILE, [_PROJECT_REC, _WORK_POS_REC2],
+    {"g-proj": "project"}, {}, None,
+)
+check("G-g 端到端 scope=project：「职务」resolved project.project_role",
+      (_proj_item.status, _proj_item.source.field_key),
+      ("resolved", "project.project_role"))
+check("G-g' 值取自 project 记录（不串 work 职位值）",
+      (_proj_item.source.record_id, _proj_item.value.value),
+      ("rec-proj-1", "前端负责人"))
+check("G-g'' match_method 映射协议枚举 alias（section_scope 内部标记）",
+      (_proj_item.source.match_method, _proj_item.confidence), ("alias", "medium"))
+
+# G-h 真站五 label 全景回归（中国航空集团智联项目表单）：前三原有映射不回归 +
+#     两条新映射生效（scope=project 组上下文）
+_real_labels = [
+    ("项目名称", "project.project_name"),
+    ("项目开始时间", "project.start_date"),
+    ("项目结束时间", "project.end_date"),
+    ("职务", "project.project_role"),
+    ("项目简述", "project.project_description"),
+]
+for _i, (_lbl, _key) in enumerate(_real_labels):
+    _it = pipeline._build_result(
+        make_field(f"g12-h{_i}", _lbl, group_id="g-proj",
+                   control_type="textarea" if _key == "project.project_description" else "text"),
+        REAL, _by_key(REAL), PROFILE, [_PROJECT_REC], {"g-proj": "project"}, {}, None,
+    )
+    check(f"G-h 真站 label「{_lbl}」→ {_key} resolved",
+          (_it.status, _it.source.field_key), ("resolved", _key))
+
+# ===========================================================================
+# Part H. 目录 1.3.13（2026-11-11 语言能力分区嵌套表单实测）：语言区段别名补齐
+# + scope 隔离。真站语言表单 label=语种/获得证书/等级/分数：语种本就命中
+# language.language（label 精确），「获得证书」「等级/分数」全目录无候选（missing）。
+# 修复：language.exam_type 增别名「获得证书」（语言证书即考试类型：CET-4/CET-6/…
+# 枚举本就是证书名）；language.total_score 增别名「等级/分数」（混合 label 按
+# T33 契约映射分数侧——档案取值为数值成绩时填 total_score，等级语义（合格/优秀）
+# 无对应目录字段，不得硬映射，真站若出现等级单选由填写侧值转换兜底/要求确认）。
+# 隔离护栏：certificates 区段的 证书等级/成绩/资格证书 与语言区段互不串
+# （scope=certificates 时两条新别名均被强约束拒绝）。
+# 注意：本批测试一律用合成值（TOEFL/110 等），不得放入真实个人资料。
+# ===========================================================================
+
+# H-a 匹配层：scope=language 时「获得证书」→ language.exam_type（alias/high，
+#     区内唯一；证书名证据与考试类型证据同源）
+check("H-a 1.3.13 scope=language：「获得证书」命中 language.exam_type",
+      matching.match_field(make_field("h13-a", "获得证书", control_type="text"),
+                           REAL, None, "language"),
+      ("language.exam_type", "alias", "high"))
+
+# H-b 无 scope 回归保护：「获得证书」全目录唯一命中（不涉跨区段歧义）
+check("H-b 无 scope：「获得证书」唯一命中 language.exam_type",
+      matching.match_field(make_field("h13-b", "获得证书", control_type="text"), REAL),
+      ("language.exam_type", "alias", "high"))
+
+# H-c scope 隔离（防污染证书区段）：scope=certificates 时「获得证书」区段内无候选
+#     （certificates.certificate_name 别名是「资格证书」，label 是「证书名称」）→ 强约束拒绝
+check("H-c scope 隔离：scope=certificates 时「获得证书」→ section_scope_reject",
+      matching.match_field(make_field("h13-c", "获得证书", control_type="text"),
+                           REAL, None, "certificates"),
+      (None, "section_scope_reject", ""))
+
+# H-d 匹配层：「等级/分数」→ language.total_score（alias/high；scope=language 与
+#     无 scope 同层唯一，混合 label 不引入歧义）
+check("H-d 1.3.13 scope=language：「等级/分数」命中 language.total_score",
+      matching.match_field(make_field("h13-d", "等级/分数", control_type="number"),
+                           REAL, None, "language"),
+      ("language.total_score", "alias", "high"))
+check("H-d' 无 scope：「等级/分数」唯一命中（alias/high）",
+      matching.match_field(make_field("h13-d2", "等级/分数", control_type="number"), REAL),
+      ("language.total_score", "alias", "high"))
+
+# H-e scope 隔离（防污染证书区段）：scope=certificates 时「等级/分数」区段内无候选
+#     （certificates.score label=成绩、certificates.level label=证书等级，均非全等）→ 拒绝
+check("H-e scope 隔离：scope=certificates 时「等级/分数」→ section_scope_reject",
+      matching.match_field(make_field("h13-e", "等级/分数", control_type="number"),
+                           REAL, None, "certificates"),
+      (None, "section_scope_reject", ""))
+
+# H-f 目录别名清单锁定（版本纪律）：两条新别名宿主唯一，且语言区段其余字段别名
+#     不受影响（version + language 批别名快照）
+check("H-f 别名「获得证书」宿主唯一（language.exam_type）",
+      _alias_keys(REAL, "获得证书"), ["language.exam_type"])
+check("H-f' 别名「等级/分数」宿主唯一（language.total_score）",
+      _alias_keys(REAL, "等级/分数"), ["language.total_score"])
+check("H-f'' language 区段别名快照（防漂移）",
+      {f["key"]: f.get("aliases")
+       for s in REAL["sections"] if s["id"] == "language" for f in s["fields"]},
+      {"language.language": None,
+       "language.exam_type": ["获得证书"],
+       "language.total_score": ["等级/分数"],
+       "language.score_detail": ["听说读写分数"],
+       "language.obtain_date": ["考试时间"],
+       "language.certificate_no": None,
+       "language.remark": None})
+
+# H-g 端到端：language 组三个真站 label 全 resolved，值取自 language 记录
+#     （合成值 TOEFL/110，非真实资料）；等级/分数 的值类型为 number（total_score）
+_LANG_REC = types.SimpleNamespace(
+    id="rec-lang-1", profile_id="p1", section="language", sort_order=0,
+    content_json={"language.language": "英语",
+                  "language.exam_type": "TOEFL",
+                  "language.obtain_date": "2024-03-15",
+                  "language.total_score": 110},
+)
+_lang_labels = [
+    ("语种", "language.language", "英语"),
+    ("获得证书", "language.exam_type", "TOEFL"),
+    # number 字段经 converting 归一为待填字符串（_number_to_str），ValueOut.type 恒 string
+    ("等级/分数", "language.total_score", "110"),
+]
+for _i, (_lbl, _key, _val) in enumerate(_lang_labels):
+    _it = pipeline._build_result(
+        make_field(f"h13-g{_i}", _lbl, group_id="g-lang", control_type="text"),
+        REAL, _by_key(REAL), PROFILE, [_LANG_REC], {"g-lang": "language"}, {}, None,
+    )
+    check(f"H-g 端到端 scope=language：「{_lbl}」→ {_key} resolved",
+          (_it.status, _it.source.field_key), ("resolved", _key))
+    check(f"H-g' 「{_lbl}」值类型/取值（合成值）",
+          (_it.value.type, _it.value.value), ("string", _val))
+
+# H-h 语义分离回归：语言单项分数（score_detail）与总分不混淆——label「听说读写分数」
+#     照旧命中 score_detail；「总分」label 命中 total_score（原有隐式 label 不回归）
+check("H-h 语义分离：「听说读写分数」→ language.score_detail",
+      matching.match_field(make_field("h13-h", "听说读写分数", control_type="text"),
+                           REAL, None, "language"),
+      ("language.score_detail", "alias", "high"))
+check("H-h' label「总分」→ language.total_score",
+      matching.match_field(make_field("h13-h2", "总分", control_type="number"),
+                           REAL, None, "language"),
+      ("language.total_score", "alias", "high"))
+
+# ===========================================================================
+# Part I. 目录 1.3.14（2026-11-11 家庭首闸门真站实测）：family 区段「请选择主要
+# 家庭成员」别名补齐 + scope 拒绝回归。真站家庭分区首闸门为 panel_select、
+# label=「请选择主要家庭成员」，此前全目录无候选（missing）；修复：family.relation
+# （label 与本人关系，enum 父亲/母亲/…，aliases 原有「关系」）增精确别名
+# 「请选择主要家庭成员」。端到端覆盖合成父亲/母亲两条绑定记录（bound map 消费
+# _effective_bound_records 口径）：默认记录取首条、绑定记录按 group_id 取值，
+# 证明关系值随绑定记录走（父亲组填父亲、母亲组填母亲，不串记录）。全部合成值。
+# ===========================================================================
+
+# I-a 匹配层：scope=family（panel_select 闸门）→ family.relation（alias/high）
+check("I-a 1.3.14 scope=family：「请选择主要家庭成员」命中 family.relation",
+      matching.match_field(make_field("i14-a", "请选择主要家庭成员", control_type="panel_select"),
+                           REAL, None, "family"),
+      ("family.relation", "alias", "high"))
+
+# I-a' 无 scope 回归保护：全目录唯一命中（不涉跨区段歧义）
+check("I-a' 无 scope：「请选择主要家庭成员」唯一命中 family.relation",
+      matching.match_field(make_field("i14-a2", "请选择主要家庭成员", control_type="panel_select"), REAL),
+      ("family.relation", "alias", "high"))
+
+# I-b scope 拒绝回归（family 别名不外溢）：scope=work / scope=education 区段内无候选
+check("I-b scope 拒绝：scope=work 时「请选择主要家庭成员」→ section_scope_reject",
+      matching.match_field(make_field("i14-b", "请选择主要家庭成员", control_type="panel_select"),
+                           REAL, None, "work"),
+      (None, "section_scope_reject", ""))
+check("I-b' scope 拒绝：scope=education → section_scope_reject",
+      matching.match_field(make_field("i14-b2", "请选择主要家庭成员", control_type="panel_select"),
+                           REAL, None, "education"),
+      (None, "section_scope_reject", ""))
+
+# I-c 原有命中路径不回归：label「与本人关系」与别名「关系」照旧命中 family.relation
+check("I-c label「与本人关系」→ family.relation（不回归）",
+      matching.match_field(make_field("i14-c", "与本人关系", control_type="panel_select"),
+                           REAL, None, "family"),
+      ("family.relation", "alias", "high"))
+check("I-c' 原别名「关系」→ family.relation（不回归）",
+      matching.match_field(make_field("i14-c2", "关系", control_type="panel_select"),
+                           REAL, None, "family"),
+      ("family.relation", "alias", "high"))
+
+# I-d 目录别名清单锁定（版本纪律）：新别名宿主唯一 + family.relation 别名快照
+check("I-d 别名「请选择主要家庭成员」宿主唯一（family.relation）",
+      _alias_keys(REAL, "请选择主要家庭成员"), ["family.relation"])
+check("I-d' family.relation 别名快照（防漂移）",
+      [f.get("aliases") for s in REAL["sections"] if s["id"] == "family"
+       for f in s["fields"] if f["key"] == "family.relation"],
+      [["关系", "请选择主要家庭成员"]])
+
+# I-e 端到端（合成父亲/母亲绑定记录）：panel_select 闸门字段随绑定记录取值
+_FATHER_REC = types.SimpleNamespace(
+    id="rec-fam-1", profile_id="p1", section="family", sort_order=0,
+    content_json={"family.relation": "父亲", "family.member_name": "张远山",
+                  "family.birth_date": "1962-04-11"},
+)
+_MOTHER_REC = types.SimpleNamespace(
+    id="rec-fam-2", profile_id="p1", section="family", sort_order=1,
+    content_json={"family.relation": "母亲", "family.member_name": "张远海",
+                  "family.birth_date": "1965-09-23"},
+)
+# ① 默认记录路径（无绑定）：默认取该区段首条（父亲）→ 父亲
+_gate_default = pipeline._build_result(
+    make_field("i14-e1", "请选择主要家庭成员", group_id="g-fam", control_type="panel_select"),
+    REAL, _by_key(REAL), PROFILE, [_FATHER_REC, _MOTHER_REC], {"g-fam": "family"}, {}, None,
+)
+check("I-e ① 默认记录：闸门 resolved family.relation",
+      (_gate_default.status, _gate_default.source.field_key), ("resolved", "family.relation"))
+check("I-e ① 值取自首条 family 记录（父亲）",
+      (_gate_default.source.record_id, _gate_default.value.value), ("rec-fam-1", "父亲"))
+# ② 绑定母亲记录路径：bound map 按 group_id 取母亲 → 母亲（不串父亲值）
+_gate_bound = pipeline._build_result(
+    make_field("i14-e2", "请选择主要家庭成员", group_id="g-mother", control_type="panel_select"),
+    REAL, _by_key(REAL), PROFILE, [_FATHER_REC, _MOTHER_REC],
+    {"g-mother": "family"}, {"g-mother": _MOTHER_REC}, None,
+)
+check("I-e ② 绑定母亲记录：闸门 resolved 且值=母亲",
+      (_gate_bound.status, _gate_bound.source.field_key,
+       _gate_bound.source.record_id, _gate_bound.value.value),
+      ("resolved", "family.relation", "rec-fam-2", "母亲"))
+# ③ 绑定父亲记录路径：与 ② 同目录同 scope，仅绑定不同 → 父亲
+_gate_bound2 = pipeline._build_result(
+    make_field("i14-e3", "请选择主要家庭成员", group_id="g-father", control_type="panel_select"),
+    REAL, _by_key(REAL), PROFILE, [_FATHER_REC, _MOTHER_REC],
+    {"g-father": "family"}, {"g-father": _FATHER_REC}, None,
+)
+check("I-e ③ 绑定父亲记录：值=父亲",
+      (_gate_bound2.source.record_id, _gate_bound2.value.value), ("rec-fam-1", "父亲"))
+
+# ===========================================================================
+# Part J. 目录 1.3.15（2026-11-11 中国航空集团智联家庭明细区实测）：家庭姓名 scope
+# 特例 + family.position「工作职务」别名。真站家庭分区选「父亲」后展开明细 label=
+# 姓名/工作单位/工作部门/工作职务：姓名此前命中 basics.full_name（T24b 豁免兜底
+# 抢占，本人姓名有串入家庭字段风险，T35 现场已拦住未写入）；工作部门档案无对应
+# 字段，如实 missing 不编造。修复（契约裁定）：目录 1.3.15 两副本加
+# family.member_name 精确别名「姓名」、family.position 精确别名「工作职务」；
+# matching._scoped_tiers 仅加 family 特例——section_scope=="family" 且全部 tiers
+# 存在 family.member_name 候选时，文本层剔除 basics.full_name（仅这对姓名键，
+# key_candidates 层不剔——用户显式选择豁免契约不变）。全部合成值，不用真实资料。
+# ===========================================================================
+
+# J-a 版本纪律：1.3.15 两条新别名宿主唯一 + 无 scope「姓名」仍本人（basics.full_name，
+#     label 层精确命中优先于别名层——个人表单行为完全不回归）
+check("J-a 目录版本 1.3.20", load_catalog()["catalog_version"], "1.3.20")
+check("J-a' 别名「姓名」宿主唯一（family.member_name）",
+      _alias_keys(REAL, "姓名"), ["family.member_name"])
+check("J-a'' 别名「工作职务」宿主唯一（family.position）",
+      _alias_keys(REAL, "工作职务"), ["family.position"])
+check("J-a''' 无 scope：「姓名」仍命中 basics.full_name（本人，alias/high）",
+      matching.match_field(make_field("j15-a", "姓名", control_type="text"), REAL),
+      ("basics.full_name", "alias", "high"))
+
+# J-b 匹配层（动机场景）：scope=family 时「姓名」→ family.member_name
+#     （basics.full_name 文本层让位剔除 → 别名层 family 候选以 section_scope/medium 胜出）
+check("J-b scope=family：「姓名」命中 family.member_name（section_scope/medium）",
+      matching.match_field(make_field("j15-b", "姓名", control_type="text"), REAL, None, "family"),
+      ("family.member_name", "section_scope", "medium"))
+
+# J-c 混合个人区不回退（T24b 豁免保持）：scope=education（杂票场景）时「姓名」仍本人
+check("J-c T24b 不回退：scope=education「姓名」仍 basics.full_name（alias/high）",
+      matching.match_field(make_field("j15-c", "姓名", control_type="text"), REAL, None, "education"),
+      ("basics.full_name", "alias", "high"))
+
+# J-d key_candidates 显式选择契约不变：scope=family + key_candidates=[basics.full_name]
+#     → exact_key 照旧（组上下文无权否决用户显式选择）
+_kc_field = make_field("j15-d", "姓名", control_type="text")
+_kc_field.key_candidates = ["basics.full_name"]
+check("J-d key 层豁免：scope=family 显式 key_candidates=[basics.full_name] 照旧 exact_key",
+      matching.match_field(_kc_field, REAL, None, "family"),
+      ("basics.full_name", "exact_key", "high"))
+
+# J-e 真站五 label 全景（scope=family）：姓名/工作单位/工作职务 resolved + 工作部门如实
+#     missing（全目录无候选，档案无不编造；工作单位/关复归原有 section_scope 路径）
+check("J-e scope=family：「工作职务」命中 family.position（alias/high）",
+      matching.match_field(make_field("j15-e1", "工作职务", control_type="text"), REAL, None, "family"),
+      ("family.position", "alias", "high"))
+check("J-e' 无 scope：「工作职务」唯一命中 family.position（alias/high）",
+      matching.match_field(make_field("j15-e2", "工作职务", control_type="text"), REAL),
+      ("family.position", "alias", "high"))
+check("J-e'' scope=family：「工作单位」照旧 family.employer（section_scope/medium）",
+      matching.match_field(make_field("j15-e3", "工作单位", control_type="text"), REAL, None, "family"),
+      ("family.employer", "section_scope", "medium"))
+check("J-e''' scope=family：「工作部门」无候选 → missing（档案无不编造）",
+      matching.match_field(make_field("j15-e4", "工作部门", control_type="text"), REAL, None, "family"),
+      (None, "", ""))
+
+# J-f 槽位前缀路径不回归：scope=family「父亲姓名」照旧走 T14/T17 槽位（新别名不与槽竞争）
+check("J-f scope=family：「父亲姓名」照旧槽位 family.member_name:slot:f_父亲",
+      matching.match_field(make_field("j15-f", "父亲姓名", control_type="text"), REAL, None, "family")[0],
+      "family.member_name:slot:f_父亲")
+
+# J-g 端到端（合成父母绑定记录）：家庭组「姓名」随绑定记录取值——父/母各取各的，
+#     绝不取 basics_json 的本人姓名；默认（无绑定）取区段首条。合成值，非真实资料。
+_PROFILE_SYNTH = types.SimpleNamespace(
+    id="p1", user_id="u1", revision=7,
+    basics_json={"basics.full_name": "张启明", "basics.gender": "男", "basics.ethnicity": "汉族"},
+    intention_json={},
+)
+_FATHER_REC2 = types.SimpleNamespace(
+    id="rec-fam-1", profile_id="p1", section="family", sort_order=0,
+    content_json={"family.relation": "父亲", "family.member_name": "张远山",
+                  "family.employer": "某机械厂", "family.position": "钳工"},
+)
+_MOTHER_REC2 = types.SimpleNamespace(
+    id="rec-fam-2", profile_id="p1", section="family", sort_order=1,
+    content_json={"family.relation": "母亲", "family.member_name": "张远海",
+                  "family.employer": "某纺织厂", "family.position": "挡车工"},
+)
+_name_father = pipeline._build_result(
+    make_field("j15-g1", "姓名", group_id="g-father", control_type="text"),
+    REAL, _by_key(REAL), _PROFILE_SYNTH, [_FATHER_REC2, _MOTHER_REC2],
+    {"g-father": "family"}, {"g-father": _FATHER_REC2}, None,
+)
+check("J-g 绑定父亲：「姓名」resolved family.member_name",
+      (_name_father.status, _name_father.source.field_key), ("resolved", "family.member_name"))
+check("J-g' 绑定父亲：值=父亲姓名（不串本人 basics.full_name）",
+      (_name_father.source.record_id, _name_father.value.value), ("rec-fam-1", "张远山"))
+check("J-g'' match_method 映射协议枚举 alias、中置信、消解原因写入",
+      (_name_father.source.match_method, _name_father.confidence,
+       "组内上下文消解" in (_name_father.source.reason or "")),
+      ("alias", "medium", True))
+_name_mother = pipeline._build_result(
+    make_field("j15-g2", "姓名", group_id="g-mother", control_type="text"),
+    REAL, _by_key(REAL), _PROFILE_SYNTH, [_FATHER_REC2, _MOTHER_REC2],
+    {"g-mother": "family"}, {"g-mother": _MOTHER_REC2}, None,
+)
+check("J-g''' 绑定母亲：值=母亲姓名（rec-fam-2）",
+      (_name_mother.status, _name_mother.source.record_id, _name_mother.value.value),
+      ("resolved", "rec-fam-2", "张远海"))
+_name_default = pipeline._build_result(
+    make_field("j15-g3", "姓名", group_id="g-fam", control_type="text"),
+    REAL, _by_key(REAL), _PROFILE_SYNTH, [_FATHER_REC2, _MOTHER_REC2],
+    {"g-fam": "family"}, {}, None,
+)
+check("J-g'''' 无绑定默认记录：值=首条 family 记录（父亲）",
+      (_name_default.source.record_id, _name_default.value.value), ("rec-fam-1", "张远山"))
+
+# J-g5 工作职务端到端：值取自绑定 family 记录的职务（合成「钳工」），工作单位照旧
+_pos_fam = pipeline._build_result(
+    make_field("j15-g5", "工作职务", group_id="g-father", control_type="text"),
+    REAL, _by_key(REAL), _PROFILE_SYNTH, [_FATHER_REC2, _MOTHER_REC2],
+    {"g-father": "family"}, {"g-father": _FATHER_REC2}, None,
+)
+check("J-g5 绑定父亲：「工作职务」resolved family.position 值=钳工",
+      (_pos_fam.status, _pos_fam.source.field_key, _pos_fam.value.value),
+      ("resolved", "family.position", "钳工"))
+
+# J-h 混合个人区端到端（T24b 回归）：个人信息组杂票 scope=education，姓名/性别/民族
+#     仍从 basics_json 取本人合成值，不被记录区段吞掉
+_mixed_req = types.SimpleNamespace(section_scope=None, groups=[_G("g-personal", [])], fields=[
+    make_field("j15-h0", "姓名", "g-personal", "text"),
+    make_field("j15-h1", "性别", "g-personal", "text"),
+    make_field("j15-h2", "民族", "g-personal", "text"),
+    make_field("j15-h3", "学校名称", "g-personal", "text"),  # 唯一记录区段票 → education
+])
+_mixed_pass1 = {f.field_id: matching.match_field(f, REAL) for f in _mixed_req.fields}
+_mixed_votes = pipeline._group_section_votes(_mixed_req.fields, _mixed_pass1)
+_mixed_scopes = pipeline._group_match_scopes(_mixed_req, _mixed_votes)
+check("J-h 杂票 scope=education（basics 不计票口径不变）", _mixed_scopes, {"g-personal": "education"})
+for _i, (_lbl, _key, _val) in enumerate([
+        ("姓名", "basics.full_name", "张启明"),
+        ("性别", "basics.gender", "男"),
+        ("民族", "basics.ethnicity", "汉族")]):
+    _it = pipeline._build_result(
+        _mixed_req.fields[_i], REAL, _by_key(REAL), _PROFILE_SYNTH, RECORDS,
+        _mixed_scopes, {}, None,
+    )
+    check(f"J-h' 混合个人区「{_lbl}」仍 resolved {_key}（本人合成值）",
+          (_it.status, _it.source.field_key, _it.value.value), ("resolved", _key, _val))
+
+# ===========================================================================
+# Part T38. 页面级 section_scope（非组字段）+「毕业时间」消解 + basics 白名单（2026-11-30）
+# 银联 cid=10150073 个人信息页实测：目录里 basics.graduation_date 与 education.end_date
+# 的 label 都是「毕业时间」，无 scope 时同层命中 → ambiguous。插件大项识别出个人信息表单
+# 后随请求携带 section_scope=basics，非组字段匹配用它剔除区段外候选。
+# ===========================================================================
+
+# T38-1 回归根因：无 scope 时「毕业时间」仍 ambiguous（同层双 key）
+check("T38-1 无 scope：毕业时间 ambiguous",
+      matching.match_field(make_field("f1", "毕业时间"), REAL),
+      (None, "ambiguous", ""))
+
+# T38-2 页面级 scope=basics：education.end_date 被剔除 → basics.graduation_date 唯一命中
+check("T38-2 scope=basics：毕业时间 → basics.graduation_date（section_scope/medium）",
+      matching.match_field(make_field("f1", "毕业时间"), REAL, None, "basics"),
+      ("basics.graduation_date", "section_scope", "medium"))
+
+# T38-3 basics 白名单：education.degree_cert_date（预计取得毕业证、学位证时间——既验收的
+# 个人信息投影键，decision.ts projectionKeys 同键）不误杀
+# 该 label 本就是 degree_cert_date 的精确别名：白名单保留后原生命中照旧（alias/high，
+# 不走 section_scope 消解标记——胜者未因剔除改变，FIX-B 既有语义）
+check("T38-3 scope=basics 白名单放行 degree_cert_date（原生命中 alias/high）",
+      matching.match_field(make_field("f1", "预计取得毕业证、学位证时间"), REAL, None, "basics",
+                           frozenset({"education.degree_cert_date"})),
+      ("education.degree_cert_date", "alias", "high"))
+
+# T38-4 派生：在读最高记录的 end_date（预计取得毕业证时间口径）
+_REC_CURRENT = types.SimpleNamespace(
+    id="rec-edu-cur", profile_id="p1", section="education", sort_order=0,
+    content_json={
+        "education.school_name": "清华大学",
+        "education.education_status": "在读",
+        "education.education_level": "硕士研究生",
+        "education.end_date": "2027-06-30",
+    },
+)
+_REC_GRAD = types.SimpleNamespace(
+    id="rec-edu-grad", profile_id="p1", section="education", sort_order=1,
+    content_json={
+        "education.school_name": "某大学",
+        "education.education_status": "毕业",
+        "education.education_level": "本科",
+        "education.end_date": "2024-06-30",
+    },
+)
+check("T38-4 派生 graduation_date：在读最高记录 end_date",
+      deriving.derive("basics.graduation_date", PROFILE, [_REC_CURRENT, _REC_GRAD]),
+      "2027-06-30")
+check("T38-5 派生 graduation_date：无在读回退最高已毕业记录",
+      deriving.derive("basics.graduation_date", PROFILE, [_REC_GRAD]),
+      "2024-06-30")
+check("T38-6 派生 graduation_date：无教育记录 → None（不编造）",
+      deriving.derive("basics.graduation_date", PROFILE, []), None)
+
+# T38-7 页面级 scope 端到端（非组字段走 _build_result 的 page_scope 回退）：resolved basics
+_item_t38 = pipeline._build_result(
+    make_field("f-grad", "毕业时间"), REAL, _by_key(REAL), PROFILE, RECORDS, {}, {}, None,
+    page_scope="basics",
+)
+check("T38-7 端到端 page_scope=basics：毕业时间 resolved（消解原因注明表单区段）",
+      (_item_t38.status, _item_t38.source.field_key, _item_t38.source.match_method,
+       "表单" in _item_t38.source.reason),
+      ("resolved", "basics.graduation_date", "alias", True))
 
 # ---------- 汇总 ----------
 failed = [r for r in results if not r[1]]

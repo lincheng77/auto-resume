@@ -154,6 +154,16 @@ def derive(field_key: str, profile, records: list[ResumeRecord]):
             return content.get("education.school_name") or None
         return content.get("education.major") or None
 
+    if field_key == "basics.graduation_date":
+        # T38（2026-11-30 智联银联模板个人信息页「毕业时间」）：个人信息表单的毕业时间
+        # = 预计取得毕业证时间——在读最高记录的 education.end_date；无在读记录回退最高
+        # 已毕业记录（毕业口径，与 T25 毕业院校/专业同源）。无教育记录 → None（missing，
+        # 不编造）。目录 1.3.17 登记 derivation=derive_graduation_date_from_education。
+        record = _highest_current_record(records) or _highest_graduated_record(records)
+        if record is None:
+            return None
+        return (record.content_json or {}).get("education.end_date") or None
+
     if field_key == "education.has_makeup_exam":
         # T13（2026-11-06 智联真站「是否有补考情况」下拉 是/否）：目录无独立布尔事实，
         # 由同记录挂科数派生。record 取确定性默认记录（与 pipeline._default_record 同源）；

@@ -40,5 +40,6 @@ export const router = createRouter({
 router.beforeEach(async (to) => {
   if (to.path === '/login' || to.path === '/extension-auth') return true
   const ok = await checkAuth()
-  return ok ? true : { path: '/login' }
+  // 未登录跳登录页并带上回跳地址；登录成功后原路返回（如扩展授权页）
+  return ok ? true : { path: '/login', query: { redirect: to.fullPath } }
 })

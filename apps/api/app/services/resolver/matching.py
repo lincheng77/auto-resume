@@ -27,6 +27,16 @@ education/work/...，仅过滤首层会使组上下文消解对真实页面标�
   无命中则与无 scope 一致返回 (None, "", "")。
 section_scope 为 None 时行为完全不变。
 
+T37（2026-11-11 中国航空集团智联家庭明细区实测，契约裁定）：family scope 姓名特例——
+目录 1.3.15 给 family.member_name 加精确别名「姓名」后，真站家庭展开的裸「姓名」在
+别名层有了 family 候选；但 basics.full_name（label「姓名」精确层命中）经 T24b 兜底在
+更早层存活并抢占，仍把本人姓名绑进家庭姓名字段（串人）。故 _scoped_tiers 在
+section_scope=="family" 且全部 tiers 中存在 family.member_name 候选时，把文本层的
+basics.full_name 命中剔除（**仅这一对姓名键**；basics/intention 其余字段的 T24b 豁免
+不变，混合个人区回归照旧），family 候选即以既有 section_scope→alias/medium 路径胜出，
+取值经绑定记录（父/母各取各的）。key_candidates 层不参与剔除——用户显式选择无权否决
+的既有契约不变。
+
 页面选项并入别名层（T8，2026-11-03，docs/pipeline-spec.md §5 映射预演）：panel 系控件
 （_PAGE_OPTION_CONTROL_TYPES，探针枚举 options 的来源，probe.ts）且 control.options
 非空时，每个 option 的 label 文本作为该页面字段的**额外别名候选**并入文本匹配层，
@@ -446,12 +456,19 @@ def _scoped_tiers(
     同一语义家族）。key_candidates 层不参与（用户显式选择无权否决，规则不变）。
     """
     out: list[tuple[str, list[tuple[str, str]]]] = []
+    # T37（契约裁定）：family scope 且 tiers 全层存在 family.member_name 候选时，
+    # 文本层的 basics.full_name 让位剔除（仅这对姓名键；key 层不剔，见模块 docstring）
+    family_name_preempts = section_scope == "family" and any(
+        k == "family.member_name" for _kind, hits in tiers for k, _t in hits
+    )
     for kind, hits in tiers:
         if kind == "key":
             out.append((kind, list(hits)))
             continue
         kept: list[tuple[str, str]] = []
         for k, t in hits:
+            if family_name_preempts and k == "basics.full_name":
+                continue  # T37：家庭组姓名让位 family.member_name（仅这对键）
             if cross_allow and k in cross_allow:  # T21：白名单显式放行，不参与区段判定
                 kept.append((k, t))
             elif _hit_section(k) == section_scope:

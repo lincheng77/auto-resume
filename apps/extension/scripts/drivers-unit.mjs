@@ -9,6 +9,11 @@
 //   - generic.ts month_only 判定收窄（T29：--date 变体与无 .el-date-editor 祖先的裸 input 不判
 //                month；--month / 无修饰类 + apply-form-date-now 包裹仍判 month；检测序增
 //                .apply-form-date-now → date_panel，防 readonly 回退误判 panel_select）
+//   - generic.ts 日期重复去重（T30：.apply-form-date-now 同一 form-item 的裸 input
+//                （apply-form-date-now__ipt 废节点）与可用 .el-date-editor input 同存时只收
+//                editor input；editor 不可用（disabled）或包装内无 editor 时保留裸 input；
+//                行控件计数同口径去重 → 唯一真实控件获得行 label 而非 placeholder（d）；
+//                嵌套日期包装不误抑制外层裸 input（e））
 //   - panel.ts   执行期定位加固（locateInputAnchored，T10 行标签锚定重定位；jsdom 片段：
 //                锚定命中 label 带 */括注、locator 命中不走锚定、label 空/纯占位抛原错误、
 //                行内无可用 input 抛锚定回退失败）
@@ -309,6 +314,94 @@ eq('toMonthValue 空串容错返回空串', panel.toMonthValue(undefined ?? ''),
   eq('T29 detectCustomControlType 直测：apply-form-date-now 包裹的裸 input → date_panel', generic.detectCustomControlType(domDocument.getElementById('t29-bare')), 'date_panel');
   eq('T29 回归：apply-form-date-now 外的 readonly 文本 input 仍走回退启发 → panel_select', generic.detectCustomControlType(domDocument.getElementById('t29-ro-text')), 'panel_select');
   domDocument.body.removeChild(t29Root);
+}
+
+// ---------------------------------------------------------------------------
+// 4a-3) T30 日期重复去重（2026-11-11 真站 .apply-form-date-now 实测：同一 form-item 渲染两个
+//     可见 input——外层 .apply-form-date-now__ipt 的裸 input（废节点）与 .el-date-editor 内
+//     真实编辑器 input，解析出两个重复字段）。collectControls 去重规则：
+//     a. 裸 input + 同一日期包装内可用 editor input 同存 → 裸 input 抑制、只收 editor input；
+//     b. editor input 不可用（disabled 资格过滤）→ 裸 input 保留（可用性回退兼容）；
+//     c. 包装内仅裸 input（无 editor）→ 裸 input 保留（T29-d input0 变体兼容防回归）。
+// ---------------------------------------------------------------------------
+{
+  const t30Root = domDocument.createElement('div');
+  t30Root.id = 't30-root';
+  t30Root.innerHTML = `
+  <form class="el-form">
+    <div class="el-form-item"><label for="t30-editor">合同结束时间</label>
+      <div class="apply-form-date-now">
+        <div class="el-input apply-form-date-now__ipt"><input id="t30-bare" type="text" /></div>
+        <div class="apply-form-date-now__inner"><div class="el-date-editor el-date-editor--date"><input id="t30-editor" type="text" readonly /></div></div>
+      </div>
+    </div>
+    <div class="el-form-item"><label for="t30-keep-bare">实习单位的入职时间</label>
+      <div class="apply-form-date-now">
+        <div class="el-input apply-form-date-now__ipt"><input id="t30-keep-bare" type="text" readonly /></div>
+        <div class="apply-form-date-now__inner"><div class="el-date-editor el-date-editor--date"><input id="t30-disabled-editor" type="text" readonly disabled /></div></div>
+      </div>
+    </div>
+    <div class="el-form-item"><label for="t30-only-bare">入职时间</label>
+      <div class="apply-form-date-now"><div class="apply-form-date-now__inner"><div class="el-input apply-form-date-now__ipt"><input id="t30-only-bare" type="text" readonly /></div></div></div>
+    </div>
+  </form>`;
+  domDocument.body.appendChild(t30Root);
+  const t30 = generic.parseGenericForm(domDocument, { visibilityCheck: false });
+  const t30Field = (id) => t30.fields.find((f) => f.locator.selector === `#${id}`);
+  eq('T30-a 裸 input 与可用 editor input 同存 → 裸 input 不再解析为字段', t30Field('t30-bare') ?? null, null);
+  eq('T30-a 同一 form-item 只收真实 editor input（date_panel）', t30Field('t30-editor')?.control?.type, 'date_panel');
+  eq('T30-b editor input disabled（不可用）→ 裸 input 保留（date_panel 兼容路径）', t30Field('t30-keep-bare')?.control?.type, 'date_panel');
+  eq('T30-b disabled editor input 本身也不解析（isEligibleControl 资格过滤不变）', t30Field('t30-disabled-editor') ?? null, null);
+  eq('T30-c 包装内仅裸 input 无 editor → 裸 input 保留（T29-d 兼容防回归）', t30Field('t30-only-bare')?.control?.type, 'date_panel');
+  eq('T30 三行各恰一字段（重复废节点不产多余字段）', t30.stats.fieldCount, 3);
+  domDocument.body.removeChild(t30Root);
+
+  // d) 真实形态（2026-11-11 真站实测）：无 label[for]、双 input、行 label 在 .el-form-item__label——
+  //    去重后行内唯一真实控件（countEligibleControls 口径=1）须获得行 label「实习单位的离职时间」，
+  //    而非退化为 placeholder「请选择您实习单位的离职时间」（后者在工作卡误匹配 internship.end_date，
+  //    未绑定时错值）
+  const t30LbRoot = domDocument.createElement('div');
+  t30LbRoot.id = 't30-lb-root';
+  t30LbRoot.innerHTML = `
+  <form class="el-form">
+    <div class="el-form-item">
+      <label class="el-form-item__label">实习单位的离职时间</label>
+      <div class="el-form-item__content">
+        <div class="apply-form-date-now">
+          <div class="el-input apply-form-date-now__ipt"><input id="t30-lb-bare" type="text" placeholder="请选择您实习单位的离职时间" /></div>
+          <div class="apply-form-date-now__inner"><div class="el-date-editor el-date-editor--date"><input id="t30-lb-editor" type="text" readonly /></div></div>
+        </div>
+      </div>
+    </div>
+  </form>`;
+  domDocument.body.appendChild(t30LbRoot);
+  const t30Lb = generic.parseGenericForm(domDocument, { visibilityCheck: false });
+  const t30LbField = (id) => t30Lb.fields.find((f) => f.locator.selector === `#${id}`);
+  eq('T30-d 双 input 行只解析真实 editor input（裸废节点不产字段）', t30LbField('t30-lb-bare') ?? null, null);
+  eq('T30-d 唯一真实控件获得行 label「实习单位的离职时间」（非 placeholder）', t30LbField('t30-lb-editor')?.label, '实习单位的离职时间');
+  eq('T30-d labelSource = form-item-label（行控件数按去重口径）', t30LbField('t30-lb-editor')?.labelSource, 'form-item-label');
+  domDocument.body.removeChild(t30LbRoot);
+
+  // e) 嵌套日期包装边界：外层包装的裸 input 不被内层（嵌套）包装里的 editor input 误抑制——
+  //    editor input 自身 closest('.apply-form-date-now') 必须等于裸 input 的同一 wrapper
+  const t30NestRoot = domDocument.createElement('div');
+  t30NestRoot.id = 't30-nest-root';
+  t30NestRoot.innerHTML = `
+  <form class="el-form">
+    <div class="el-form-item"><label for="t30-nest-bare">外层日期</label>
+      <div class="apply-form-date-now">
+        <div class="el-input apply-form-date-now__ipt"><input id="t30-nest-bare" type="text" /></div>
+        <div class="apply-form-date-now"><div class="apply-form-date-now__inner"><div class="el-date-editor el-date-editor--date"><input id="t30-nest-editor" type="text" readonly /></div></div></div>
+      </div>
+    </div>
+  </form>`;
+  domDocument.body.appendChild(t30NestRoot);
+  const t30Nest = generic.parseGenericForm(domDocument, { visibilityCheck: false });
+  const t30NestField = (id) => t30Nest.fields.find((f) => f.locator.selector === `#${id}`);
+  eq('T30-e 外层裸 input 不被内层嵌套包装的 editor 误抑制（字段保留 date_panel）', t30NestField('t30-nest-bare')?.control?.type, 'date_panel');
+  eq('T30-e 内层包装 editor input 照常收集（date_panel）', t30NestField('t30-nest-editor')?.control?.type, 'date_panel');
+  eq('T30-e 嵌套场景两字段并存（fieldCount=2）', t30Nest.stats.fieldCount, 2);
+  domDocument.body.removeChild(t30NestRoot);
 }
 
 // ---------------------------------------------------------------------------
@@ -654,7 +747,8 @@ check('分区名带空白可命中', sectionNames(zhaopin.lookupSection('个人 
 
 // SECTION_MAP 全量快照：新键/键序变化必须显式更新本用例
 // （2026-11-07 新增：监控中心模板分区别名——教育背景/教育经历/全日制教育/在职教育/
-//  工作简历/家庭主要成员/照片；2026-11-08 新增：CC120896810 模板——家庭关系/求职意向/实习工作经历/自我评价/技能爱好）
+//  工作简历/家庭主要成员/照片；2026-11-08 新增：CC120896810 模板——家庭关系/求职意向/实习工作经历/自我评价/技能爱好；
+//  2026-11-30 新增：银联 cid=10150073 模板——个人基本信息/社团经历/计算机证书/计算机能力/英语能力/科研成果）
 eq(
   'SECTION_MAP 全量快照',
   zhaopin.SECTION_MAP,
@@ -668,7 +762,10 @@ eq(
     工作简历: { sections: ['work', 'internship'] },
     家庭主要成员: { sections: ['family'] },
     家庭关系: { sections: ['family'] },
+    主要家庭成员: { sections: ['family'] },
     求职意向: { sections: ['intention'] },
+    '项目/课题名称': { sections: ['project'] },
+    项目经历: { sections: ['project'] },
     '实习/工作经历': { sections: ['internship', 'work'] },
     自我评价: { sections: ['basics'] },
     '技能/爱好': { sections: ['skills'] },
@@ -680,8 +777,24 @@ eq(
     本行内亲属: { sections: ['family'], applicationLevel: true },
     附件: null,
     应聘者申明: null,
+    个人基本信息: { sections: ['basics', 'intention'] },
+    社团经历: { sections: ['campus', 'social_practice'] },
+    计算机证书: { sections: ['certificates'] },
+    计算机能力: { sections: ['skills'] },
+    英语能力: { sections: ['language'] },
+    科研成果: { sections: ['papers', 'patents'] },
   },
 );
+
+// 2026-11-30 银联模板（cid=10150073）批次：新别名映射与包含容错
+eq('个人基本信息 → basics+intention', sectionNames(zhaopin.lookupSection('个人基本信息')), ['basics', 'intention']);
+eq('附加教育经历 → education（子串容错命中教育经历）', sectionNames(zhaopin.lookupSection('附加教育经历')), ['education']);
+eq('社团经历 → campus+social_practice', sectionNames(zhaopin.lookupSection('社团经历')), ['campus', 'social_practice']);
+eq('计算机证书 → certificates', sectionNames(zhaopin.lookupSection('计算机证书')), ['certificates']);
+eq('计算机能力 → skills', sectionNames(zhaopin.lookupSection('计算机能力')), ['skills']);
+eq('英语能力 → language（不与语言能力互含，靠显式键）', sectionNames(zhaopin.lookupSection('英语能力')), ['language']);
+eq('其他语言能力 → language（子串容错命中语言能力）', sectionNames(zhaopin.lookupSection('其他语言能力')), ['language']);
+eq('科研成果 → papers+patents', sectionNames(zhaopin.lookupSection('科研成果')), ['papers', 'patents']);
 
 // 每个键归一化后仍能自查（normalizeSectionName 与键空间一致性）
 for (const key of Object.keys(zhaopin.SECTION_MAP)) {
@@ -877,6 +990,25 @@ elementProto.getClientRects = function () {
   workLi.querySelector('.nav-link').innerHTML = '工作 简历';
   eq('getActiveSectionName 文本含空白折叠后返回（归一化交给 lookupSection）', zhaopin.getActiveSectionName(domDocument), '工作 简历');
   domDocument.body.removeChild(navRoot);
+}
+
+// 2026-11-30 银联模板（cid=10150073）：detect 结构证据别名——个人基本信息 + 教育经历 即命中
+{
+  const upNav = domDocument.createElement('div');
+  upNav.id = 't16b-nav-unionpay';
+  upNav.innerHTML = `<ul>
+    <li class="active">个人基本信息</li>
+    <li>教育经历</li>
+    <li>科研成果</li>
+  </ul>`;
+  domDocument.body.appendChild(upNav);
+  eq('detect 证据：个人基本信息+教育经历 命中（银联模板）', zhaopin.hasSectionListEvidence(domDocument), true);
+  upNav.innerHTML = `<ul>
+    <li class="active">个人基本信息</li>
+    <li>科研成果</li>
+  </ul>`;
+  eq('detect 证据：缺教育分区 → false', zhaopin.hasSectionListEvidence(domDocument), false);
+  domDocument.body.removeChild(upNav);
 }
 
 // ---------------------------------------------------------------------------
@@ -1254,6 +1386,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / T29 month_only 判定收窄 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性 / T22 单值字段分区判定 / T27 并列轮换挑卡）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / T29 month_only 判定收窄 / T30 日期重复去重 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性 / T22 单值字段分区判定 / T27 并列轮换挑卡）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/enterEdit/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖，');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

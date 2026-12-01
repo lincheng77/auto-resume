@@ -86,6 +86,10 @@ class FillResolveRequest(BaseModel):
     profile_id: str = Field(min_length=1, max_length=32)
     adapter: AdapterInfo = Field(default_factory=AdapterInfo)
     page: PageMeta = Field(default_factory=PageMeta)
+    # T38（2026-11-30）：页面级区段证据——插件大项识别出当前表单属某分区（如个人信息→basics）时
+    # 携带；只对非组字段生效（组字段仍走组上下文 scope 优先级），用于跨区段同名标签消解
+    # （「毕业时间」同命中 basics.graduation_date / education.end_date）。
+    section_scope: str | None = Field(default=None, max_length=32)
     groups: list[ResolveGroup] = Field(default_factory=list)  # ≤50
     fields: list[ResolveField]  # ≤300
 

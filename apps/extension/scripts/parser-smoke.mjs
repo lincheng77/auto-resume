@@ -101,3 +101,40 @@ console.table(
     locator: f.locator.selector,
   })),
 );
+
+// Generic placeholder-only controls are omitted without hiding real form-item labels.
+const placeholderDom = new JSDOM(`<form class="el-form">
+  <div class="el-form-item"><label class="el-form-item__label">手机号</label><div class="el-form-item__content">
+    <input type="tel" value="13800138000">
+  </div></div>
+  <div class="el-form-item"><div class="el-form-item__content">
+    <input type="text" placeholder="请选择">
+  </div></div>
+</form>`);
+const placeholderSummary = parseGenericForm(placeholderDom.window.document, { visibilityCheck: false });
+const placeholderOnlyDom = new JSDOM(`<form class="el-form">
+  <div class="el-form-item"><label class="el-form-item__label">手机号</label><div class="el-form-item__content">
+    <input type="tel" value="13800138000">
+  </div></div>
+</form>`);
+const placeholderOnlySummary = parseGenericForm(placeholderOnlyDom.window.document, { visibilityCheck: false });
+if (placeholderSummary.fields.length !== 1 || placeholderSummary.fields[0]?.label !== '手机号') {
+  failures.push(`placeholder filter: expected only phone label, got ${placeholderSummary.fields.map((f) => `${f.fieldId}(${f.label})`).join(', ')}`);
+}
+if (placeholderSummary.fields[0]?.fieldId !== 'f_0001' || placeholderSummary.stats.fieldCount !== 1 || placeholderSummary.stats.prefilledCount !== 1) {
+  failures.push('placeholder filter: IDs or stats were not recomputed after filtering');
+}
+if (placeholderSummary.formRevision !== placeholderOnlySummary.formRevision) {
+  failures.push('placeholder filter: form revision should be computed from retained fields only');
+}
+const specificDom = new JSDOM(`<form class="el-form">
+  <input placeholder="请选择最高学历">
+</form>`);
+const specificSummary = parseGenericForm(specificDom.window.document, { visibilityCheck: false });
+if (specificSummary.fields.length !== 1 || specificSummary.fields[0]?.label !== '请选择最高学历') {
+  failures.push('placeholder filter: a specific placeholder label was incorrectly removed');
+}
+if (failures.length) {
+  console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
+  process.exit(1);
+}

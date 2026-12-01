@@ -18,14 +18,22 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { http, errText, message } from '@/api'
 import { auth } from '@/router'
 
+const route = useRoute()
 const username = ref('')
 const password = ref('')
 const loading = ref(false)
 const router = useRouter()
+
+// 登录成功后回跳 ?redirect= 指定的站内路径（如扩展授权页）；只接受同应用绝对路径，防开放重定向
+function redirectTarget(): string {
+  const r = route.query.redirect
+  if (typeof r === 'string' && r.startsWith('/') && !r.startsWith('//')) return r
+  return '/'
+}
 
 async function submit() {
   if (!username.value || !password.value) return
@@ -33,7 +41,7 @@ async function submit() {
   try {
     const { data } = await http.post('/auth/login', { username: username.value, password: password.value })
     auth.user = data
-    router.push('/')
+    router.push(redirectTarget())
   } catch (err) {
     message.error(errText(err))
   } finally {

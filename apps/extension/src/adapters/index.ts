@@ -1,6 +1,7 @@
 // 平台适配器注册表（P4.1，docs/adapter-guide.md §4）：
 // - 注册表按优先级排列，generic 永远最后兜底；detect 命中即用（未命中逐个后探）；
-// - detect 不允许只凭域名返回 true，须有结构证据（zhaopin-campus：路径前缀 + 分区列表）；
+// - detect 以域名+路径判定（2026-11-30 用户决策：分区名结构证据不作为命中门槛，
+//   模板分区名差异不应阻断识别；结构证据仅用于分区发现，见 zhaopin-campus.hasSectionListEvidence）；
 // - 未实现的接口由调用方判空回退（如 readCardMissing 缺省则解析摘要不带「页面显示未填」标注）。
 
 import { parseGenericForm } from '../parser/generic';
@@ -19,7 +20,7 @@ export interface Adapter {
   /** 平台特有：点「取 消」退出编辑态（仅异常回退用） */
   exitEditCancel?(): Promise<void>;
   /** 平台特有：点「保 存」提交编辑态（P4.4 起在填充全部成功后自动触发；投递/预览仍绝不点击） */
-  saveForm?(): Promise<void>;
+  saveForm?(shouldStop?: () => boolean): Promise<void>;
   /** 平台特有：只读卡片「--」缺失标签集合（页面侧缺失信号） */
   readCardMissing?(): Promise<Set<string>>;
 }

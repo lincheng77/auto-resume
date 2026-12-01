@@ -181,8 +181,8 @@ function parseMonthText(value: string): MonthYM | null {
 }
 
 /**
- * T11 月份值归一（任务书导出纯函数，drivers-unit 单测覆盖）：月份选择器（.apply-form-date-now
- * 包裹 / .el-date-editor--month）只收 YYYY-MM——
+ * T11 月份值归一（任务书导出纯函数，drivers-unit 单测覆盖）：月份选择器（T29 判据：
+ * .el-date-editor 带 --month 修饰 / 无修饰类 + .apply-form-date-now 包裹兼容）只收 YYYY-MM——
  * - YYYY-MM-DD → 截断为前 7 位语义的 YYYY-MM（容忍单位数月补零：2019-9-1 → 2019-09）；
  * - 已是 YYYY-MM → 原样返回；
  * - 其余（无法解析）原样返回，不伪造值（诚实交给回读判定）。
@@ -814,8 +814,8 @@ export async function fillZhaopinDate(input: PanelLocateAnchor, value: string): 
 }
 
 /**
- * T11 月份日期变体直填（pipeline-spec §5.2「month 变体」行：.apply-form-date-now 包裹 +
- * .el-date-editor--month 只收 YYYY-MM，直填 YYYY-MM-DD 被页面回滚）：
+ * T11 月份日期变体直填（pipeline-spec §5.2「month 变体」行：T29 判据 .el-date-editor 带
+ * --month 修饰 / 无修饰类 + .apply-form-date-now 包裹兼容，只收 YYYY-MM，直填 YYYY-MM-DD 被页面回滚）：
  * 值归一为 YYYY-MM（toMonthValue）→ 原型 setter 键入 + Enter + blur → 短窗口回读按「年月相等」
  * （monthEquivalent，日忽略）确认稳定。
  * month 变体无日格面板兜底路径（月面板 .el-month-table 月格与日格结构不同，T11 范围仅直填）；

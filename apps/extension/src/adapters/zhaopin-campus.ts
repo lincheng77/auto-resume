@@ -26,7 +26,7 @@
 // 组内消解（P2.3）得以限定区段（家庭关系分区「工作单位/职位」不再串到 work.*）。
 //
 // 红线（adapter-zhaopin-campus.md §2/§6 + architecture.md 安全边界）：
-// - 本适配器绝不点击「保 存」「预览」「立即投递」——保存由用户确认，投递/预览永不点击；
+// - 保存由插件在执行校验通过后调用；「预览」「立即投递」永不点击；
 // - readCardMissing 只读只读卡片的标签/值文本，不读取隐藏域/密码/验证码；
 // - detect 必须有结构证据（路径前缀 + 分区列表），不可仅凭域名判定（§1）。
 //
@@ -65,7 +65,14 @@ export const SECTION_MAP: Record<string, SectionMapping | null> = {
   家庭主要成员: { sections: ['family'] },
   // 2026-11-08 真站校准（CC120896810 模板）：第三家公司的分区别名批次
   家庭关系: { sections: ['family'] },
+  // T31（2026-11-11 主会话空区实测）：真实模板标题「主要家庭成员」（旧键「家庭主要成员」
+  // 与「家庭成员」都含「家庭」前缀、不含该标题的语序）→ 空家庭分区 lookupSection 落空 →
+  // T16b 空区引导/T16 补条目不触发。「系统亲友」语义不同（亲属外社会关系），刻意不映射
+  // family——不制造亲友记录。
+  主要家庭成员: { sections: ['family'] },
   求职意向: { sections: ['intention'] },
+  '项目/课题名称': { sections: ['project'] },
+  项目经历: { sections: ['project'] },
   '实习/工作经历': { sections: ['internship', 'work'] },
   自我评价: { sections: ['basics'] },
   '技能/爱好': { sections: ['skills'] },
@@ -79,6 +86,15 @@ export const SECTION_MAP: Record<string, SectionMapping | null> = {
   本行内亲属: { sections: ['family'], applicationLevel: true },
   附件: null, // 文件上传，转人工（不支持）
   应聘者申明: null, // application 级声明，不由插件代勾（不支持）
+  // 2026-11-30 真站校准（银联 cid=10150073 模板）：第四家公司的分区别名批次。
+  // 「附加教育经历」（含「教育经历」子串）与「其他语言能力」（含「语言能力」子串）
+  // 经 matchesSectionName/lookupSection 的包含容错自动命中，无需单列键。
+  个人基本信息: { sections: ['basics', 'intention'] },
+  社团经历: { sections: ['campus', 'social_practice'] },
+  计算机证书: { sections: ['certificates'] },
+  计算机能力: { sections: ['skills'] },
+  英语能力: { sections: ['language'] },
+  科研成果: { sections: ['papers', 'patents'] },
 };
 
 /** 分区名归一化：NFKC → 去空白/顿号/逗号/间隔号（「学生团体社会实践或工作经历」≈「学生团体、社会实践或工作经历」）→ 小写 */
@@ -233,32 +249,32 @@ function matchesSectionName(text: string, sectionName: string): boolean {
   return t === n || t.includes(n) || n.includes(t);
 }
 
-/** detect 的结构证据：分区列表里能同时看到「个人信息」「学习经历」（docs §1）。
- *  TODO(P4.1 真站)：真站选择器（分区列表容器/项 class）待主会话真站验证后固化，当前用
- *  nav/ul/aside 的 li/a 文本启发，并要求同时命中两个分区名降低误判。 */
+/** 分区名结构证据：分区列表里能同时看到个人信息（个人信息/个人基本信息）与教育分区（docs §1）。
+ *  2026-11-30 起不再作为 detect 的命中门槛（模板分区名差异不应阻断识别），仅用于分区发现、
+ *  定位与诊断。选择器沿用 nav/ul/aside 的 li/a 文本启发，同时命中两个分区名降低误判。 */
 export function hasSectionListEvidence(doc: Document): boolean {
   // 2026-11-07 校准：教育分区名各公司模板不同（学习经历/教育背景/教育经历），任一命中即算
   const eduAliases = ['学习经历', '教育背景', '教育经历'];
+  // 2026-11-30 校准（银联 cid=10150073）：个人信息分区名模板差异（个人信息/个人基本信息）
+  const basicsAliases = ['个人信息', '个人基本信息'];
   let hasEdu = false;
   let hasBasics = false;
   doc.querySelectorAll(SECTION_ITEM_SELECTOR).forEach((raw) => {
     if (!isVisible(raw)) return;
     const text = raw.textContent ?? '';
-    if (matchesSectionName(text, '个人信息')) hasBasics = true;
+    if (basicsAliases.some((a) => matchesSectionName(text, a))) hasBasics = true;
     if (eduAliases.some((a) => matchesSectionName(text, a))) hasEdu = true;
   });
   return hasBasics && hasEdu;
 }
 
-/** detect：路径前缀 + 分区列表结构证据（不可仅凭域名，docs §1） */
+/** detect：URL 判定（2026-11-30 用户决策）。
+ *  域名 xiaoyuan.zhaopin.com 由 content script 匹配与 host_permissions 保证，此处校验路径前缀；
+ *  分区名结构证据不再作为适配器命中门槛——同平台各公司模板分区名差异大（个人信息/个人基本信息…），
+ *  结构误判会阻断整站识别（银联模板实测）。hasSectionListEvidence 仅用于分区发现与定位。 */
 export function detect(): boolean {
   try {
-    if (!PATH_PREFIX_RE.test(window.location.pathname)) return false;
-  } catch {
-    return false;
-  }
-  try {
-    return hasSectionListEvidence(document);
+    return PATH_PREFIX_RE.test(window.location.pathname);
   } catch {
     return false;
   }
@@ -474,7 +490,10 @@ export function collectEditEntries(
 let lastTiePickIdx = -1; // T27 会话级并列轮换记忆（-1=尚无记录；仅并列挑选路径读写）
 
 export async function enterEdit(): Promise<void> {
-  if (isEditing(document)) return; // 已在编辑态（content 已在编辑态时 parse 直接复用）
+  // T38：早退门槛 isEditing → hasEditForm——isEditing 在多卡分区因另一张卡「编辑」按钮可见
+  // 恒 false，表单已开时重入会空转消耗轮换序号（主卡被反复打开）。表单开着直接复用，
+  // 真实开卡路径轮换语义不变。
+  if (hasEditForm(document)) return;
   const entries = collectEditEntries(document);
   if (!entries.length) {
     throw new Error('[zhaopin] 未找到「编辑」按钮且当前无可见表单控件，无法进入编辑态');
@@ -677,18 +696,23 @@ function findAddSubmitButton(doc: Document): HTMLElement | null {
 /**
  * T18f（用户决策 2026-11-10「遇到这种情况点确认」）：保存时站点可能弹确认框（实测 CC120896810：
  * 学校名称不在平台收录范围——「请您确认学校名称是否正确？」[修改][确认]，确认框挂着时表单
- * 不退出、保存请求不发）。在保存后的退出轮询窗口内查这类弹窗：可见弹层容器
- * （[class*=dialog]/[class*=modal]/[role=dialog]）内第一个可见且未禁用的「确认」按钮。
- * 只认「确认」——「修改」=回改表单，不属于用户授权的放行路径；投递/预览类弹窗不在任何路径（红线）。
+ * 不退出、保存请求不发）。只认学校名称核对弹窗自身的文案和按钮，不借用嵌套弹窗证据。
+ * 「修改」=回改表单，不属于用户授权的放行路径；投递/预览类弹窗不在任何路径（红线）。
  */
-function findSaveConfirmDialogButton(doc: Document): HTMLElement | null {
+export function findSaveConfirmDialogButton(doc: Document): HTMLElement | null {
   const confirmRe = /^确\s*认$/;
-  const containers = doc.querySelectorAll<HTMLElement>('[class*="dialog"], [class*="modal"], [role="dialog"]');
+  const dialogSelector = '.el-dialog, .el-message-box, [role="dialog"]';
+  const containers = doc.querySelectorAll<HTMLElement>(dialogSelector);
   for (const box of Array.from(containers)) {
     if (!isVisible(box)) continue;
+    const ownContent = box.cloneNode(true) as HTMLElement;
+    for (const nested of Array.from(ownContent.querySelectorAll(dialogSelector))) nested.remove();
+    const text = (ownContent.textContent ?? '').replace(/\s+/g, '');
+    if (!/学校名称/.test(text) || !/是否正确|不在.*收录/.test(text) || /投递|预览|承诺|同意|跳转/.test(text)) continue;
     const nodes = box.querySelectorAll<HTMLElement>('button, a, [role="button"], .el-button');
     for (const el of Array.from(nodes)) {
-      if (!isVisible(el) || el.hasAttribute('disabled')) continue;
+      if (el.closest(dialogSelector) !== box) continue;
+      if (!isVisible(el) || el.matches(':disabled, [disabled], [aria-disabled="true"], .is-disabled')) continue;
       if (confirmRe.test((el.textContent ?? '').normalize('NFKC').trim())) return el;
     }
   }
@@ -705,7 +729,8 @@ function findSaveConfirmDialogButton(doc: Document): HTMLElement | null {
  * （上限 2 次：正常一次关闭；第 2 次兜底点击落在关闭动画中失效的情形），继续等表单退出。
  * 前置：调用方（面板）已确认本次填充 failed=0 且 stale=0。
  */
-export async function saveForm(): Promise<void> {
+export async function saveForm(shouldStop: () => boolean = () => false): Promise<void> {
+  if (shouldStop()) throw new Error('[zhaopin] 任务已停止，未保存');
   // E2E 实测：isEditing()=「无编辑按钮且有表单」在编辑态下仍可能因页面残留"编辑"字样误判，
   // 此处只以「可见编辑表单存在」为前置（提交按钮找不到时报错转人工）。
   if (!hasEditForm(document)) {
@@ -723,6 +748,7 @@ export async function saveForm(): Promise<void> {
   btn.click(); // 保存/添加=提交编辑态回只读（用户已确认的既定行为），投递/预览仍绝不点击
   let confirmTaps = 0;
   const closed = await pollUntil(() => {
+    if (shouldStop()) throw new Error('[zhaopin] 任务已停止，不再点击确认');
     if (!hasEditForm(document)) return true;
     if (confirmTaps < 2) {
       const confirmBtn = findSaveConfirmDialogButton(document);
@@ -742,6 +768,37 @@ export async function saveForm(): Promise<void> {
     // 表单未退出：多为站点侧校验未过（有必填缺失），交给面板 T12 自动续填/用户手动处理
     throw new Error(`[zhaopin] 点击「${label}」后编辑态未退出——可能有必填项未填或校验未过，请手动检查后保存`);
   }
+}
+
+/**
+ * T31（2026-11-11 主会话实测）：编辑态未保存时站点弹「跳转提示」模态（标题「跳转提示」+
+ * 文案「当前模块还未保存，是否要保存当前模块信息？」，按钮「不保存」「保存并跳转」+ 右上角
+ * Close），页面被模态遮罩挡住——面板「取消编辑」点「取 消」落空，流程卡死。
+ * 本函数只识别并返回该**确切弹窗**的右上角 Close 按钮，供面板取消编辑前先关掉提示：
+ * - 双文本守卫：容器文本同时含「跳转提示」与「当前模块还未保存」——限站点该明确弹窗，
+ *   不做泛化自动确认；「不保存」「保存并跳转」不在任何查找路径（两者都有导航/保存语义，
+ *   点了即离开本表单，属红线边界）；
+ * - Close = 弹窗容器内第一个 .el-dialog__headerbtn（Element Plus 头部关闭钮），
+ *   兜底 [aria-label="Close"]（站点若用图标钮无 headerbtn 类时）；
+ * - 无匹配（弹窗不存在/文本不全/无关闭钮）返回 null。纯 DOM 读取，不点击。
+ */
+export function findUnsavedJumpPromptClose(doc: Document): HTMLElement | null {
+  // 只匹配实际弹窗边界（.el-dialog / [role=dialog]），不匹配宽 wrapper（[class*=dialog] 的
+  // 外层容器可能同时包住多个弹窗，其 textContent 混入他弹窗文本、querySelector 会拿到
+  // 别的弹窗的 Close——主会话最终审查收紧项）
+  const containers = doc.querySelectorAll<HTMLElement>('.el-dialog, [role="dialog"]');
+  for (const box of Array.from(containers)) {
+    if (!isVisible(box)) continue;
+    const text = (box.textContent ?? '').replace(/\s+/g, '');
+    if (!text.includes('跳转提示') || !text.includes('当前模块还未保存')) continue;
+    const btn = box.querySelector<HTMLElement>('.el-dialog__headerbtn, [aria-label="Close"], [aria-label="close"]');
+    if (!btn || btn.hasAttribute('disabled')) continue;
+    // 关闭钮必须归属本弹窗边界（closest 回到 box 自身），防止嵌套/同层他弹窗的按钮误命中
+    if (btn.closest('.el-dialog, [role="dialog"]') !== box) continue;
+    if (!isVisible(btn)) continue;
+    return btn;
+  }
+  return null;
 }
 
 export const zhaopinAdapter: Adapter = {

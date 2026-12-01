@@ -17,9 +17,10 @@
 // - ControlInfo.probe（ProbeResult）：能力探针结果（src/parser/probe.ts，仅交互式解析后对
 //   panel_select / region_cascade 且 options 为空的字段只读探查；docs/pipeline-spec.md §4.2）
 // T11 增量（无结构改动：复用既有 constraints 槽）：
-// - ControlInfo.constraints.month_only（boolean）：月份日期变体（input 祖先 .apply-form-date-now
-//   或 .el-date-editor 带 --month 修饰，docs/pipeline-spec.md §5.2「month 变体」行）——
-//   control.type 仍为 date_panel；fill 走月份直填（只收 YYYY-MM），回读按年月相等
+// - ControlInfo.constraints.month_only（boolean）：月份日期变体（T29 判据：.el-date-editor 带
+//   --month 修饰；无修饰类 + .apply-form-date-now 包裹兼容，docs/pipeline-spec.md §5.2
+//   「month 变体」行）——control.type 仍为 date_panel；fill 走月份直填（只收 YYYY-MM），
+//   回读按年月相等
 
 export type ControlType =
   | 'text'

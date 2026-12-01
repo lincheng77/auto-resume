@@ -1,7 +1,7 @@
 // content script：页面 load 后经适配器注册表（getAdapter）解析，结果存内存并通过消息暴露给面板；
 // P2.2 起还承接 AR_FILL：执行受控驱动填写 + 回读，返回执行态 items。
 // P4.1：智联模式下「解析」动作 = enterEdit() → parse()（只读卡片无表单控件可解析；面板展示后
-//       用户手动点「保 存」，插件永不点保存/投递）；解析摘要附 readCardMissing() 结果
+//       插件在回读及必填门槛通过后保存，投递／预览永不点击；解析摘要附 readCardMissing 结果。
 //       （summary.missingOnPage，面板标注「页面显示未填」）。
 // 红线：本脚本不做任何网络请求、拿不到令牌，只收到本次确认字段的值；
 //       表单协议 staleness：执行前重解析并比对 form_revision，变化即拒绝执行。
@@ -16,6 +16,7 @@ import type { ParseSummary } from '../src/parser/types';
 import { MSG_PREFIX, type ContentRequest, type ContentResponse, type FillValue, type ReportItem } from '../src/messaging';
 import { executeFill } from '../src/fill/executor';
 import { mountPanel } from '../src/panel/mount';
+import { isRunActive } from '../src/panel/autonomous';
 import { beginStep, failStep, finishStep, pipeline, resetPipeline } from '../src/panel/progress';
 
 export default defineContentScript({
@@ -124,13 +125,16 @@ export default defineContentScript({
 
     const handleFill = async (payload: {
       session_id: string;
+      run_id?: string;
       form_revision: string;
       selected: string[];
       overrides: string[];
       values: Record<string, FillValue>;
       adhoc?: Record<string, string>; // P2.3：现场补录「仅本次」
     }): Promise<ContentResponse> => {
-      const fresh = await parseNow({ interactive: false }); // 执行前校验页面版本（协议 §4：任一变化 → 拒绝执行）
+      const stopped = () => !!payload.run_id && !isRunActive(payload.run_id);
+      if (stopped()) return { ok: false, error: '自动任务已停止' };
+      const fresh = await parseNow({ interactive: false });
       if (payload.form_revision && fresh.formRevision !== payload.form_revision) {
         return { ok: false, error: '页面已变化（form_revision 不一致），请重新解析后再填充' };
       }
@@ -149,6 +153,7 @@ export default defineContentScript({
         selected,
         overrides,
         adhocValues: new Map(Object.entries(payload.adhoc ?? {})),
+        shouldStop: stopped,
       });
       return { ok: true, items };
     };
@@ -158,17 +163,20 @@ export default defineContentScript({
         switch (req.type) {
           case 'AR_PARSE_GET':
             return { ok: true, summary: cached ?? (await parseNow({ interactive: true })) };
+          case 'AR_PARSE_SNAPSHOT':
+            return { ok: true, summary: await parseNow({ interactive: false }) };
           case 'AR_PARSE_RUN':
             return { ok: true, summary: await parseNow({ interactive: true }) };
           case 'AR_FILL':
             return await handleFill(req.payload);
           case 'AR_SAVE_PAGE': {
+            if (req.run_id && !isRunActive(req.run_id)) return { ok: false, error: '自动任务已停止，未保存' };
             // P4.4：自动点页面「保 存」（面板已确认填充全部成功才发；投递/预览仍绝不点击）
             const adapter = getAdapter();
             if (!adapter.saveForm) {
               return { ok: false, error: '该站点暂不支持自动保存，请手动点保存' };
             }
-            await adapter.saveForm();
+            await adapter.saveForm(() => !!req.run_id && !isRunActive(req.run_id));
             return { ok: true, saved: true };
           }
           default:
@@ -198,10 +206,7 @@ export default defineContentScript({
     });
 
     const boot = () => {
-      // load 自启：只解析当前 DOM（interactive=false，智联只读态不主动进编辑）
-      parseNow({ interactive: false }).catch((e: unknown) => {
-        console.warn('[auto-resume] 页面解析失败：', e);
-      });
+      // 页面加载只挂载浮窗；解析、编辑和探针由用户选择启动模式后触发。
       try {
         mountPanel();
       } catch (e) {
@@ -249,7 +254,7 @@ function logSummary(summary: ParseSummary, adapterId: string): void {
             ? '必填(低置信)'
             : '必填'
           : '',
-        value: f.current_value ?? '',
+        valueState: f.current_value ? 'non_empty' : 'empty',
         group: f.groupId ?? '',
         section: f.section ?? '',
         source: f.labelSource,

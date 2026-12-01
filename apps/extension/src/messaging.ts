@@ -97,6 +97,8 @@ export interface RecordSummary {
   /** T20c 消除法占用判定用：记录起止日期（content_json 取不到为 null/缺省） */
   start_date?: string | null;
   end_date?: string | null;
+  /** 家庭关系等本地身份校验所需摘要，不含完整记录。 */
+  relation?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -106,6 +108,8 @@ export interface RecordSummary {
 /** AR_FILL 下发到 content script 的执行命令：只含本次确认字段的值 */
 export interface FillCommand {
   session_id: string;
+  /** 本地自主任务标识；停止后的迟到命令不得执行。 */
+  run_id?: string;
   form_revision: string;
   /** 用户勾选（确认填写）的 field_id */
   selected: string[];
@@ -126,8 +130,9 @@ export interface ExtAuthState {
 export type ContentRequest =
   | { type: 'AR_PARSE_GET' } // 取缓存解析结果（无则现场解析）
   | { type: 'AR_PARSE_RUN' } // 强制重新解析
+  | { type: 'AR_PARSE_SNAPSHOT' } // 只解析当前编辑态，不打开编辑或探针
   | { type: 'AR_FILL'; payload: FillCommand } // 执行填写（受控驱动 + 回读）
-  | { type: 'AR_SAVE_PAGE' }; // P4.4：自动点页面「保 存」（填充全部成功后触发；投递/预览仍绝不点击）
+  | { type: 'AR_SAVE_PAGE'; run_id?: string };
 
 /** AR_SAVE_FIELD 载荷：missing 现场补录「存到资料」（P2.3） */
 export interface SaveFieldPayload {
@@ -144,7 +149,7 @@ export type BackgroundRequest =
   | ContentRequest // 经 background 转发到 content
   | { type: 'AR_CONNECT' } // 发起扩展授权
   | { type: 'AR_GET_STATE' } // 查询授权/档案状态
-  | { type: 'AR_RESOLVE'; summary: ParseSummary; bindings?: Record<string, string> } // 组 resolve 请求；bindings = groupId → recordId（二次 resolve）
+  | { type: 'AR_RESOLVE'; summary: ParseSummary; bindings?: Record<string, string>; sectionScope?: string | null } // 组 resolve 请求；bindings = groupId → recordId（二次 resolve）；sectionScope = 页面大项区段证据（T38 跨区段同名标签消解）
   | { type: 'AR_SAVE_FIELD'; payload: SaveFieldPayload } // 现场补录存资料（P2.3）
   | { type: 'AR_LIST_PROFILES' } // 面板档案切换：列出档案 + 当前记住的选择
   | { type: 'AR_SELECT_PROFILE'; payload: { profileId: string } } // 面板切换档案并记住

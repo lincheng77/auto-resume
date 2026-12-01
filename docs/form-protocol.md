@@ -1,182 +1,149 @@
 # 表单协议 v1（fill protocol）
 
-> P0 设计文档。本协议是插件 ↔ 后端的唯一契约；Pydantic 模型（`apps/api/app/schemas/form.py`）与前端 TS 类型都由本文件派生，三方不一致视为缺陷。
-> 版本：`schema_version = 1`
+> `schema_version = 1`。模型见 `apps/api/app/schemas/fill.py`，TS 镜像见 `apps/extension/src/messaging.ts`。本文校正说明，不改变接口或新增协议字段；自主流程目标见 `pipeline-spec.md`。
 
-## 0. 总原则
+## 1. 原则与职责
 
-1. 插件上传的是**字段元信息**，不是页面：无 HTML、无 DOM 片段、无带查询参数的完整 URL。
-2. 后端返回的是**值与解释**，不是脚本：无选择器、无 JS、无"操作指令"。
-3. 两套状态正交，严禁混用：
-   - **匹配态**（resolve 响应）：`resolved / missing / ambiguous / unsupported`
-   - **执行态**（report 上报）：`filled / skipped / failed / stale`
-4. 请求幂等：`request_id` 相同的 resolve 重试，后端返回同一结果，不产生重复 fill_session。
+插件上传字段元信息，后端返回资料值、来源与解释。无 HTML、DOM 片段、locator、完整 URL 或可执行脚本。页面已有原值仅供插件本地识别与比较，协议只传已有值状态。
 
-## 1. resolve 请求
+核心流程为“解析 → 思考 → 执行”。本地规则决定页面身份和动作，后端 resolver 完成字段语义与取值。`bound_record_id` 表示已由插件决策确定的绑定，不要求每组都由人手选。正常流程不以逐项勾选／确认作为前提；无法确定的事实或真实歧义才需要用户补充。
 
-`POST /api/v1/fill/resolve`（Authorization: Bearer 扩展令牌）
+匹配态 `resolved / missing / ambiguous / unsupported` 与执行态 `filled / skipped / failed / stale` 独立。匹配成功不代表已经写入，更不代表已经保存。
+
+## 2. resolve 请求
+
+`POST /api/v1/fill/resolve`，Authorization 为后台持有的 Bearer 扩展令牌。
 
 ```jsonc
 {
   "schema_version": 1,
-  "request_id": "f81d4fae-7dec-11d0-a765-00a0c91e6bf6",   // UUIDv4，客户端生成，幂等键
-  "profile_id": "prf_01hx...",                              // 使用的资料档案
-  "adapter": {
-    "id": "generic",                                        // "generic" | 平台适配器标识
-    "version": "0.1.0"
-  },
+  "request_id": "f81d4fae-7dec-11d0-a765-00a0c91e6bf6", // 客户端生成；同一请求重试复用
+  "profile_id": "prf_example",
+  "adapter": {"id": "zhaopin-campus", "version": "0.1.0"},
   "page": {
-    "host_hint": "career.example.com",                      // 仅注册域名，无路径无查询
-    "document_id": "doc_9f2c...",                           // 本次文档实例（跳转即变）
-    "form_revision": "rev_3",                               // 页面结构指纹（重绘后递增）
-    "application_context": {                                // 可选：本次申请上下文（非全局事实）
-      "company": "示例公司",
-      "job_title": "后端开发工程师"
-    }
+    "host_hint": "career.example.com", // 仅域名，无路径或查询
+    "document_id": "doc_example",
+    "form_revision": "rev_3",
+    "application_context": {"company": "示例公司", "job_title": "后端开发工程师"}
   },
-  "groups": [                                               // 重复组（页面侧）
-    {
-      "group_id": "g_edu_1",
-      "section_candidates": ["education"],                  // 解析器判定的分区候选
-      "index": 1,                                           // 页面第几组
-      "bound_record_id": "rec_01hx...",                     // 用户确认绑定的资料记录（首轮可空）
-      "label_hint": "教育经历 1"
-    }
-  ],
-  "fields": [
-    {
-      "field_id": "f_0001",                                 // 本次解析内唯一
-      "group_id": "g_edu_1",                                // 属于哪个重复组（可空=独立字段）
-      "label": "学校名称",
-      "key_candidates": ["education.school_name"],          // 插件侧标准 key 候选（可信度递减）
-      "control": {
-        "type": "text",                                     // text|textarea|select|radio|checkbox|date|search_select|cascader|unknown
-        "required": true,
-        "options": [                                        // select/radio/checkbox 必带
-          {"value": "1", "label": "本科"},
-          {"value": "2", "label": "硕士"}
-        ],
-        "options_truncated": false,                         // 选项过多截断时置 true
-        "max_length": 100,
-        "placeholder": "请输入学校全称"
-      },
-      "current_value": {"state": "empty"},                  // empty | non_empty | partial | unknown
-      "depends_on": ["f_0002"]                              // 级联上游字段
-    }
-  ]
+  "groups": [{
+    "group_id": "g_edu_1",
+    "section_candidates": ["education"],
+    "index": 1,
+    "bound_record_id": "rec_example", // 本地身份／槽位规则确定；无绑定时可空
+    "label_hint": "教育经历 1"
+  }],
+  "fields": [{
+    "field_id": "f_0001",
+    "group_id": "g_edu_1",
+    "label": "学校名称",
+    "key_candidates": ["education.school_name"],
+    "control": {
+      "type": "text",
+      "required": true,
+      "options": [],
+      "options_truncated": false,
+      "max_length": 100,
+      "placeholder": "请输入学校全称"
+    },
+    "current_value": {"state": "empty"},
+    "depends_on": []
+  }]
 }
 ```
 
-**限制**（超出返回 413/422）：`fields ≤ 300`；`fields[*].options ≤ 200`（超出截断并标记）；请求体 ≤ 256 KB；`groups ≤ 50`。
+`current_value.state` 为 `empty | non_empty | partial | unknown`。选择控件提供 `{value,label}` 选项，超出限制截断并标记。`depends_on` 表示上游字段；变更上游引发重绘时必须重新解析。
 
-## 2. resolve 响应
+限制：`fields ≤ 300`、每字段 `options ≤ 200`、`groups ≤ 50`、请求体 ≤ 256 KB，超限按现行接口返回 413/422。申请上下文不自动成为全局资料事实。
+
+未绑定时后端部分字段可能采用区段默认记录；这只是取值兜底，不能证明页面身份。插件必须阻止身份未确定的重复组进入自动填写。
+
+## 3. resolve 响应
 
 ```jsonc
 {
   "schema_version": 1,
-  "request_id": "f81d4fae-...",                             // 回显
-  "profile_revision": 17,                                   // 匹配所用资料版本
-  "session_id": "fs_01hx...",                               // fill_session ID
-  "expires_at": "2026-11-01T13:00:00Z",                     // 方案有效期
-  "results": [
-    {
-      "field_id": "f_0001",
-      "status": "resolved",
-      "value": { "type": "string", "value": "郑州轻工业大学" },
-      "source": {
-        "field_key": "education.school_name",
-        "record_id": "rec_01hx...",                         // 值来自哪条资料记录
-        "match_method": "platform_alias | exact_key | alias | semantic",   // semantic 一律 requires_confirmation
-        "reason": "命中平台字段映射 education.school_name"
-      },
-      "confidence": "high",                                 // high | medium | low（规则等级，非概率）
-      "requires_confirmation": false
+  "request_id": "f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+  "profile_revision": 17,
+  "session_id": "fs_example",
+  "expires_at": "2026-11-11T13:00:00Z",
+  "results": [{
+    "field_id": "f_0001",
+    "status": "resolved",
+    "value": {"type": "string", "value": "示例大学"},
+    "source": {
+      "field_key": "education.school_name",
+      "record_id": "rec_example",
+      "match_method": "alias",
+      "reason": "命中学校名称别名，取绑定教育记录"
     },
-    {
-      "field_id": "f_0009",
-      "status": "missing",
-      "reason": "资料中无 [籍贯（省市）] 的值",
-      "missing_field_key": "basics.native_place",
-      "prompt_to_profile": true                             // 面板可引导"补到资料"或"仅本次"
-    },
-    {
-      "field_id": "f_0010",
-      "status": "ambiguous",
-      "candidates": [
-        {"field_key": "basics.current_salary_monthly", "value": {"type":"number","value":17000}},
-        {"field_key": "basics.expected_salary_monthly", "value": {"type":"number","value":20000}}
-      ],
-      "reason": "标签「薪资」匹配到多个字段，需用户选择"
-    },
-    {
-      "field_id": "f_0012",
-      "status": "unsupported",
-      "reason": "控件类型 cascader 暂不支持自动填写"
-    }
-  ],
-  "group_bindings": [                                        // 后端建议的组↔记录绑定（待用户确认）
-    {"group_id": "g_edu_1", "record_id": "rec_01hx...", "match_basis": "education, index 1 ↔ 最高学历在读"}
-  ],
-  "warnings": ["2 个字段选项列表被截断"]
+    "confidence": "high",
+    "requires_confirmation": false
+  }],
+  "group_bindings": [], // 保留兼容字段；当前后端恒空，本地推导绑定
+  "warnings": []
 }
 ```
 
-### 状态语义（严格定义）
+`value.type` 为 `string | number | boolean | date | region | multi`。`source.match_method` 为 `platform_alias | exact_key | alias | semantic`；当前规则实现未接 semantic／大模型。`confidence` 为 high/medium/low 规则等级，不是概率。
 
-| 匹配态 | 含义 | 面板行为 |
-|---|---|---|
-| `resolved` | 唯一资料值 + 类型/枚举转换成功 | 预览待填；confidence=low 或 requires_confirmation 时需勾选 |
-| `missing` | 字段可识别但资料无值 | 列入缺失清单，可现场补（仅本次/存资料） |
-| `ambiguous` | 多个候选无法自动裁决 | 展示候选让用户选 |
-| `unsupported` | 控件/结构超出当前支持矩阵 | 如实报告，转人工 |
+`requires_confirmation` 保留为谨慎处理标志，true 的结果不能直接自动执行。它不表示所有 resolved 项都必须人点确认；后续规则若能消解，应产生新的明确方案，否则作为阻塞报告。未来 semantic 结果仍须受约束验证。
 
-**禁止**：用 `resolved` 表达"大概对"；日期精度不足时宁可 `missing`+reason，不虚构；无依据的性别/意向推断一律不做。
+| 匹配态 | 含义与处理 |
+|---|---|
+| resolved | 唯一资料值且转换成功；结合本地身份、已有值及执行门槛决定动作 |
+| missing | 资料缺失、枚举无法落入或目录未识别，按 reason 区分；需要时请求补充 |
+| ambiguous | 多候选无法确定；可返回 `candidates: [{field_key,value}]`，规则继续消解，仍不确定则停下说明 |
+| unsupported | 控件或结构不支持，报告能力边界 |
 
-**边界状态裁定（P2.2 实现定稿）**：
-- 匹配成功但枚举选项不含资料值 → `missing`，reason 建议码 `enum_no_match`（字段可识别、资料有值、但放不进该控件选项）。
-- 标签完全未匹配到字段目录 → `missing` 且 `prompt_to_profile=false`（说明是目录外的字段，不是资料缺失）。
-- report 的 revision 冲突路径（409）：resolve 请求当前不含期望资料版本，待 P2.3 引入 group_bindings 确认回传时一并对齐。
+missing 可含 `missing_field_key` 和 `prompt_to_profile`。枚举无匹配可用 `enum_no_match` 原因；目录外标签的 `prompt_to_profile=false`，不能误称为资料缺失。日期精度不足、不明确的个人事实不能伪装为 resolved。
 
-## 3. report 上报
+## 4. report 上报
 
-`POST /api/v1/fill/report`（同一 session 的执行摘要）
+`POST /api/v1/fill/report`，同一 session 的执行摘要。
 
 ```jsonc
 {
   "schema_version": 1,
-  "session_id": "fs_01hx...",
-  "form_revision": "rev_3",                                  // 执行时的页面版本（≠resolve 时即 stale）
+  "session_id": "fs_example",
+  "form_revision": "rev_3",
   "items": [
-    {"field_id": "f_0001", "status": "filled",  "verified": true},
-    {"field_id": "f_0003", "status": "skipped", "reason": "已有值，默认不覆盖"},
-    {"field_id": "f_0005", "status": "failed",  "reason": "回读值与目标不一致", "error_code": "verify_mismatch"},
-    {"field_id": "f_0007", "status": "stale",   "reason": "执行时字段已从 DOM 消失"}
+    {"field_id":"f_0001", "status":"filled", "verified":true},
+    {"field_id":"f_0003", "status":"skipped", "reason":"按已有值保护策略保留"},
+    {"field_id":"f_0005", "status":"failed", "reason":"回读不一致", "error_code":"verify_mismatch"},
+    {"field_id":"f_0007", "status":"stale", "reason":"字段已从 DOM 消失"}
   ],
-  "user_added": [                                            // 用户现场补充
-    {"field_key": "basics.native_place", "value": {"type":"region","value":"河南省/周口市"}, "saved_to_profile": true}
-  ]
+  "user_added": []
 }
 ```
 
-执行态语义：`filled`=已写入且回读一致（`verified` 必须来自真实回读，不可凭"没报错"）；`skipped`=策略性跳过（含已有值保护、用户取消）；`failed`=尝试但失败；`stale`=方案过期（页面变化）。`ReportItem.source`（P2.3）：`profile | derived | adhoc` 透传，标记值来源。
+- `filled`：已写入且真实回读一致，不能凭无异常生成 verified。
+- `skipped`：策略保留或停止等未写入情形；reason 需准确，不等同整项完成。
+- `failed`：尝试执行失败。
+- `stale`：方案或定位失效，回到解析。
 
-### 3.1 save-field（P2.3 新增，Bearer 扩展令牌）
+可选 `ReportItem.source` 为 `profile | derived | adhoc`。`user_added` 条目为 `{field_key, value, saved_to_profile}`，记录用户补充，不授权插件猜测未知事实。自动保存及保存后推进属于本地适配编排，不能从 report 成功推定页面已保存。
 
-`POST /api/v1/fill/save-field` `{profile_id, field_key, record_id|null, value}`——面板"存到资料"通道。规则：field_key 必须在字段目录（否则 422）；归属校验越权/不存在一律 404；basics/intention 写 profile JSON、记录区段写 record.content_json（**键=完整 field_key**，与编辑器 SchemaForm 存储约定一致；record_id 缺省取该区段确定性默认记录）；写后 bump profile.revision；返回 `{ok, revision}`。
+## 5. 补资料与记录摘要
 
-### 3.2 resolve 响应可选 `records`（P2.3 新增）
+`POST /api/v1/fill/save-field`：`{profile_id, field_key, record_id|null, value}`。字段必须在目录，否则 422；归属越权／不存在返回 404。basics/intention 写 profile JSON，记录区段写 record.content_json，键为完整 field_key。写后增加 profile.revision，返回 `{ok, revision}`。
 
-`FillResolveResponse.records?: [{id, section, display}]`——绑定下拉所需的记录摘要由 resolve 响应顺带回传（令牌不进面板、面板不单独拉档案）。失败可缺省，面板降级为仅展示建议。
+接口兼容行为：缺省 record_id 时取区段默认记录。自主流程对重复记录补资料应明确指定已确定的 record_id，避免错写；保存到资料与仅本次使用需尊重用户选择。
 
-## 4. 过期与重试
+记录摘要不属于后端 `FillResolveResponse`。当前扩展后台通过 `GET /profiles/{id}/records` 获取，整理成 `{id, section, sort_order, label, start_date?, end_date?}`，通过内部 `AR_LIST_RECORDS` 或 `AR_RESOLVE` 的外层 `records` 传给本地流程。摘要用于身份和占用判断，不下发整份档案或令牌。
 
-- 方案绑定 `document_id + form_revision + profile_revision`。执行前插件校验三者，任一变化 → 拒绝执行，重新解析（多轮 resolve 合法）。
-- resolve 网络失败重试沿用同一 `request_id`；report 至少一次送达（可重复，服务端按 session 幂等合并）。
-- HTTP 语义：401 令牌失效（触发重新授权）｜403 无权访问该 profile｜409 revision 冲突｜413 载荷超限｜422 schema_version 不支持（响应携带支持的版本列表）。
+## 6. 版本、过期与重试
 
-## 5. 隐私边界（协议层强制）
+目标约束：方案关联 `document_id + form_revision + profile_revision` 和有效期，任何相关变化都应拒绝旧方案并重新解析／匹配。组号不是跨轮稳定身份，条件展开后须重新校验。
 
-- 上行只含：注册域名、字段元信息、申请上下文的显式字段。
-- 禁止上行：整页 HTML、DOM 片段、完整 URL（含 query）、Cookie、页面中已有字段的原值（只传 `current_value.state` 枚举）、验证码图片、文件内容。
-- 下行只含：目标字段值及其解释；不下发整份资料——content script 每次只收到已确认字段的值。
-- 日志（fill_session）只存：统计、状态、reason、字段 key；不存资料全文。
+当前协议已返回 profile_revision/expires_at，但 resolve 请求不含期望资料版本；不能据此声称三者的完整执行前校验已经实现。端到端版本及过期校验属于待补能力。
+
+相同 resolve 请求的网络重试复用 request_id；页面、绑定或裁决发生变化时生成新请求。report 至少一次送达及幂等合并是可靠性要求，不能仅凭接口存在认为已验证。
+
+HTTP 错误按接口实际 reason 处理：401 授权失效、403 无权访问、409 冲突、413 载荷超限、422 校验失败。不得把旧阶段计划中的 409 路径当成现有版本校验保证。
+
+## 7. 隐私
+
+上行仅域名、字段元信息、显式申请上下文及绑定 ID。不传整页 HTML、DOM、locator、完整 URL、Cookie、已有原值、验证码、文件内容。下行仅当前方案所需字段值、来源及必要记录摘要，不传整份档案。令牌只在后台。
+
+日志仅统计、状态、原因和字段 key，不保存资料全文或凭据。`.playwright-mcp/` 不读取、提交或同步；秘密只在 docker/.env，不读值、不打印。

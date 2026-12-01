@@ -11,7 +11,15 @@
 // 供绑定区「建议依据」展示。
 // 隐私边界：本模块是纯函数，只在面板内存中比较页面值与记录标签；上报后端的只有
 // recordId（绑定向导所需），页面原值与记录匹配过程不出本模块、不上行。
-// 红线：不读密码框/验证码/隐藏域（调用方只传解析器产出的 ParsedField）；不做网络请求。
+// T31（2026-11-11 实习/工作合并分区 T12 自动续填实测，docs/implementation-plan.md T31）：
+// suggestIdentityBindings 扩展 allowedSections（合并分区无 T18 标注的组在激活分区映射
+// sections 内匹配——旧版整组跳过导致续填轮绑定必丢、组落默认记录串数据）与同名多命中
+// 日期严格消歧：按 start/end 角色分别对齐可用年份，冲突候选淘汰（年份集合无角色相交会
+// 把 start 冲突的候选误判命中，主会话初审反例：表单 2020~2024 vs 候选 2021~2024）；
+// 仍歧义 → 无建议，绝不自动串记录（App.vue autoRefill 门槛拦截自动填充，留绑定下拉手选）。
+// T31 收敛（主会话意见）：不做跨轮 carry/签名记忆——续填轮表单已写入身份+日期值，身份
+// 匹配可重新推导绑定。红线：不读密码框/验证码/隐藏域（调用方只传解析器产出的 ParsedField）；
+// 不做网络请求。
 
 import type { ParsedField } from '../parser/types';
 import type { RecordSummary } from '../messaging';
@@ -34,6 +42,11 @@ export const IDENTITY_LABELS: ReadonlySet<string> = new Set([
   '公司全称',
   '工作单位',
   '供职单位',
+  '项目名称',
+  '项目/课题名称',
+  '课题名称',
+  '成员姓名',
+  '亲属姓名',
 ]);
 
 /** 身份文本归一化：NFKC（全半角）→ 去全部空白 → trim（大小写对中文无感，保持保守不折叠） */
@@ -41,19 +54,105 @@ export function normalizeIdentityText(text: string): string {
   return (text ?? '').normalize('NFKC').replace(/\s+/g, '').trim();
 }
 
+/** 日期证据控件类型：panel 驱动的日期系控件（date_panel 含 month_only 变体，T11） */
+const DATE_VALUE_TYPES: ReadonlySet<string> = new Set(['date', 'month', 'datetime-local', 'date_panel']);
+/** 日期证据标签兜底：控件类型判不了时按标签文本（入职时间/毕业时间/起止日期…） */
+const DATE_LABEL_RE = /时间|日期/;
+/** T31 起止角色标签：开始侧（开始/起始/入职/入学/参加工作） */
+const START_LABEL_RE = /开始|起始|入职|入学|参加工作/;
+/** T31 起止角色标签：结束侧（结束/截止/离职/毕业） */
+const END_LABEL_RE = /结束|截止|离职|毕业/;
+
+/** 字段是否携带日期值证据（控件类型或标签判定；只看解析器产出的 label/control，无 DOM 访问） */
+function isDateishField(f: ParsedField): boolean {
+  if (DATE_VALUE_TYPES.has(f.control?.type ?? '')) return true;
+  return DATE_LABEL_RE.test(f.label ?? '');
+}
+
+/**
+ * T31 日期证据（2026-11-11 实习/工作合并分区同名公司实测）：文本中的四位年份集合
+ * （仅收 19xx/20xx，去重升序）。页面日期显示格式差异（2024-07-01 / 2024.07 / 2024年7月）
+ * 归一化后都稳定出同一年 → 页面值与资料记录日期可按年份粒度对齐（T27b 同款放宽）。
+ */
+export function extractDateYears(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of (text ?? '').matchAll(/\d{4}/g)) {
+    const s = m[0];
+    if (/^(19|20)\d{2}$/.test(s)) out.add(s);
+  }
+  return [...out].sort();
+}
+
+/** 起止角色分开的年份证据（角色不分的年份集合相交会把 start 冲突的候选误判命中——
+ *  主会话初审反例：表单 2020~2024 vs 候选 2021~2024，end 同年相交但 start 矛盾） */
+export interface DateYearEvidence {
+  start: string[];
+  end: string[];
+}
+
+/**
+ * T31 表单组内日期证据：日期类字段（控件类型 ∈ DATE_VALUE_TYPES 或标签含「时间/日期」）
+ * 非空 current_value 按标签起止角色归入 start/end 年份集合（去重升序）；角色不明（两类
+ * 标注都不中，如「起止时间」单框区间）不作为角色证据（宁缺证据不猜角色）。某角色为空
+ * 数组 = 该角色无页面证据。
+ */
+export function pageDateEvidence(members: readonly ParsedField[]): DateYearEvidence {
+  const start = new Set<string>();
+  const end = new Set<string>();
+  for (const m of members ?? []) {
+    if (!isDateishField(m)) continue;
+    const v = m.current_value ?? '';
+    if (!v.trim()) continue;
+    const label = m.label ?? '';
+    const isStart = START_LABEL_RE.test(label);
+    const isEnd = END_LABEL_RE.test(label);
+    if (!isStart && !isEnd) continue;
+    for (const y of extractDateYears(v)) {
+      if (isStart) start.add(y);
+      if (isEnd) end.add(y);
+    }
+  }
+  return { start: [...start].sort(), end: [...end].sort() };
+}
+
+/** 资料记录的日期证据：start_date/end_date 各自提取年份集合（角色天然分开） */
+export function recordDateEvidence(r: RecordSummary): DateYearEvidence {
+  return {
+    start: extractDateYears(r.start_date ?? ''),
+    end: extractDateYears(r.end_date ?? ''),
+  };
+}
+
+/**
+ * T31 角色冲突判定：某角色页面有证据且记录该角色有年份、但两个集合不相交 → 记录与表单
+ * 矛盾（如页面 start=2020 而记录 start=2021）。任一角色无证据或无年份 → 不构成冲突
+ * （无从否定；歧义由「唯一幸存」规则兜住）。
+ */
+export function dateEvidenceConflicts(page: DateYearEvidence, rec: DateYearEvidence): boolean {
+  const clash = (p: string[], r: string[]): boolean =>
+    p.length > 0 && r.length > 0 && !r.some((y) => p.includes(y));
+  return clash(page.start, rec.start) || clash(page.end, rec.end);
+}
+
 /**
  * 组↔记录身份预绑定建议（纯函数）。
  * - 按 groupId 分组（无 groupId 的字段跳过）；组 section = 组内字段 section（T18 标注）
- *   非空值的唯一值——无标注或有多个区段值 → 该组跳过（宁缺毋滥，绝不盲绑）。
+ *   非空值的唯一值。
+ * - T31 扩展：allowedSections（激活分区映射的 sections，App.vue 传入）给到时，无 T18
+ *   标注的组（合并分区如「实习/工作经历」→ [internship, work]，单候选标注不生效）也在
+ *   allowedSections 内的记录池做身份匹配；有标注的组维持原区段池、标注不在 allowedSections
+ *   内则跳过（不得跨分区绑）。allowedSections 缺省 → 行为与旧版完全一致（无标注组跳过）。
  * - 身份字段 = 组内第一个 label(trim) ∈ IDENTITY_LABELS 且 current_value 非空非 null 的字段。
  * - 匹配：normalize(页面值) 与 normalize(记录标签) 双向包含（任一包含另一即命中）；
  *   页面值归一化后长度 < 4 不参与（防「无」「--」等占位文本误绑）。
- * - 候选 = 该组 section 的全部资料记录；恰好 1 条命中 → 建议；0 或 ≥2 条 → 无建议
- *   （保持未绑定，由用户在绑定下拉手选）。
+ * - T31 多命中同名消歧：命中 ≥2 条（实习/工作同名公司）时按 start/end 角色日期证据
+ *   冲突淘汰（dateEvidenceConflicts）；恰好剩 1 条 → 建议（basis 注明年份佐证）；仍 0 或
+ *   ≥2 条 → 无建议（歧义绝不自动串记录，留绑定下拉用户手选）。
  */
 export function suggestIdentityBindings(
   fields: ParsedField[],
   records: RecordSummary[],
+  allowedSections?: readonly string[],
 ): Record<string, IdentitySuggestion> {
   const out: Record<string, IdentitySuggestion> = {};
   const byGroup = new Map<string, ParsedField[]>();
@@ -67,8 +166,28 @@ export function suggestIdentityBindings(
     const sections = [
       ...new Set(members.map((m) => (m.section ?? '').trim()).filter((s) => !!s)),
     ];
-    if (sections.length !== 1) continue; // 无 T18 标注或多区段值：不做身份预绑定
-    const section = sections[0];
+    let pool: RecordSummary[];
+    if (sections.length === 1) {
+      if (allowedSections && !allowedSections.includes(sections[0])) continue; // 标注区段不在激活映射：不跨分区绑
+      pool = (records ?? []).filter((r) => r.section === sections[0]);
+    } else if (sections.length === 0 && allowedSections && allowedSections.length > 0) {
+      // T31：合并分区无 T18 标注 → 在激活分区映射 sections 内匹配（此前整组跳过 → 续填轮绑定必丢）
+      pool = (records ?? []).filter((r) => allowedSections.includes(r.section));
+    } else {
+      continue; // 多区段标注矛盾，或无标注且无激活映射：维持宁缺毋滥
+    }
+    if (pool.length > 0 && pool.every((r) => r.section === 'family')) {
+      const relation = members.find((m) => /^(关系|称谓|主要家庭成员|请选择主要家庭成员)$/.test(m.label.trim()) && m.current_value?.trim());
+      const name = members.find((m) => /^(姓名|成员姓名|亲属姓名)$/.test(m.label.trim()) && m.current_value?.trim());
+      if (relation || name) {
+        const hits = pool.filter((r) =>
+          (!relation || normalizeIdentityText(r.relation ?? '') === normalizeIdentityText(relation.current_value!)) &&
+          (!name || normalizeIdentityText(r.label) === normalizeIdentityText(name.current_value!)),
+        );
+        if (hits.length === 1) out[gid] = { recordId: hits[0].id, basis: '家庭关系／姓名唯一匹配' };
+        continue;
+      }
+    }
     const identityField = members.find(
       (m) =>
         IDENTITY_LABELS.has((m.label ?? '').trim()) &&
@@ -79,16 +198,30 @@ export function suggestIdentityBindings(
     if (!identityField) continue;
     const pageValue = identityField.current_value ?? ''; // find 谓词已保证非空（防御 + TS 收窄）
     const np = normalizeIdentityText(pageValue);
-    if (np.length < 4) continue; // 「无」「--」等短占位不参与（防误绑）
-    const hits = (records ?? []).filter((r) => {
-      if (r.section !== section) return false;
+    if (np.length < (pool.every((r) => r.section === 'family') ? 2 : 4)) continue;
+    let hits = pool.filter((r) => {
       const nr = normalizeIdentityText(r.label ?? '');
       return nr !== '' && (nr.includes(np) || np.includes(nr));
     });
-    if (hits.length !== 1) continue; // 0 或多条命中：不猜，留空由用户手选
+    // T31 同名公司日期消歧：命中多条时按 start/end 角色分别对齐可用年份，冲突候选拒绝
+    // （如页面 2020~2024 vs 候选 start 2021 → start 角色矛盾即淘汰）；恰好剩 1 条才采用
+    let dateConfirmed = false;
+    if (hits.length > 1) {
+      const page = pageDateEvidence(members);
+      if (page.start.length > 0 || page.end.length > 0) {
+        const survivors = hits.filter((r) => !dateEvidenceConflicts(page, recordDateEvidence(r)));
+        if (survivors.length === 1) {
+          hits = survivors;
+          dateConfirmed = true;
+        }
+      }
+    }
+    if (hits.length !== 1) continue; // 0 或多条命中：不猜，留空由用户手选（歧义绝不自动串记录）
     out[gid] = {
       recordId: hits[0].id,
-      basis: `页面身份「${pageValue}」↔ 记录「${hits[0].label}」`,
+      basis: dateConfirmed
+        ? `页面身份「${pageValue}」+ 起止年份佐证 ↔ 记录「${hits[0].label}」`
+        : `页面身份「${pageValue}」↔ 记录「${hits[0].label}」`,
     };
   }
   return out;
@@ -115,6 +248,10 @@ export function suggestRemainingBinding(
   activeSections: readonly string[],
 ): IdentitySuggestion | null {
   if (!activeSections || activeSections.length === 0) return null; // 无激活映射：不做消除法
+  if (fields.length === 0 || fields.some((field) => !field.groupId || field.groupId !== fields[0].groupId)) return null;
+  const targetSection = activeSections.length === 1 ? activeSections[0] : null;
+  if (targetSection && fields.some((field) => field.section && field.section !== targetSection)) return null;
+  const projectForm = activeSections.length === 1 && activeSections[0] === 'project';
   const hasIdentityValue = (fields ?? []).some(
     (m) =>
       IDENTITY_LABELS.has((m.label ?? '').trim()) &&
@@ -129,7 +266,7 @@ export function suggestRemainingBinding(
   if (pool.length !== 1) return null; // 0=候选池空；≥2=歧义不猜（宁缺毋滥）
   return {
     recordId: pool[0].id,
-    basis: `新空表单 → 剩余未绑定记录「${pool[0].label}」消除法`,
+    basis: projectForm ? `项目分区唯一未占用项目记录「${pool[0].label}」` : `新空表单 → 剩余未绑定记录「${pool[0].label}」消除法`,
   };
 }
 
@@ -149,6 +286,57 @@ export function suggestRemainingBinding(
  * - cardTexts：只读卡文本集合（collectEditEntries 的 cardText，编辑态表单不在内）；
  * - records：资料记录摘要（RecordSummary，T20c 起带 start_date）。
  */
+/** 单卡归属判定（T20c/T27 历史语义，原样抽出供占用判定与未归属卡检测共用——逻辑零改动）：
+ *  label 直配或尾部 8 字命中，且（无日期 ∥ start 任一命中 ∥ end 任一命中，T27b 年份粒度） */
+function cardClaimsRecord(card: string, rec: RecordSummary): boolean {
+  const nr = normalizeIdentityText(rec.label ?? '');
+  if (!nr) return false; // label 归一化为空的记录不参与判定
+  const nd = normalizeIdentityText(rec.start_date ?? '');
+  const ne = normalizeIdentityText(rec.end_date ?? '');
+  // T27a（2026-11-11 中国航空集团站实测）：站点卡显示学校**简称**（⊂ 记录全称）→ label
+  // 直配失败时用 label 尾部 8 字兜底（中文校名尾部 8 字特异度足够）。
+  const tail = nr.length >= 8 ? nr.slice(-8) : nr;
+  // T27b：日期证据放宽到**年份**——站点导入的粗略日期(2021-01-01)与档案精确日期
+  // (2021-07-01)同公司同年即应视为同一条经历(中国航空集团站实习/工作分区实测)。
+  const dateHit = (d: string, c: string): boolean => {
+    if (d === '') return false;
+    return c.includes(d) || c.includes(d.slice(0, 4));
+  };
+  // T36（2026-11-11 中国航空集团站现场）：历史占用语义（label 直配/尾 8 字 + 起止任一年份命中）
+  // **保持不变**（主会话明确要求，简称≠全称且非包含关系的卡不在此扩规则）。
+  const labelHit = card.includes(nr) || (nr.length >= 8 && card.includes(tail));
+  if (!labelHit) return false;
+  return nd === '' || dateHit(nd, card) || (ne !== '' && dateHit(ne, card));
+}
+
+export function selectPendingRecord(
+  records: readonly RecordSummary[],
+  taken: ReadonlySet<string>,
+  activeSections: readonly string[],
+): RecordSummary | null {
+  return records.filter((r) => activeSections.includes(r.section) && !taken.has(r.id))
+    .sort((a, b) => activeSections.indexOf(a.section) - activeSections.indexOf(b.section) || a.sort_order - b.sort_order || a.id.localeCompare(b.id))[0] ?? null;
+}
+
+/** 只有当前流程明确打开的新表单才可使用目标记录，既有身份冲突立即拒绝。 */
+export function bindPendingRecord(
+  fields: ParsedField[],
+  record: RecordSummary,
+  records: RecordSummary[],
+  activeSections: readonly string[],
+): Record<string, IdentitySuggestion> {
+  if (!activeSections.includes(record.section)) return {};
+  const groups = [...new Set(fields.map((f) => f.groupId).filter((g): g is string => !!g))];
+  if (groups.length !== 1) return {};
+  const identified = suggestIdentityBindings(fields, records, activeSections);
+  if (identified[groups[0]]) return identified[groups[0]].recordId === record.id ? identified : {};
+  const identityFields = fields.filter((f) => IDENTITY_LABELS.has(f.label.trim()) ||
+    (record.section === 'family' && /^(姓名|关系|称谓|主要家庭成员|请选择主要家庭成员)$/.test(f.label.trim())));
+  if (identityFields.some((f) => f.current_value?.trim())) return {};
+  if (dateEvidenceConflicts(pageDateEvidence(fields), recordDateEvidence(record))) return {};
+  return { [groups[0]]: { recordId: record.id, basis: '本轮插件新增的待处理记录' } };
+}
+
 export function computeOccupiedRecordIds(
   cardTexts: readonly string[],
   records: readonly RecordSummary[],
@@ -161,29 +349,51 @@ export function computeOccupiedRecordIds(
     .filter((t) => t !== '');
   if (!ncards.length) return occupied;
   for (const rec of records ?? []) {
-    const nr = normalizeIdentityText(rec.label ?? '');
-    if (!nr) continue; // label 归一化为空的记录不参与判定
-    const nd = normalizeIdentityText(rec.start_date ?? '');
-    const ne = normalizeIdentityText(rec.end_date ?? '');
-    // T27a（2026-11-11 中国航空集团站实测）两处放宽：
-    // ①站点卡显示学校**简称**（卡文本「网络空间部队信息工程大学」⊂ 记录全称
-    //   「中国人民解放军网络空间部队信息工程大学」）→ label 直配失败时用 label
-    //   尾部 8 字兜底（中文校名尾部 8 字特异度足够）；
-    // ②日期证据 start/end **任一**命中即坐实（卡上入学时间被改为 09-30、档案
-    //   09-01，start 单证据会漏判在读记录）。
-    const tail = nr.length >= 8 ? nr.slice(-8) : nr;
-    // T27b:日期证据放宽到**年份**——站点导入的粗略日期(2021-01-01)与档案精确日期
-    // (2021-07-01)同公司同年即应视为同一条经历(中国航空集团站实习/工作分区实测)
-    const dateHit = (d: string, card: string): boolean => {
-      if (d === '') return false;
-      return card.includes(d) || card.includes(d.slice(0, 4));
-    };
-    const hit = ncards.some((card) => {
-      const labelHit = card.includes(nr) || (nr.length >= 8 && card.includes(tail));
-      if (!labelHit) return false;
-      return nd === '' || dateHit(nd, card) || (ne !== '' && dateHit(ne, card));
-    });
-    if (hit) occupied.add(rec.id);
+    if (ncards.some((card) => cardClaimsRecord(card, rec))) occupied.add(rec.id);
   }
   return occupied;
+}
+
+/**
+ * T36（2026-11-11 中国航空集团站实测）分区既有条目计数（sectionShortages 的 have 口径纯函数）：
+ * 旧口径只数「解析编辑组」（按 resolve field_key 前缀投票归属区段）——只读卡不产生解析组，
+ * 其代表的记录漏计 → 合并分区 work=1/internship=0 误判缺口 → autoAdd 误点「添加」开出重复
+ * 空表单。新口径（主会话核对指示：按 record ID 去重，不双计）：
+ * ① 只读卡占用记录（computeOccupiedRecordIds）按记录**自身区段**计数；
+ * ② 编辑组绑定了记录 → 该记录按自身区段计数，与 ① 用 claimed 集合去重（同一条记录只计
+ *    一次，即便组投票区段≠记录区段——合并分区常态）；
+ * ③ 未绑定但**有值**的编辑组 → 保守 +1（组投票区段）：打不开对应关系但页面确有这条经历，
+ *    宁可 have 偏大不误 add；
+ * ④ **全空**编辑组不计（autoAdd 刚点开的未保存空表单不是「卡」，不代表页面已有经历）。
+ * 返回 section → have 计数 Map。纯函数（同文件既有边界：只在面板内存比较，不上行任何值）。
+ */
+export function sectionHaveCounts(
+  records: readonly RecordSummary[],
+  occupiedRecordIds: ReadonlySet<string>,
+  attributedGroups: ReadonlyArray<{ section: string | null; hasValue: boolean; recordId?: string | null }>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const bump = (section: string): void => {
+    counts.set(section, (counts.get(section) ?? 0) + 1);
+  };
+  const byId = new Map((records ?? []).map((r) => [r.id, r as RecordSummary]));
+  const claimed = new Set<string>(); // 已入账记录 id（占用 ∪ 绑定去重，同一条记录只计一次）
+  for (const [id, rec] of byId) {
+    if (!occupiedRecordIds?.has(id)) continue;
+    claimed.add(id);
+    bump(rec.section); // 只读卡按记录自身区段计数
+  }
+  for (const g of attributedGroups ?? []) {
+    if (!g.hasValue) continue; // ④ 未保存空表单不是卡
+    const rec = g.recordId ? byId.get(g.recordId) : undefined;
+    if (rec) {
+      if (!claimed.has(rec.id)) {
+        claimed.add(rec.id);
+        bump(rec.section); // ② 绑定记录按自身区段计数（不按组投票区段，避免同记录双计）
+      }
+      continue;
+    }
+    if (g.section) bump(g.section); // ③ 未绑定非空编辑组保守 +1
+  }
+  return counts;
 }

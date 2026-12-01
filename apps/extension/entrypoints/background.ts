@@ -84,7 +84,7 @@ async function route(msg: BackgroundRequest, sender?: unknown): Promise<Backgrou
       };
     }
     case 'AR_RESOLVE':
-      return await handleResolve(msg.summary, msg.bindings);
+      return await handleResolve(msg.summary, msg.bindings, msg.sectionScope);
     case 'AR_SAVE_FIELD':
       return await handleSaveField(msg.payload as SaveFieldPayload);
     case 'AR_LIST_PROFILES':
@@ -94,11 +94,12 @@ async function route(msg: BackgroundRequest, sender?: unknown): Promise<Backgrou
     case 'AR_LIST_RECORDS':
       return await handleListRecords();
     case 'AR_FILL':
-      return await handleFill(msg.payload as FillCommand);
+      return await handleFill(msg.payload as FillCommand, sender);
     case 'AR_SAVE_PAGE':
       // P4.4：自动点页面「保 存」（填充全部成功后触发；投递/预览仍绝不点击）
       return await forwardToTab(msg, sender);
     case 'AR_PARSE_GET':
+    case 'AR_PARSE_SNAPSHOT':
     case 'AR_PARSE_RUN':
       // 优先回源标签页（sender.tab）：active+currentWindow 在多窗口/授权弹窗残留时定位错（E2E 实测事故）
       return await forwardToTab(msg, sender);
@@ -116,13 +117,14 @@ async function route(msg: BackgroundRequest, sender?: unknown): Promise<Backgrou
 async function handleResolve(
   summary: ParseSummary,
   bindings?: Record<string, string>,
+  sectionScope?: string | null,
 ): Promise<BackgroundResponse> {
   const token = await getToken();
   if (!token) {
     return { ok: false, error: '尚未连接资料中心，请先在面板中连接', code: 'NOT_CONNECTED' };
   }
   const profileId = await ensureProfileId(token);
-  const body = buildResolveBody(summary, profileId, bindings);
+  const body = buildResolveBody(summary, profileId, bindings, sectionScope);
   try {
     const resolve = await request<FillResolveResponse>('/fill/resolve', {
       method: 'POST',
@@ -162,6 +164,7 @@ async function fetchRecordSummaries(token: string, profileId: string): Promise<R
       label,
       start_date: dateOf(r, 'start_date'),
       end_date: dateOf(r, 'end_date'),
+      ...(r.section === 'family' ? { relation: dateOf(r, 'relation') } : {}),
     };
   });
 }
@@ -220,8 +223,16 @@ async function handleListProfiles(): Promise<BackgroundResponse> {
   try {
     const profiles = await fetchProfileBriefs(token);
     const { profile_id: stored } = await browser.storage.local.get(PROFILE_KEY);
-    // 记住的选择已被删除时不回传，避免面板下拉停在被删档案上
-    const profileId = typeof stored === 'string' && profiles.some((p) => p.id === stored) ? stored : null;
+    // 记住的选择已被删除时不回传，避免面板下拉停在被删档案上；
+    // 无有效选择时与 resolve 的 ensureProfileId 一致：回退默认档案（无默认取第一个）并记住
+    let profileId: string | null = null;
+    if (typeof stored === 'string' && profiles.some((p) => p.id === stored)) {
+      profileId = stored;
+    } else if (profiles.length) {
+      const chosen = profiles.find((p) => p.is_default) ?? profiles[0]!;
+      await browser.storage.local.set({ [PROFILE_KEY]: chosen.id });
+      profileId = chosen.id;
+    }
     return { ok: true, profiles, profileId };
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
@@ -272,7 +283,7 @@ async function handleListRecords(): Promise<BackgroundResponse> {
 
 /** 从 storage 记住的选择取 profile_id；选择已失效/被删则回退默认档案并记住（否则 resolve 404） */
 async function ensureProfileId(token: string): Promise<string> {
-  const profiles = await request<Array<{ id: string; name: string; is_default: boolean }>>('/profiles', { token });
+  const profiles = await fetchProfileBriefs(token);
   if (!profiles.length) {
     throw new Error('资料中心还没有档案，请先在管理站创建档案');
   }
@@ -285,7 +296,12 @@ async function ensureProfileId(token: string): Promise<string> {
 
 /** export 仅为 scripts/background-routing-unit.mjs 可导入（T26：fields[].key_candidates
  *  透传断言，2026-11-11 歧义裁决多轮消解排查）；函数体零改动。 */
-export function buildResolveBody(summary: ParseSummary, profileId: string, bindings?: Record<string, string>) {
+export function buildResolveBody(
+  summary: ParseSummary,
+  profileId: string,
+  bindings?: Record<string, string>,
+  sectionScope?: string | null,
+) {
   const fields = summary.fields.map((f) => ({
     field_id: f.fieldId,
     ...(f.groupId ? { group_id: f.groupId } : {}),
@@ -334,6 +350,8 @@ export function buildResolveBody(summary: ParseSummary, profileId: string, bindi
       form_revision: summary.formRevision,
       application_context: null,
     },
+    // T38：页面大项区段证据（个人信息→basics），非组字段跨区段同名标签消解用
+    ...(sectionScope ? { section_scope: sectionScope } : {}),
     groups,
     fields,
   };
@@ -365,12 +383,12 @@ function docIdFor(summary: ParseSummary): string {
 // fill：转发执行命令 → content 执行 → 上报 /fill/report
 // ---------------------------------------------------------------------------
 
-async function handleFill(payload: FillCommand): Promise<BackgroundResponse> {
+async function handleFill(payload: FillCommand, sender?: unknown): Promise<BackgroundResponse> {
   const token = await getToken();
   if (!token) {
     return { ok: false, error: '扩展令牌已失效，请重新连接', code: 'AUTH_EXPIRED' };
   }
-  const content = await forwardToActiveTab({ type: 'AR_FILL', payload });
+  const content = await forwardToTab({ type: 'AR_FILL', payload }, sender);
   if (!content.ok || !('items' in content) || !Array.isArray(content.items)) {
     return { ok: false, error: `执行失败：${'error' in content && content.error ? content.error : 'content script 无响应'}` };
   }

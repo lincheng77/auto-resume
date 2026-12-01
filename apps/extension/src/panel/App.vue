@@ -1,33 +1,19 @@
 <script setup lang="ts">
-// 悬浮球 + 面板（docs/adapter-guide.md §5）三步流：
-// ①解析（P2.1）→ ②思考：resolved/missing/ambiguous/unsupported 分组预览，resolved 逐项可取消
-// 勾选、已有值默认保护（勾选即覆盖）；P2.3 新增三个交互（机制=多轮 resolve，协议 §4）：
-//   · 重复组绑定区：每组一个下拉（默认后端建议），变更后标记"需重新匹配"，点「重新匹配」
-//     触发二次 resolve（bindings 回传 groups[].bound_record_id）；
-//   · ambiguous：候选单选后加入"待重新匹配"，二次 resolve 时该字段 key_candidates=[所选 key]；
-//   · missing 补录：输入框 + 两态开关「仅本次」（本地 adhoc，不请求）／「存到资料」
-//     （AR_SAVE_FIELD 成功后并入待重新匹配）。
-// → ③报告：filled/skipped/failed/stale 逐项 + 原因 + 来源（资料/派生/本次输入），完成后后台上报。
-// P4.1：解析视图附适配器回传的「页面显示未填」标注（summary.missingOnPage，智联只读卡片 -- 信号）。
-// T16：applyResolve 后按分区算「页面解析组数 vs 资料记录数」条目缺口，缺口>0 且该分区本会话
-// 未补过 → 自动点页面「添加」补足差额（用户决策 2026-11-08 放开事故#10「插件不点添加」红线，
-// 仅此一处分条目补足；「保 存」「取 消」「预览」「立即投递」仍绝不点击）→ 全部点完后
-// 复用 load(true)+startResolve 重新解析+重新匹配，二轮结果照常展示。
-// T16b：空记录分区只有「添加」入口、无「编辑」→ 2.0 卡死场景的引导——面板打开自动解析后
-// 0 字段且无报错 → 读右侧激活分区名→lookupSection 得 section 候选→该区段档案有记录且页面
-// 有「添加」入口 → 自动点一次「添加」开首表单后重走解析+匹配（护栏同 T16：每分区只引导一次）。
-// T12：保存失败（编辑态未退出）且页面出现校验红字 → 新出现的条件必填往往档案已有值
-// （如 work.start_date）→ 自动续填一轮再存；轮次上限 2、缺失/歧义需用户输入即停（绝不虚构）。
-// 未授权态只显示授权引导，不透出功能。全程无自动提交（投递/预览永不点击）。
+// 浮窗打开只展示入口；用户选择按步骤或自动化后才启动解析 → 思考 → 执行。
+// 智联的导航、编辑、添加及保存由适配层处理，字段决策与回读复用规则循环。
+// 旧手动诊断工具保留在详情入口，不参与正常启动流程。
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { version as extensionVersion } from '../../package.json';
 import { requestBackground, requestParse } from '../messaging';
+import { getAdapter } from '../adapters';
 import {
   collectEditEntries,
+  findSectionItems,
   findAddEntryButton,
+  findUnsavedJumpPromptClose, // T31：站点「跳转提示：当前模块还未保存」弹窗的仅-Close 关闭入口
   getActiveSectionName,
-  hasEditForm, // T20g：autoAdd 取消门槛改用「可见编辑表单」信号（isEditing 在多卡分区失真）
-  isEditing,
+  hasEditForm, // T20g：autoAdd 取消门槛改用「可见编辑表单」信号（isEditing 在多卡分区失真）；T31 cancelEdit / T34 空区引导同款
   isSingleValueOnlyPartition, // T22：单值字段分区护栏（纯函数内核在适配器，drivers-unit 单测）
   lookupSection,
 } from '../adapters/zhaopin-campus';
@@ -46,12 +32,312 @@ import type {
   ResolveResultItem,
 } from '../messaging';
 import type { ParseSummary, ParsedField } from '../parser/types';
-import { computeOccupiedRecordIds, suggestIdentityBindings, suggestRemainingBinding, type IdentitySuggestion } from './identityBinding';
+import {
+  computeOccupiedRecordIds,
+  sectionHaveCounts, // T36：分区既有条目计数（只读卡占用∪编辑绑定按 record ID 去重 + 未绑定非空组保守计）
+  suggestIdentityBindings,
+  suggestRemainingBinding,
+  type IdentitySuggestion,
+} from './identityBinding';
 import { summaryToYaml } from './yaml';
+import { activateRun, stopRun, isRunActive, runAutonomous, resolveExpiry } from './autonomous';
+import { requiresRecordBinding, type FormDecision } from './decision';
+import { verifySavedCard } from './savedCard';
+import { bindPendingRecord, selectPendingRecord } from './identityBinding';
 
 type View = 'parse' | 'plan' | 'report';
 
 const open = ref(false);
+const autonomousRunning = ref(false);
+const autonomousMessage = ref('');
+const autonomousPlan = ref<FormDecision | null>(null);
+let autonomousId: string | null = null;
+const runMode = ref<'guided' | 'automatic' | null>(null);
+const guidedStep = ref<'idle' | 'identify' | 'section' | 'parse' | 'execute' | 'done'>('idle');
+const runSection = ref('');
+const diagnosticsOpen = ref(false);
+let continueStep: ((proceed: boolean) => void) | null = null;
+let contextTimer: ReturnType<typeof setInterval> | null = null;
+
+function waitForStep(): Promise<boolean> {
+  return new Promise((accept) => { continueStep = accept; });
+}
+
+function advanceGuided(): void {
+  const accept = continueStep;
+  continueStep = null;
+  accept?.(true);
+}
+
+function clearRunView(): void {
+  summary.value = null;
+  resolve.value = null;
+  bindings.value = {};
+  identityBases.value = {};
+  checked.value = {};
+  fillItems.value = [];
+  reportStats.value = {};
+  autonomousPlan.value = null;
+  diagnosticsOpen.value = false;
+  clearFieldMarks(document);
+  resetPipeline();
+}
+
+function resetStart(): void {
+  if (autonomousRunning.value) return;
+  clearRunView();
+  runMode.value = null;
+  guidedStep.value = 'idle';
+  autonomousMessage.value = '';
+  error.value = null;
+  pageSaveState.value = 'idle';
+}
+
+function stopAutonomous(): void {
+  if (autonomousId) stopRun(autonomousId);
+  continueStep?.(false);
+  continueStep = null;
+  autonomousMessage.value = '已请求停止；当前字段完成后不再继续，页面可能有未保存修改';
+}
+
+/** 分步模式大项判定：分区名经 lookupSection 落在 basics 候选，且名字本身指个人信息/基本信息
+ *  （排除「自我评价」这类同样映射 basics 但语义不同的分区；银联模板分区名为「个人基本信息」）。 */
+function isBasicsSectionName(name: string | null): boolean {
+  if (!name) return false;
+  if (!lookupSection(name)?.sections?.includes('basics')) return false;
+  return /个人信息|基本信息/.test(name);
+}
+
+/** T38：请求级 section_scope——发送 resolve 前实时读页面激活大项；个人信息等 basics 分区
+ *  表单携带 'basics'，供 resolver 消解跨区段同名标签（如「毕业时间」）。所有 AR_RESOLVE
+ *  发送路径（分步运行/手动解析/重新匹配）统一走这里，避免部分路径漏带。 */
+function currentSectionScope(): string | null {
+  return isBasicsSectionName(getActiveSectionName(document)) ? 'basics' : null;
+}
+
+async function startAutonomous(mode: 'guided' | 'automatic'): Promise<void> {
+  if (autonomousRunning.value || loading.value || resolving.value || filling.value || autoAdding.value || guidingEmptySection || needAuth.value) return;
+  if (contextTimer) clearInterval(contextTimer);
+  contextTimer = null;
+  const id = crypto.randomUUID();
+  clearRunView();
+  runMode.value = mode;
+  guidedStep.value = mode === 'guided' ? 'identify' : 'execute';
+  const context = { url: location.href, section: getActiveSectionName(document), profile: profileId.value };
+  let sections = context.section ? lookupSection(context.section)?.sections ?? [] : [];
+  const valid = () => isRunActive(id) && location.href === context.url &&
+    getActiveSectionName(document) === context.section && profileId.value === context.profile;
+  autonomousId = id;
+  autonomousRunning.value = true;
+  autonomousMessage.value = mode === 'guided' ? '第一步：识别站点并定位个人信息…' : '正在自主解析、判断和填写当前表单…';
+  autonomousPlan.value = null;
+  fillItems.value = [];
+  pageSaveState.value = 'idle';
+  error.value = null;
+  resetPipeline();
+  activateRun(id, () => location.href === context.url && profileId.value === context.profile);
+  let pending: RecordSummary | null = null;
+  let useInitialSummary = true;
+  let planCheckedInit = false; // 分步运行内只在首轮 decide 初始化面板勾选
+  let pendingOverrideCount = 0; // 分步运行结束时的待覆盖项数（decide 回调记录）
+  const writtenValues: string[] = [];
+  let savedIdentity = '';
+  try {
+    if (mode === 'guided') {
+      const adapter = getAdapter();
+      if (adapter.id !== 'zhaopin-campus') throw new Error('按步骤模式需识别到受支持的智联简历页面');
+      if (context.section !== '个人信息' && !isBasicsSectionName(context.section)) {
+        if (hasEditForm(document)) throw new Error('当前大项存在编辑表单，请先处理未保存修改，再开始个人信息');
+        const items = findSectionItems(document);
+        const index = items.findIndex((item) => {
+          const label = (item.getAttribute('data-section') || item.textContent || '').replace(/[\s*]/g, '').replace(/未完成|已完成|✓|√/g, '');
+          return isBasicsSectionName(label);
+        });
+        if (index < 0 || !adapter.enterSection) throw new Error('未找到个人信息导航入口，未开始解析');
+        await adapter.enterSection(index);
+        const deadline = Date.now() + 5000;
+        while (!isBasicsSectionName(getActiveSectionName(document)) && Date.now() < deadline && isRunActive(id)) await sleep(100);
+        if (!isRunActive(id)) return;
+        context.section = getActiveSectionName(document);
+      }
+      if (!context.section || !isBasicsSectionName(context.section) || location.href !== context.url) throw new Error('个人信息大项定位未通过验证');
+      sections = lookupSection(context.section)?.sections ?? [];
+    }
+
+    runSection.value = context.section || '当前表单';
+    activateRun(id, () => location.href === context.url && getActiveSectionName(document) === context.section && profileId.value === context.profile);
+    contextTimer = setInterval(() => {
+      if (location.href === context.url && getActiveSectionName(document) === context.section && profileId.value === context.profile) return;
+      if (contextTimer) clearInterval(contextTimer);
+      contextTimer = null;
+      stopRun(id);
+      continueStep?.(false);
+      continueStep = null;
+      clearRunView();
+      autonomousMessage.value = '页面或档案已切换，旧方案已清除；请重新开始';
+    }, 150);
+
+    if (mode === 'guided') {
+      guidedStep.value = 'section';
+      autonomousMessage.value = '第一步：已确认个人信息。点击“解析个人信息”继续；尚未填写或保存。';
+      if (!await waitForStep() || !valid()) return;
+      guidedStep.value = 'parse';
+      autonomousMessage.value = '第二步：正在解析个人信息并自动填写安全项（覆盖项不自动写）…';
+    }
+
+    const listed = await requestBackground({ type: 'AR_LIST_RECORDS' });
+    if (!listed.ok || !('records' in listed) || !Array.isArray(listed.records)) {
+      throw new Error(!listed.ok ? listed.error : '无法读取当前档案记录');
+    }
+    records.value = listed.records;
+
+    const parseInteractiveForm = async (): Promise<ParseSummary> => {
+      const res = await requestBackground({ type: 'AR_PARSE_RUN' });
+      if (!res.ok || !('summary' in res)) throw new Error(!res.ok ? res.error : '解析响应错误');
+      if (!res.summary.fields.length) throw new Error('交互解析后仍未识别到可处理字段');
+      summary.value = res.summary;
+      return res.summary;
+    };
+    const parseSnapshot = async (): Promise<ParseSummary> => {
+      const res = await requestBackground({ type: 'AR_PARSE_SNAPSHOT' });
+      if (!res.ok || !('summary' in res)) throw new Error(!res.ok ? res.error : '解析响应错误');
+      if (valid()) summary.value = res.summary;
+      return res.summary;
+    };
+    const resolveForm = async (current: ParseSummary) => {
+      summary.value = current;
+      const identity = deriveLocalBindingSuggestions();
+      if (pending) {
+        const target = bindPendingRecord(current.fields, pending, records.value, sections);
+        if (!Object.keys(target).length) throw new Error('新增表单与本轮目标记录无法重新核对，已停止');
+        Object.assign(identity, target);
+      }
+      const nextBindings = Object.fromEntries(Object.entries(identity).map(([gid, suggestion]) => [gid, suggestion.recordId]));
+      const res = await requestBackground({ type: 'AR_RESOLVE', summary: current, bindings: nextBindings, sectionScope: currentSectionScope() });
+      if (!res.ok || !('resolve' in res)) throw new Error(!res.ok ? res.error : '匹配响应错误');
+      if (res.profileId !== context.profile) throw new Error('资料档案已变化，已停止');
+      if (Array.isArray(res.records)) records.value = res.records;
+      if (valid()) {
+        resolve.value = res.resolve;
+        bindings.value = nextBindings;
+        identityBases.value = Object.fromEntries(Object.entries(identity).map(([gid, suggestion]) => [gid, suggestion.basis]));
+        view.value = 'plan';
+      }
+      return { response: res.resolve, bindings: nextBindings, records: records.value };
+    };
+
+    if (mode === 'automatic' && getAdapter().id === 'zhaopin-campus' && !hasEditForm(document) && !collectEditEntries(document).length) {
+      const mapping = context.section ? lookupSection(context.section) : null;
+      if (!mapping || mapping.applicationLevel || !sections.length) throw new Error('当前大项没有可确认的编辑或新增路径');
+      pending = selectPendingRecord(records.value, new Set(), sections);
+      const button = findAddEntryButton(document);
+      if (!pending || !button) throw new Error('没有待填记录或添加入口，未新增');
+      tapAddButton(button);
+      await sleep(EMPTY_SECTION_SETTLE_MS);
+      if (!valid()) return;
+      if (!hasEditForm(document)) throw new Error('添加后表单未出现，已停止');
+    }
+
+    // 一次交互解析内完成进入编辑、解析、能力探查和标记。
+    const initialSummary = await parseInteractiveForm();
+    if (!valid()) return;
+
+    const result = await runAutonomous({
+      valid,
+      parse: async () => {
+        if (useInitialSummary) {
+          useInitialSummary = false;
+          return initialSummary;
+        }
+        await sleep(200);
+        if (!valid()) throw new Error('任务已停止或上下文改变');
+        if (context.section && !hasEditForm(document)) throw new Error('当前编辑表单已关闭，停止自动处理，未打开其他记录');
+        return parseSnapshot();
+      },
+      resolve: resolveForm,
+      projectionKeys: isBasicsSectionName(context.section) ? new Set(['education.degree_cert_date']) : undefined,
+      // 分步模式覆盖项不自动执行：循环层剔除，留给用户勾选后点「确认填充」（2026-11-30 用户决策）
+      excludeIds: mode === 'guided' ? (plan) => new Set(plan.overrides) : undefined,
+      decide: (plan) => {
+        autonomousPlan.value = plan;
+        // 分步模式自动执行只含安全项（空字段填充）；覆盖项默认不勾，由用户勾选后点「确认填充」显式执行。
+        // 勾选只在首轮初始化：后续重匹配轮的 keep 方案不能清掉用户面板上的勾选状态。
+        const autoSelected = mode === 'guided' ? plan.selected.filter((fieldId) => !plan.overrides.includes(fieldId)) : plan.selected;
+        if (!planCheckedInit) {
+          checked.value = Object.fromEntries(autoSelected.map((fieldId) => [fieldId, true]));
+          planCheckedInit = true;
+        }
+        autonomousMessage.value = mode === 'guided'
+          ? `方案已生成：自动填写安全项 ${autoSelected.length} 项；覆盖 ${plan.overrides.length} 项不自动写，勾选后手动执行`
+          : `当前表单：待写 ${plan.selected.length} 项，保留 ${plan.items.filter((x) => x.action === 'keep').length} 项`;
+        if (mode === 'guided') {
+          pendingOverrideCount = plan.overrides.length;
+          guidedStep.value = 'execute';
+          autonomousMessage.value = `第三步：正在执行、回读并核对保存…（覆盖 ${plan.overrides.length} 项不自动写）`;
+        }
+      },
+      execute: async (current, matched, plan) => {
+        if (!valid()) return [];
+        const values = Object.fromEntries(matched.response.results.filter((r) => plan.selected.includes(r.field_id) && r.value).map((r) => [r.field_id, r.value!]));
+        const res = await requestBackground({ type: 'AR_FILL', payload: {
+          session_id: matched.response.session_id, run_id: id, form_revision: current.formRevision,
+          selected: plan.selected, overrides: plan.overrides, values,
+        } });
+        if (!res.ok || !('items' in res) || !Array.isArray(res.items)) throw new Error(!res.ok ? res.error : '填写响应错误');
+        if (valid()) {
+          fillItems.value.push(...res.items);
+          if (res.items.some((item) => item.status === 'filled' && item.verified)) {
+            for (const value of Object.values(values)) writtenValues.push(valueToInputString(value));
+            const recordIds = [...new Set(Object.values(matched.bindings))];
+            if (recordIds.length === 1) savedIdentity = records.value.find((record) => record.id === recordIds[0])?.label ?? '';
+          }
+        }
+        return res.items;
+      },
+      save: async () => {
+        if (!valid()) throw new Error('任务已停止，未保存');
+        pageSaveState.value = 'saving';
+        const res = await requestBackground({ type: 'AR_SAVE_PAGE', run_id: id });
+        if (!res.ok) { pageSaveState.value = 'failed'; throw new Error(res.error); }
+        if (!valid()) throw new Error('保存期间任务已停止，请核对页面');
+        const cards = collectEditEntries(document).map((entry) => entry.cardText);
+        if (!verifySavedCard(cards, { identity: savedIdentity, values: writtenValues })) {
+          pageSaveState.value = 'failed';
+          throw new Error('编辑态已退出，但只读卡身份或写入值未全部核对；不报告完成');
+        }
+        pageSaveState.value = 'saved';
+      },
+    });
+    if (!valid()) {
+      clearRunView();
+      autonomousMessage.value = '任务已停止或页面上下文已改变，请重新开始；页面可能有未保存修改';
+      return;
+    }
+    autonomousMessage.value = result.reason;
+    // 分步模式有覆盖项待用户执行时直接落在方案视图：勾选后点「确认填充」（2026-11-30 用户决策）
+    const pendingOverrides = mode === 'guided' ? pendingOverrideCount : 0;
+    if (pendingOverrides) {
+      autonomousMessage.value += `；覆盖 ${pendingOverrides} 项未自动写，在下方勾选后点「确认填充」执行`;
+      view.value = 'plan';
+    } else if (result.items.length) {
+      view.value = 'report';
+    }
+    reportStats.value = result.items.reduce<Record<string, number>>((out, item) => {
+      out[item.status] = (out[item.status] ?? 0) + 1;
+      return out;
+    }, {});
+    if (result.items.length) view.value = 'report';
+  } catch (e) {
+    autonomousMessage.value = valid() ? `已停止：${e instanceof Error ? e.message : String(e)}` : '任务已停止或页面上下文已改变';
+  } finally {
+    stopRun(id);
+    continueStep = null;
+    guidedStep.value = 'done';
+    autonomousId = null;
+    autonomousRunning.value = false;
+  }
+}
+
 const loading = ref(false);
 const connecting = ref(false);
 const resolving = ref(false);
@@ -101,6 +387,8 @@ const autoAdding = ref(false);
  *  key=section）。与 autoAddedDone 分开记录：T16b 只负责开首表单（次数固定 1），后续缺口仍由
  *  T16 二轮按 shortage 继续补，不能共用同一位（否则会挡住 T16 的续补）。 */
 const emptySectionOpened = ref<Record<string, boolean>>({});
+/** T34 空区引导独立锁：guideEmptySectionAdd 进行中（双击/自动链并发不重复点「添加」开多张空表单） */
+let guidingEmptySection = false;
 /** T16b 点「添加」开首表单后的稳定等待（新表单控件懒挂载，任务书指定 1200ms） */
 const EMPTY_SECTION_SETTLE_MS = 1200;
 /** T12 自动续填轮次上限（护栏：防 fill→保存失败→续填 无限循环；单次大项最多 2 轮） */
@@ -155,6 +443,7 @@ const profileName = computed(
 
 /** 切换档案：记住选择 → 清空匹配态 → 回解析视图；已有解析结果则自动重新匹配，立即看到新档案的值 */
 async function onSwitchProfile(e: Event): Promise<void> {
+  if (autonomousRunning.value) return;
   const id = (e.target as HTMLSelectElement).value;
   if (!id || id === profileId.value) return;
   const res = await requestBackground({ type: 'AR_SELECT_PROFILE', payload: { profileId: id } });
@@ -163,6 +452,7 @@ async function onSwitchProfile(e: Event): Promise<void> {
     return;
   }
   profileId.value = id;
+  resetStart();
   resolve.value = null;
   fillItems.value = [];
   reportStats.value = {};
@@ -186,6 +476,13 @@ async function onSwitchProfile(e: Event): Promise<void> {
 async function load(run: boolean): Promise<void> {
   loading.value = true;
   error.value = null;
+  // T31（主会话实测：语言分区报告 → 切空分区解析失败 → 面板仍显示语言 3 字段且「开始智能
+  // 匹配」可点，旧分区方案会在新分区页面上执行）：新一轮解析开始即清上一分区的 summary 与
+  // 匹配/填充方案——解析失败时面板停在「暂无数据 + 报错」，绝不再残留旧分区可执行结果。
+  summary.value = null;
+  resolve.value = null;
+  fillItems.value = [];
+  reportStats.value = {};
   const res = await requestParse(run);
   if (!res.ok) {
     error.value = res.error;
@@ -198,31 +495,32 @@ async function load(run: boolean): Promise<void> {
 }
 
 /**
- * 解析视图「重新解析」按钮：手动重开一轮 = 视为新大项，T12 自动续填轮次在此复位
- * （大项切换后用户经此入口重新推进；自动续填链路直接调 load/startResolve，不经过本函数）。
+ * T34：手动入口（重新解析/返回解析）= 用户明确重试——仅重置当前激活分区映射的
+ * emptySectionOpened 空区引导位（其余 section 保持；自动链路一律不重置）。
  */
-async function manualReparse(): Promise<void> {
-  autoFillRounds = 0;
-  userUnchecked.value = {}; // T18b-②：手动重开一轮 = 新大项（与 autoFillRounds 同生命周期）
-  await load(true);
+function resetEmptySectionOpenedForActivePartition(): void {
+  const activeName = getActiveSectionName(document);
+  const mapping = activeName ? lookupSection(activeName) : null;
+  if (!mapping || mapping.sections.length === 0) return;
+  const next = { ...emptySectionOpened.value };
+  for (const s of mapping.sections) delete next[s];
+  emptySectionOpened.value = next;
 }
 
 /**
- * 面板打开自动推进（任务书 目标2，用户决策 2026-11-02「自动点编辑」）：已连接且解析结果为空
- * 或 0 字段（刷新后只读卡片态）→ 自动交互式解析（点编辑→解析→探查→标记）。
- * 防重入：loading 中不触发；已有可用解析结果（fieldCount>0）不循环触发；
- * 只在「面板从关闭到打开」（含刷新后首次打开）时被调用。
- * T16b：自动解析完成后 0 字段且无报错 → 尝试空分区引导（guideEmptySectionAdd，
- * 开首表单后重走解析+匹配）；任一前提不满足 → 维持现状（解析视图 0 字段+匹配按钮禁用提示）。
- * 例外（主会话批准 2026-11-08）：报错为「未找到编辑按钮」（空分区的必然信号）时仍引导。
- * T12：面板重开视为新一轮大项，自动续填轮次在此复位。
+ * 解析视图「重新解析」按钮：手动重开一轮 = 视为新大项，T12 自动续填轮次在此复位
+ * （大项切换后用户经此入口重新推进；自动续填链路直接调 load/startResolve，不经过本函数）。
+ * T34：解析在途防重入（双击不重复解析）+ 重置当前分区空区引导位（用户明确重试）+ 经
+ * autoAdvanceAfterParse 走完整链路（空分区解析失败时可进入 T16b 引导，不再停在错误页）。
+ * T34（主会话审查）：引导/补条目/填充进行中一律不启动新一轮解析（入口守卫）。
  */
-function maybeAutoAdvance(): void {
+async function manualReparse(): Promise<void> {
+  if (autonomousRunning.value) return;
+  if (loading.value || guidingEmptySection || autoAdding.value || filling.value) return;
   autoFillRounds = 0;
-  userUnchecked.value = {}; // T18b-②：面板重开视为新一轮大项（与 autoFillRounds 同生命周期）
-  if (needAuth.value || loading.value) return;
-  if ((summary.value?.stats.fieldCount ?? 0) > 0) return;
-  void autoAdvanceAfterParse();
+  userUnchecked.value = {}; // T18b-②：手动重开一轮 = 新大项（与 autoFillRounds 同生命周期）
+  resetEmptySectionOpenedForActivePartition(); // T34：用户明确重试，仅重置当前分区引导位
+  await autoAdvanceAfterParse();
 }
 
 /** 自动推进链：load(true)（交互式解析）完成后按 T16b 判定是否空分区引导 */
@@ -245,40 +543,72 @@ async function autoAdvanceAfterParse(): Promise<void> {
  *   （复用 T16 的 tapAddButton 手法；次数固定 1：开首表单即可，后续缺口由 T16 二轮按 shortage 继续补）
  *   → 等 1200ms 新表单挂载 → load(true)+startResolve 重走解析+匹配；
  * ③ 任一前提不满足 → 维持现状（解析视图 0 字段+匹配按钮禁用提示）。
- * 防重入：emptySectionOpened 按 section 候选记录（autoAddedDone 同款，key=section），每分区本会话只引导一次。
- * 护栏：已在编辑态（isEditing，含懒挂载抓空的 0 字段场景）不引导——防误点表单内「添加」新增空条目。
+ * 防重入：emptySectionOpened 按 section 候选记录（autoAddedDone 同款，key=section），每分区本会话只引导一次；
+ * 手动入口（重新解析/返回解析）经 resetEmptySectionOpenedForActivePartition 仅重置当前分区引导位以允许明确重试
+ * （T34）。另有独立引导锁 guidingEmptySection（T34：双击/自动链并发不重复点「添加」）。
+ * 护栏：已开编辑表单（hasEditForm，含懒挂载抓空的 0 字段场景）不引导——防误点表单内「添加」新增空条目
+ * （T34：isEditing → hasEditForm，isEditing 在多卡分区因另一张卡「编辑」按钮可见恒 false 而失真，
+ * 与 autoAdd 退出门槛/cancelEdit 前提同款）。
  */
 async function guideEmptySectionAdd(): Promise<void> {
+  // T34（主会话审查）：引导锁置位必须先于所有 await——原实现锁在 AR_LIST_RECORDS 等待之后，
+  // 并发调用都可在等待期越过前置检查重复点「添加」。同步前置检查（无 await）先行，锁置位后
+  // 剩余全流程 try/finally 包住。
+  if (guidingEmptySection) return; // 引导进行中，双击/并发不重复点「添加」
   if (needAuth.value || loading.value) return;
-  if (isEditing(document)) return;
+  if (autoAdding.value || filling.value) return; // T34：补条目/填充进行中不引导（互斥）
+  if (hasEditForm(document)) return; // T34：isEditing → hasEditForm（多卡分区失真修复）
   const name = getActiveSectionName(document);
   if (!name) return;
   const mapping = lookupSection(name);
   if (!mapping) return; // null=已知不支持分区（附件/申明等）、undefined=未知分区：均不引导
   if (mapping.sections.some((s) => emptySectionOpened.value[s])) return;
-  // records 原本只在 resolve 成功后填充——扩展重载/新会话的引导发生在 resolve 前，
-  // 需独立取一次（AR_LIST_RECORDS，主会话直执 2026-11-08）
-  if (!records.value.length) {
-    const res = await requestBackground({ type: 'AR_LIST_RECORDS' });
-    if (res.ok && 'records' in res && Array.isArray(res.records)) records.value = res.records;
+  guidingEmptySection = true; // 先于所有 await 置位
+  try {
+    // records 原本只在 resolve 成功后填充——扩展重载/新会话的引导发生在 resolve 前，
+    // 需独立取一次（AR_LIST_RECORDS，主会话直执 2026-11-08）
+    if (!records.value.length) {
+      const res = await requestBackground({ type: 'AR_LIST_RECORDS' });
+      if (res.ok && 'records' in res && Array.isArray(res.records)) records.value = res.records;
+    }
+    if (!records.value.some((r) => mapping.sections.includes(r.section))) return;
+    const btn = findAddEntryButton(document);
+    if (!btn) return;
+    emptySectionOpened.value = {
+      ...emptySectionOpened.value,
+      ...Object.fromEntries(mapping.sections.map((s) => [s, true])),
+    };
+    tapAddButton(btn); // 次数固定 1（开首表单即可）；「添加」点击仅此场景+T16 补缺口（红线边界见 tapAddButton）
+    // T34：点击后确认新表单出现（轮询可见 .el-form，覆盖控件懒挂载）才 load/startResolve；
+    // 未出现 → 清旧解析状态并提示（不 load(true)——旧方案会因 DOM 未按预期变化而失真，
+    // 也不做自动重试）。引导位保持已消耗，用户经「重新解析」（重置当前分区引导位）明确重试。
+    const deadline = Date.now() + EMPTY_SECTION_SETTLE_MS + 3000;
+    let appeared = false;
+    while (Date.now() < deadline) {
+      await sleep(300);
+      if (([...document.querySelectorAll('.el-form')] as HTMLElement[]).some((f) => f.offsetParent !== null)) {
+        appeared = true;
+        break;
+      }
+    }
+    if (!appeared) {
+      summary.value = null;
+      resolve.value = null;
+      fillItems.value = [];
+      reportStats.value = {};
+      view.value = 'parse';
+      error.value = '点「添加」后空表单未出现（本分区已记为已引导）——请点重新解析重试';
+      return;
+    }
+    await load(true);
+    await startResolve();
+  } finally {
+    guidingEmptySection = false;
   }
-  if (!records.value.some((r) => mapping.sections.includes(r.section))) return;
-  const btn = findAddEntryButton(document);
-  if (!btn) return;
-  emptySectionOpened.value = {
-    ...emptySectionOpened.value,
-    ...Object.fromEntries(mapping.sections.map((s) => [s, true])),
-  };
-  tapAddButton(btn); // 次数固定 1（开首表单即可）；「添加」点击仅此场景+T16 补缺口（红线边界见 tapAddButton）
-  await sleep(EMPTY_SECTION_SETTLE_MS);
-  await load(true);
-  await startResolve();
 }
 
 function toggle(): void {
-  const wasOpen = open.value;
   open.value = !open.value;
-  if (!wasOpen && open.value) maybeAutoAdvance(); // 仅「关→开」触发自动推进
 }
 
 /** P4.5 标记开关：setMarks 返回开关后的实际显示态（visible=true 且无可标记字段时 no-op
@@ -295,7 +625,47 @@ function collapse(): void {
   marksOn.value = true;
 }
 
+/** 浮窗高度拖拽（2026-11-30 用户需求）：顶部把手上下拖动调整面板高度；高度记忆在本页 sessionStorage。 */
+const PANEL_HEIGHT_KEY = 'arPanelHeight';
+const PANEL_HEIGHT_MIN = 280;
+const panelHeight = ref<number | null>(readSavedPanelHeight());
+const panelStyle = computed(() => (panelHeight.value ? { height: `${panelHeight.value}px`, maxHeight: 'none' } : undefined));
+
+function readSavedPanelHeight(): number | null {
+  try {
+    const v = Number(sessionStorage.getItem(PANEL_HEIGHT_KEY));
+    return Number.isFinite(v) && v >= PANEL_HEIGHT_MIN ? v : null;
+  } catch {
+    return null; // 站点禁用存储时退回默认 72vh
+  }
+}
+
+function onResizeHandleDown(e: PointerEvent): void {
+  const panel = (e.currentTarget as HTMLElement).parentElement;
+  if (!panel) return;
+  const startY = e.clientY;
+  const startHeight = panel.offsetHeight;
+  const move = (ev: PointerEvent): void => {
+    const max = Math.max(window.innerHeight - 48, PANEL_HEIGHT_MIN + 40);
+    panelHeight.value = Math.min(Math.max(startHeight + (startY - ev.clientY), PANEL_HEIGHT_MIN), max);
+  };
+  const up = (): void => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    try {
+      if (panelHeight.value) sessionStorage.setItem(PANEL_HEIGHT_KEY, String(panelHeight.value));
+    } catch {
+      // 忽略存储不可用
+    }
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+}
+
 async function backToParse(): Promise<void> {
+  if (autonomousRunning.value) return;
+  // T34（主会话审查）：引导/补条目/填充/解析进行中不重置状态（入口守卫）
+  if (loading.value || guidingEmptySection || autoAdding.value || filling.value) return;
   view.value = 'parse';
   resolve.value = null;
   fillItems.value = [];
@@ -306,7 +676,8 @@ async function backToParse(): Promise<void> {
   bindingsDirty.value = false;
   pendingRematch.value = [];
   autoFillRounds = 0; // T12：手动返回解析 = 新一轮，续填轮次复位
-  await load(true);
+  resetEmptySectionOpenedForActivePartition(); // T34：用户明确重试，仅重置当前分区空区引导位
+  await autoAdvanceAfterParse(); // T34：经完整链路（空分区可引导），不再只 load(true)
 }
 
 function handleAuthError(code?: string): boolean {
@@ -350,6 +721,10 @@ const groupOrder = computed<string[]>(() => {
  * 本地绑定建议推导（deterministic 纯读，startResolve 写入值与 applyResolve 重推导展示
  * 共用同一段逻辑，保证两处一致）：
  * ① T18c-① 身份预绑定 suggestIdentityBindings：组内身份字段页面值 × 记录标签唯一命中；
+ *    T31 起传激活分区映射 sections（allowedSections）——合并分区（如「实习/工作经历」→
+ *    [internship, work]）的表单无 T18 单候选标注，旧版整组跳过 → 续填轮绑定必丢；现在
+ *    无标注组也在映射 sections 内的记录池匹配，同名公司多命中按 start/end 角色日期证据
+ *    严格消歧（冲突候选淘汰，见 identityBinding）；
  * ② T20 空表单消除法（2026-11-10 智联 CC120896810「实习/工作经历」分区实测）：未被 ①
  *    覆盖、且组 section 无标注（新空表单无身份值也无单候选标注）或标注落在激活分区映射
  *    sections 集合内的组——候选池 = 激活分区映射 sections 内全部记录 − ①已占位记录
@@ -357,13 +732,16 @@ const groupOrder = computed<string[]>(() => {
  *    恰剩 1 条 → 建议绑定（basis 注明「新空表单 → 剩余未绑定记录消除法」）。
  * 顺序：groupOrder 页面从上到下，①全部占位完成后 ② 才开跑（消除法依赖前者已占位；
  * ②内部多条空表单依次消减，每建议一条即占用一条）。无激活映射（getActiveSectionName
- * 空或 lookupSection 失败）时不做消除法（维持现状）。
+ * 空或 lookupSection 失败）时不做消除法（维持现状）。T31 收敛（主会话意见）：不做跨轮
+ * carry/签名记忆——续填轮表单已写入身份+日期值，①可重新推导绑定；推导不出的组由
+ * autoRefill 门槛拦住不自动填（见 autoRefillAfterSaveFailure），不会串默认记录。
  */
 function deriveLocalBindingSuggestions(): Record<string, IdentitySuggestion> {
   const fields = summary.value?.fields ?? [];
-  const out: Record<string, IdentitySuggestion> = suggestIdentityBindings(fields, records.value);
   const activeName = getActiveSectionName(document);
   const activeMapping = activeName ? lookupSection(activeName) : null;
+  const allowedSections = activeMapping && activeMapping.sections.length > 0 ? activeMapping.sections : undefined;
+  const out: Record<string, IdentitySuggestion> = suggestIdentityBindings(fields, records.value, allowedSections);
   if (!activeMapping || activeMapping.sections.length === 0) return out;
   // T20c（2026-11-10 CC120896810 实测缺陷修复）：消除法候选池额外减去「页面只读卡已代表
   // 的记录」——只读卡不参与解析（无身份字段建议），其记录此前不入 taken，多区段分区池恰
@@ -375,22 +753,15 @@ function deriveLocalBindingSuggestions(): Record<string, IdentitySuggestion> {
   const taken = new Set([...Object.values(out).map((s) => s.recordId), ...occupied]);
   for (const gid of groupOrder.value) {
     if (out[gid]) continue; // 已有身份建议（有身份值的组）→ 跳过
+    const members = fields.filter((f) => f.groupId === gid);
+    if (autonomousRunning.value && members.some((field) => field.current_value?.trim())) continue;
     // 组 section 标注（T18 单候选分区标注）：标注唯一且不在激活映射集合内 → 组归属
     // 他区段（如激活分区是「实习/工作经历」而组标注 education），消除法不得跨分区绑
     const annotated = [
-      ...new Set(
-        fields
-          .filter((f) => f.groupId === gid && (f.section ?? '').trim())
-          .map((f) => (f.section ?? '').trim()),
-      ),
+      ...new Set(members.map((f) => (f.section ?? '').trim()).filter((s) => !!s)),
     ];
     if (annotated.length === 1 && !activeMapping.sections.includes(annotated[0])) continue;
-    const sug = suggestRemainingBinding(
-      fields.filter((f) => f.groupId === gid),
-      records.value,
-      taken,
-      activeMapping.sections,
-    );
+    const sug = suggestRemainingBinding(members, records.value, taken, activeMapping.sections);
     if (sug) {
       out[gid] = sug;
       taken.add(sug.recordId);
@@ -401,18 +772,6 @@ function deriveLocalBindingSuggestions(): Record<string, IdentitySuggestion> {
 
 /** 应用一次 resolve 响应（首轮或二次）：重置计划态，绑定保留用户已设值 */
 function applyResolve(res: { resolve: FillResolveResponse; profileId: string; records?: RecordSummary[] }): void {
-  // T26 调试（临时插桩，2026-11-11「重新匹配两次仍 ambiguous」排查，真站观测后移除）：
-  // 打印本次响应仍 ambiguous 的字段与候选 key——与 rematch() 的「发出的 key_candidates」
-  // 日志对读：响应若仍含该字段且候选未变，而请求侧日志已带所选 key → 断点在后端请求
-  // schema/scope 侧；请求侧日志为空 → 断点在面板 chosenCandidate→请求构建之间。
-  console.log(
-    '[T26 调试] applyResolve 响应 ambiguous =',
-    JSON.stringify(
-      res.resolve.results
-        .filter((r) => r.status === 'ambiguous')
-        .map((r) => ({ id: r.field_id, candidates: (r.candidates ?? []).map((c) => c.field_key) })),
-    ),
-  );
   resolve.value = res.resolve;
   profileId.value = res.profileId;
   if (res.records) records.value = res.records;
@@ -454,10 +813,11 @@ function applyResolve(res: { resolve: FillResolveResponse; profileId: string; re
   view.value = 'plan';
   // T16：应用完匹配结果后计算条目缺口（页面组数 < 资料记录数）并自动补条目
   //（护栏见 autoAddMissingEntries：单分区上限 5、每分区本会话只补一次、入口缺失即停）
-  void autoAddMissingEntries();
+  if (!autonomousRunning.value) void autoAddMissingEntries();
 }
 
 async function startResolve(): Promise<void> {
+  if (autonomousRunning.value) return;
   if (!summary.value) return;
   resolving.value = true;
   error.value = null;
@@ -485,6 +845,7 @@ async function startResolve(): Promise<void> {
       type: 'AR_RESOLVE',
       summary: summary.value,
       bindings: Object.fromEntries(Object.entries(bindings.value).filter(([, v]) => v)),
+      sectionScope: currentSectionScope(),
     });
     if (!res.ok) {
       failStep('think', res.error);
@@ -580,7 +941,7 @@ function groupSectionOf(gid: string): string | null {
   // 1) 该组 resolved 结果的 field_key 前缀投票（只看记录区段）
   const votes = new Map<string, number>();
   for (const item of resolve.value?.results ?? []) {
-    if (!item.source?.field_key) continue;
+    if (!item.source || !requiresRecordBinding(item.source)) continue;
     if (fieldGroup.value.get(item.field_id) !== gid) continue;
     const section = item.source.field_key.split('.')[0] ?? '';
     if (!section || section === 'basics' || section === 'intention') continue;
@@ -621,41 +982,100 @@ interface SectionShortage {
 
 /**
  * 条目缺口计算（applyResolve 后读取）：资料侧 = records 摘要按 section 计数；
- * 页面侧 = groupOrder 各组经 groupSectionOf 同款 field_key 前缀投票归属 section 后计数
- * （education/work 等记录区段成立；投票无据的组不计）。口径护栏：
+ * 页面侧 = T36 起经 sectionHaveCounts 计数（只读卡占用记录 ∪ 编辑组绑定记录按 record ID
+ * 去重 + 未绑定非空组保守 +1 + 全空组不计；此前只数 groupSectionOf 投票组，只读卡漏计 →
+ * 合并分区误判缺口误 add）。两道安全门槛（满足任一直接返回空，停自动添加）：
+ * 当前有全空编辑表单（未保存新表单占据编辑槽，先绑定/填写/保存，见 hasEmptyFormGroup）；
+ * 存在有值未绑定记录的记录区段组（basics/intention 单值表单不参与，见函数体内 T36 注释）。
+ * 其余口径护栏：
  * - basics/intention 单记录区段不参与（无「添加」语义）；
  * - 页面组数 0 的区段不参与（组归属无投票依据，盲点「添加」有误点他区段入口的风险），
  *   **除非**激活分区名经 getActiveSectionName→lookupSection 的映射 sections 包含该区段
- *   （T20 护栏对齐 docs/pipeline-spec.md §9，2026-11-10「实习/工作经历」分区实测：该护栏
- *   制定时还没有分区上下文识别；现分区已确知，「添加」按钮就属于当前激活分区，无误点
- *   他区段入口的风险——have=0 的区段正是「资料 N 条 > 页面 0 组」补首条的目标场景，
- *   如 internship 资料 1 条、页面 0 组 → 点「添加」补足）。取不到激活映射（null/undefined）
- *   → 维持原护栏（不参与）。
+ *   （T20 护栏对齐 docs/pipeline-spec.md §9，2026-11-10「实习/工作经历」分区实测）。
+ *   取不到激活映射（null/undefined）→ 维持原护栏（不参与）。
  * - T22（2026-11-11 智联 CC424774210「技能/爱好」分区误补 4 张空爱好卡实测）单值字段
  *   分区护栏：该分区解析组的字段 key 前缀全属 PROFILE_JSON_SECTIONS（basics/intention，
  *   单值字段直存 profile JSON，无条目概念）→ 激活分区映射的 have=0 区段不再按上一条
- *   规则参与缺口计算（「技能/爱好」表单唯一字段解析为 basics.hobbies → skills 区段
- *   have=0/need=14 误算缺口 → 连点「添加」补空卡）。数据源=resolve 结果（面板 plan 视图
- *   拿不到 resolve 后 key，keyCandidates 只是候选不算数）：grouped.resolved 的
- *   item.source?.field_key 首段前缀，按 summary.fields 的 groupId 聚合成组（判定纯函数
- *   isSingleValueOnlyPartition 在适配器，drivers-unit 单测）。边界：无任何 resolved 结果
- *   （全部 missing/ambiguous）或组内混有记录区段前缀（如 skills.*）→ 判不了「全属」→
- *   维持现状口径（护栏不触发，照常补条目）。
+ *   规则参与缺口计算。边界：无任何 resolved 结果（全部 missing/ambiguous）或组内混有
+ *   记录区段前缀（如 skills.*）→ 判不了「全属」→ 维持现状口径（护栏不触发，照常补条目）。
  */
+/**
+ * T36（主会话家庭分区审查）：当前解析里是否存在「全空编辑组」——点「添加」/T16b 刚开出的
+ * 未保存空表单。空表单占据本轮编辑槽（不算已存在的卡，也不可被 autoAdd 取消后重复追加）：
+ * 存在时不做任何自动添加（sectionShortages 返回空 / autoAdd 提示先绑定填写保存）。
+ */
+function hasEmptyFormGroup(): boolean {
+  const hasValueByGroup = new Map<string, boolean>();
+  for (const f of summary.value?.fields ?? []) {
+    if (!f.groupId) continue;
+    if ((f.current_value ?? '').trim() !== '') hasValueByGroup.set(f.groupId, true);
+  }
+  const seen = new Set<string>();
+  for (const f of summary.value?.fields ?? []) {
+    if (!f.groupId || seen.has(f.groupId)) continue;
+    seen.add(f.groupId);
+    if (!hasValueByGroup.get(f.groupId)) return true; // 该组全空
+  }
+  return false;
+}
+
 const sectionShortages = computed<SectionShortage[]>(() => {
   if (!resolve.value) return [];
+  // T36（主会话家庭分区审查）：当前解析里有「全空编辑组」（点「添加」/T16b 刚开出的未保存
+  // 空表单）时不做任何自动添加——该表单占据本轮编辑槽，须先绑定/填写/保存，下一轮再算缺口
+  // （否则 have 漏计空表单会循环 cancel→add，把刚打开的表单取消掉）。空表单不计入 have 的
+  // 口径保持（未保存表单不是「卡」，见 sectionHaveCounts）。
+  if (hasEmptyFormGroup()) return [];
   const needBySection = new Map<string, number>();
   for (const r of records.value) {
     needBySection.set(r.section, (needBySection.get(r.section) ?? 0) + 1);
   }
-  const haveBySection = new Map<string, number>();
-  for (const gid of groupOrder.value) {
-    const sec = groupSectionOf(gid);
-    if (!sec) continue;
-    haveBySection.set(sec, (haveBySection.get(sec) ?? 0) + 1);
-  }
   const activeName = getActiveSectionName(document);
   const activeSections = activeName ? (lookupSection(activeName)?.sections ?? []) : [];
+  // T36（主会话最终审查）：逐张只读卡归属检查（不做总数比较/分配算法——单卡可占用多记录会
+  // 抵消未知卡）。任一卡在**激活分区记录范围内**归不到任何记录（公司名互不包含，真站「上海
+  // 金融期货信息技术有限公司(简称:中金所技术公司)」× 档案「上海中金所技术发展有限公司」）
+  // → have 低估、缺口可能是假缺口 → 阻断 autoAdd（停止而非盲补，公司名称对齐后续单独处理）；
+  // 激活分区无对应记录也保守阻断。占用匹配语义维持 computeOccupiedRecordIds 原样。
+  const editEntries = collectEditEntries(document);
+  const activeRecords = activeSections.length
+    ? records.value.filter((r) => activeSections.includes(r.section))
+    : [];
+  const hasUnclaimableCard =
+    activeRecords.length === 0 ||
+    editEntries.some((e) => computeOccupiedRecordIds([e.cardText], activeRecords).size === 0);
+  if (hasUnclaimableCard) return [];
+  // T36（2026-11-11 中国航空集团站实测）：have 旧口径只数解析编辑组——只读卡不产生解析组，
+  // 合并分区 work=1/internship=0 误判缺口 → autoAdd 误点「添加」开重复空表单。新口径
+  // （sectionHaveCounts 纯函数，identity-unit 单测）：只读卡占用记录 ∪ 编辑组绑定记录按
+  // record ID 去重计数 + 未绑定非空组保守 +1 + 全空组（未保存新表单）不计。
+  const haveBySection = sectionHaveCounts(
+    records.value,
+    computeOccupiedRecordIds(
+      editEntries.map((e) => e.cardText),
+      records.value,
+    ),
+    groupOrder.value.map((gid) => ({
+      section: groupSectionOf(gid),
+      hasValue: (summary.value?.fields ?? []).some(
+        (f) => f.groupId === gid && (f.current_value ?? '').trim() !== '',
+      ),
+      recordId: bindings.value[gid] || null,
+    })),
+  );
+  // T36 安全门槛（主会话指示：无法判定就停自动添加）：存在「有值但未绑定记录」的编辑组时，
+  // 页面条目↔记录的对应关系判不明（该组可能正是缺口记录的已填卡，也可能已重复）→ 本轮不做
+  // 任何自动添加，转人工核对（先绑定/手动添加后再匹配）。仅限记录区段组——basics/intention
+  // 单值表单无绑定语义，不参与该门槛。
+  const hasUnboundFilledGroup = groupOrder.value.some(
+    (gid) =>
+      !!groupSectionOf(gid) &&
+      (summary.value?.fields ?? []).some(
+        (f) => f.groupId === gid && (f.current_value ?? '').trim() !== '',
+      ) &&
+      !bindings.value[gid],
+  );
+  if (hasUnboundFilledGroup) return [];
   // T22 单值字段分区判定：各解析组（groupOrder）的 resolved field_key 前缀集合
   //（fieldGroup 做 field_id→groupId 归属；组内无 resolved 结果 → 空数组 → 判不了）
   const singleValueOnly = isSingleValueOnlyPartition(
@@ -697,12 +1117,28 @@ function tapAddButton(btn: HTMLElement): void {
 /**
  * T18e 面板「取消编辑」（2026-11-10 真站实测缺口）：页面表单还开着（编辑态）时，站点忽略
  * 右侧分区切换（点导航无响应），插件流程卡死在旧表单上。本按钮点页面「取 消」退出编辑
- * （不保存——丢弃未保存改动属回退操作；「保 存」红线不变），随后重新解析回只读卡片态。
- * 仅页面不在编辑态时静默返回（无脑点取消有误点他处风险）。
+ * （不保存——丢弃未保存改动属回退操作；「保 存」红线不变）。
+ * T31 修复（2026-11-11 主会话多卡/单卡实测）：
+ * - 编辑态前提 isEditing → hasEditForm：isEditing=「无『编辑』按钮 && 有表单」在多卡分区
+ *   因另一张卡的「编辑」按钮仍可见恒 false → 本函数静默返回，用户卡在站点「跳转提示」弹窗；
+ *   hasEditForm 与 autoAdd 退出门槛同款（T20g 先例）。
+ * - 站点「跳转提示：当前模块还未保存，是否要保存当前模块信息？」弹窗挂着时页面被模态遮罩
+ *   挡住，点「取 消」落空——先仅点该弹窗右上角 Close 关掉提示（「不保存」「保存并跳转」
+ *   都有导航/保存语义，绝不由本函数点击；识别限定 findUnsavedJumpPromptClose 的双文本守卫），
+ *   再点「取 消」。
+ * - 取消后绝不 load(true)：交互式解析会立刻 autoEnterEdit 把表单重新打开（取消等于白点）。
+ *   清掉过期 summary 并提示用户切分区/手动重新解析。
+ * 页面无可见编辑表单时静默返回（无脑点取消有误点他处风险）。
  */
 async function cancelEdit(): Promise<void> {
+  if (autonomousRunning.value) return;
   if (needAuth.value || loading.value) return;
-  if (!isEditing(document)) return;
+  if (!hasEditForm(document)) return;
+  const promptClose = findUnsavedJumpPromptClose(document);
+  if (promptClose) {
+    tapAddButton(promptClose); // 仅 Close（头部关闭钮）；「不保存」「保存并跳转」不在任何路径
+    await sleep(900); // 弹窗关闭动画
+  }
   const btn = [...document.querySelectorAll('button')].find(
     (b) => b.offsetParent !== null && (b.textContent || '').replace(/\s+/g, '') === '取消',
   );
@@ -714,7 +1150,16 @@ async function cancelEdit(): Promise<void> {
   try {
     tapAddButton(btn); // 指针三连同款（点击目标=取消，见 tapAddButton 注释边界）
     await sleep(900); // 表单退出动画 + 只读卡片回填
-    await load(true);
+    if (hasEditForm(document)) {
+      error.value = '点「取 消」后编辑表单未退出（可能仍被站点弹窗挡住），请手动处理后重试';
+      return;
+    }
+    // 清掉旧分区的过期 summary（load 清理逻辑同源），提示后续动作；不自动重开表单
+    summary.value = null;
+    resolve.value = null;
+    fillItems.value = [];
+    reportStats.value = {};
+    error.value = '已退出编辑（未保存）。请切换分区，或点「重新解析」继续';
   } finally {
     loading.value = false;
   }
@@ -744,9 +1189,38 @@ async function autoAddMissingEntries(): Promise<void> {
   if (autoAdding.value || needAuth.value) return;
   const pending = sectionShortages.value.filter((s) => !autoAddedDone.value[s.section]);
   if (!pending.length) return;
+  // T36（主会话家庭分区审查，先于取消编辑）：存在全空编辑表单（未保存新表单占据本轮编辑槽）
+  // 时不做任何自动添加、也不取消该表单——先绑定/填写/保存，下一轮再算缺口（防 have 漏计下
+  // 循环 cancel→add，把刚打开的表单取消掉）。
+  if (hasEmptyFormGroup()) {
+    error.value = '当前有未保存的空表单：请先绑定记录、填写并保存，再自动补条目';
+    return;
+  }
   autoAdding.value = true;
   let added = 0;
+  // T36（2026-11-11 项目分区现场）：autoAdd 一旦点过「取 消」/「添加」（DOM 可能已变），任何
+  // 失败/异常路径都必须清掉 summary/resolve/fillItems 并回解析视图——旧 plan 的 field 指向
+  // 可能已不存在的编辑表单 DOM，留在 plan 视图会被误「确认填充」。取消未退出也可能局部重绘，
+  // 同样保守清理后重新解析（主会话指示）。
+  let domMayHaveChanged = false;
+  // T36（主会话定稿）：只清理不自动恢复——清方案后让用户明确点「重新解析」（load+startResolve
+  // 自动重试会吞错误提示并可能再次触发 autoAdd）。
+  const dropStalePlan = (msg: string): void => {
+    summary.value = null;
+    resolve.value = null;
+    fillItems.value = [];
+    reportStats.value = {};
+    view.value = 'parse';
+    error.value = msg;
+  };
   try {
+    // T36（项目分区实测，主会话指示）：取消编辑（退出/改 DOM）**之前**先确认「添加」入口
+    // 存在——项目分区无添加入口，先退出会两头落空（表单被取消、条目补不了）。无入口 →
+    // 保留当前编辑表单与有效匹配方案，仅提示（不为补条目失败阻塞已有表单的填写）。
+    if (!findAddEntryButton(document)) {
+      error.value = '该分区无「添加」入口：保留当前表单与匹配方案，可继续确认填充，条目请手动处理';
+      return;
+    }
     // T20b（2026-11-10 真站实测）：编辑态下站点忽略「添加」（点击落空且 autoAddedDone 已置位，
     // 本会话不再重试）。补条目前先退出编辑态——此时填充尚未执行（applyResolve 阶段），表单
     // 无插件改动，「取 消」不丢值（仅可能丢弃用户手输的未保存内容，面板流程中不存在该场景）。
@@ -756,12 +1230,14 @@ async function autoAddMissingEntries(): Promise<void> {
     // T20f（2026-11-11 教育分区实测）：单次取消偶发不生效（表单未退→添加按钮恒禁用 5s→报错），
     // 加自校验：取消后 2.4s 内仍未退出 → 再点一次（≤2 次重试）。
     // T20g（2026-11-11）：门槛 isEditing → hasEditForm（多卡分区 isEditing 恒 false 的失真修复）。
-    if (hasEditForm(document)) {
+    const editingBefore = hasEditForm(document);
+    if (editingBefore) {
       for (let attempt = 0; attempt < 3 && hasEditForm(document); attempt += 1) {
         const cancelBtn = [...document.querySelectorAll('button')].find(
           (b) => b.offsetParent !== null && (b.textContent || '').replace(/\s+/g, '') === '取消',
         );
         if (!cancelBtn) break;
+        domMayHaveChanged = true; // T36：点了「取 消」即视为 DOM 可能已变
         tapAddButton(cancelBtn);
         await sleep(1200);
       }
@@ -770,23 +1246,33 @@ async function autoAddMissingEntries(): Promise<void> {
       for (let i = 0; i < s.gap; i += 1) {
         let btn = findAddEntryButton(document);
         if (!btn) {
-          error.value = '未找到添加入口，请手动补条目';
+          // T36：取消/点击已发生 → DOM 可能已变，旧方案失效须清（用户手动重新解析）
+          if (domMayHaveChanged) {
+            dropStalePlan('补条目中断：「添加」入口消失（页面状态已变化），旧方案已清除——请重新解析');
+          } else {
+            error.value = '未找到添加入口，请手动补条目（当前表单与方案保留）';
+          }
           return;
         }
         // T20e（2026-11-10 家庭分区实测）：站点把编辑态/过渡中的添加按钮标 .icon-box-disabled
         //（点击无效但 DOM 无 disabled 属性，findAddEntryButton 照常命中）→ 点前轮询等可点态；
-        // 点后校验「编辑表单出现」，未出现则重点（≤2 次，共 3 次点击）。T20e 遗留修复：
-        // autoAddedDone 置位挪到校验之后——3 次仍无表单也置位（防死循环）+error；此处
-        // （等可点态超时）未点击、不消耗，下轮 resolve 仍可重试。
+        // 点后校验「编辑表单出现」，未出现则重点（≤2 次，共 3 次点击）。此处（等可点态超时）
+        // 未点击、不消耗 autoAddedDone。
         const deadline = Date.now() + 5000;
         while (Date.now() < deadline && btn.className.includes('icon-box-disabled')) {
           await sleep(300);
           btn = findAddEntryButton(document) ?? btn;
         }
         if (btn.className.includes('icon-box-disabled')) {
-          error.value = '添加入口处于禁用态（站点未就绪），请稍后重试或手动补条目';
+          // T36：取消已发生 → 可能局部重绘，保守清方案（用户手动重新解析）；未动 DOM → 保留现场
+          if (domMayHaveChanged) {
+            dropStalePlan('添加入口处于禁用态（站点未就绪），旧方案已清除——请重新解析');
+          } else {
+            error.value = '添加入口处于禁用态（站点未就绪），请稍后重试或手动补条目（当前表单与方案保留）';
+          }
           return;
         }
+        domMayHaveChanged = true; // T36：点「添加」前置位（此后任何失败/异常都按 DOM 已变处理）
         tapAddButton(btn);
         await sleep(AUTO_ADD_SETTLE_MS);
         let retries = 0;
@@ -803,21 +1289,36 @@ async function autoAddMissingEntries(): Promise<void> {
           (f) => f.offsetParent !== null,
         );
         if (!formShown) {
-          // T20e 遗留：1+2 次重点后仍无编辑表单 → 消耗本分区（防死循环）并如实报错转人工
+          // T20e 遗留：1+2 次重点后仍无编辑表单 → 消耗本分区（防死循环）并如实报错转人工。
+          // T36：已点击改 DOM → 旧 plan 失效须清（用户手动重新解析）。
           autoAddedDone.value = { ...autoAddedDone.value, [s.section]: true };
-          error.value = '点「添加」后编辑表单未出现（已重试 3 次），请手动补条目';
+          dropStalePlan('点「添加」后编辑表单未出现（已重试 3 次），旧方案已清除——请手动补条目');
           return;
         }
-        autoAddedDone.value = { ...autoAddedDone.value, [s.section]: true }; // T20e 遗留：校验通过才置位
         added += 1;
+        // T36（主会话指示）：单轮只开一张空表单——连续 gap>1 会在编辑态连点「添加」（站点忽略
+        // 或层层叠表单）。先绑定/填写/保存这一张，下一轮重算缺口继续补（成功路径不消耗
+        // autoAddedDone；同轮兜底靠 hasEmptyFormGroup 全空表单门槛，不会无限连开）。
+        break;
       }
+      if (added) break;
+    }
+    if (!added) return;
+    // T36（主会话定稿）：成功路径的重新解析+重新匹配留在本 try 内、autoAdding 仍为 true 时
+    // 完成（finally 最后解锁——重解析期间 confirm 由 confirmFill 函数级三锁+模板 disable 拦住）。
+    await load(true); // 交互式重新解析（重新识别新增条目的 .el-form 组）
+    await startResolve(); // 重新匹配 → applyResolve → 二轮结果照常展示
+  } catch (e) {
+    // T36（主会话定稿）：异常路径只清方案不重试（不做网络恢复）——DOM 可能已变时旧 plan 失效。
+    const msg = `自动补条目异常：${e instanceof Error ? e.message : String(e)}`;
+    if (domMayHaveChanged) {
+      dropStalePlan(`${msg}——旧方案已清除，请重新解析`);
+    } else {
+      error.value = `${msg}（当前表单与方案保留）`;
     }
   } finally {
     autoAdding.value = false;
   }
-  if (!added) return;
-  await load(true); // 交互式重新解析（重新识别新增条目的 .el-form 组）
-  await startResolve(); // 重新匹配 → applyResolve → 二轮结果照常展示
 }
 
 const bindingRows = computed<BindingRow[]>(() => {
@@ -830,6 +1331,7 @@ const bindingRows = computed<BindingRow[]>(() => {
   // 展示不受影响）；单区段分区（映射 1 个区段 / 取不到激活分区名）行为完全不变。
   const activeName = getActiveSectionName(document);
   const activeSections = activeName ? (lookupSection(activeName)?.sections ?? []) : [];
+  if (activeSections.length && activeSections.every((section) => NON_ENTRY_SECTIONS.has(section))) return rows;
   const multiSection = activeSections.length > 1;
   const secRank = new Map(activeSections.map((s, idx) => [s, idx]));
   groupOrder.value.forEach((gid, i) => {
@@ -876,8 +1378,6 @@ const needRematch = computed(() => bindingsDirty.value || pendingRematch.value.l
 
 function onBindingChange(): void {
   bindingsDirty.value = true;
-  // T26 调试（临时）:显示绑定快照
-  error.value = 'T26调试 change后 bindings=' + JSON.stringify(bindings.value);
 }
 
 /** T18b-②：resolved 勾选框变更 → 记录/解除用户显式取消勾选（本大项内持续有效） */
@@ -885,6 +1385,14 @@ function onResolvedCheck(fieldId: string, e: Event): void {
   const on = (e.target as HTMLInputElement).checked;
   if (on) delete userUnchecked.value[fieldId];
   else userUnchecked.value[fieldId] = true;
+}
+
+function selectAllResolved(on: boolean): void {
+  for (const item of grouped.value.resolved) {
+    checked.value[item.field_id] = on;
+    if (on) delete userUnchecked.value[item.field_id];
+    else userUnchecked.value[item.field_id] = true;
+  }
 }
 
 function onChooseCandidate(fieldId: string): void {
@@ -907,6 +1415,7 @@ const profileSaves = computed<Array<{ fieldId: string; fieldKey: string; value: 
 
 /** 二次 resolve：先落「存到资料」补录，再带 bindings + ambiguous 所选 key 重新组请求 */
 async function rematch(): Promise<void> {
+  if (autonomousRunning.value) return;
   if (!summary.value || !resolve.value) return;
   resolving.value = true;
   error.value = null;
@@ -925,34 +1434,19 @@ async function rematch(): Promise<void> {
       pendingRematch.value = [...new Set([...pendingRematch.value, s.fieldId])];
     }
     // ambiguous 已选字段：二次请求 key_candidates=[所选 key]（协议 §4 多轮 resolve）。
-    // T26（2026-11-11 歧义裁决多轮消解断链排查）：映射抽纯函数 buildRematchFields
-    // （panel/rematch.ts，identity-unit 单测覆盖）。T26 调试（临时插桩，真站观测后移除）：
-    // 打印裁决表与本次请求实际发出的 key_candidates——与 applyResolve 的响应日志对读定位
-    // 断点：chosenCandidate 空 → 断点在选择→rematch 之间（状态被提前清）；key_candidates
-    // 非空而响应仍 ambiguous → 断点在后端请求 schema/scope 侧（下一步抓 Network 的
-    // /fill/resolve 请求体核对 fields[].key_candidates 是否送达）。
+    // T26（2026-11-11）：字段映射抽纯函数 buildRematchFields（panel/rematch.ts，identity-unit
+    // 单测覆盖）；T31 清理临时调试插桩，正式逻辑不变。
     const fields2 = buildRematchFields(summary.value.fields, chosenCandidate.value);
-    console.log(
-      '[T26 调试] rematch chosenCandidate =',
-      JSON.stringify(chosenCandidate.value),
-      '; 发出的 fields[].keyCandidates =',
-      JSON.stringify(
-        fields2
-          .filter((f) => (f.keyCandidates ?? []).length > 0)
-          .map((f) => ({ id: f.fieldId, keyCandidates: f.keyCandidates })),
-      ),
-    );
     const summary2: ParseSummary = {
       ...summary.value,
       fields: fields2,
     };
     const cleanBindings = Object.fromEntries(Object.entries(bindings.value).filter(([, v]) => !!v));
-    // T26 调试（临时）:显示本次 rematch 发出的绑定与裁决
-    error.value = 'T26调试 bindings=' + JSON.stringify(cleanBindings) + ' chosen=' + JSON.stringify(chosenCandidate.value);
     const res = await requestBackground({
       type: 'AR_RESOLVE',
       summary: summary2,
       bindings: cleanBindings,
+      sectionScope: currentSectionScope(),
     });
     if (!res.ok) {
       if (!handleAuthError(res.code)) error.value = res.error;
@@ -1009,6 +1503,10 @@ async function autoRefillAfterSaveFailure(): Promise<void> {
   // 前提：歧义=0 且缺失=0（需要用户输入的停止）且 fillCount>0（无可自动补填的停止）
   if (grouped.value.ambiguous.length > 0 || grouped.value.missing.length > 0) return;
   if (fillCount.value === 0) return;
+  // T31（实习/工作合并分区同名公司实测）：绑定丢失/歧义的组不得自动续填——未绑定组走后端
+  // 确定性默认记录（组投票 work 优先），会把工作记录的值串进实习表单。任一「重复组绑定」行
+  // 未绑定 → 停止自动确认，留 plan 视图绑定下拉让用户手选后再重新匹配/填充。
+  if (bindingRows.value.some((r) => !bindings.value[r.groupId])) return;
   await confirmFill();
 }
 
@@ -1086,8 +1584,23 @@ function sourceText(item: ReportItem): string {
 }
 
 async function confirmFill(): Promise<void> {
+  // T36（主会话定稿）：函数级三锁第一行——补条目进行中/解析加载中/填充中一律拒绝
+  // （不只靠模板 disable；autoAdding 的 finally 在重解析前就会解锁，须函数自身守卫）。
+  if (autonomousRunning.value) return;
+  if (autoAdding.value || loading.value || filling.value) return;
   const res0 = resolve.value;
   if (!res0 || !summary.value) return;
+  // 只核对本次勾选的记录字段；个人信息和申请级汇总值不需要绑定。
+  const unboundItems = res0.results.filter((item) => {
+    if (!checked.value[item.field_id] || userUnchecked.value[item.field_id]) return false;
+    if (item.status !== 'resolved' || !item.value || !item.source || !requiresRecordBinding(item.source)) return false;
+    const gid = fieldGroup.value.get(item.field_id);
+    return !gid || !bindings.value[gid] || bindings.value[gid] !== item.source.record_id;
+  });
+  if (unboundItems.length > 0) {
+    error.value = `本次选择的 ${unboundItems.length} 个经历或成员字段尚未确定对应记录，已停止填写；个人信息无需绑定。`;
+    return;
+  }
   const values: Record<string, FillValue> = {};
   for (const item of res0.results) {
     if (item.status !== 'resolved' || !item.value) continue;
@@ -1233,20 +1746,20 @@ function recordLabel(recordId: string): string {
 
 const expiresText = computed<string>(() => {
   if (!resolve.value) return '';
-  const d = new Date(resolve.value.expires_at);
+  const d = new Date(resolveExpiry(resolve.value.expires_at));
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 });
 
+onUnmounted(() => {
+  if (autonomousId) stopRun(autonomousId);
+  continueStep?.(false);
+  if (contextTimer) clearInterval(contextTimer);
+});
+
 onMounted(() => {
   void loadState().then(() => {
-    if (!needAuth.value) {
-      void loadProfiles();
-      // 打开自动推进（任务书 目标2）：面板已开着（含「先开面板、授权状态后就绪」的竞态）则补触发；
-      // 面板关闭时等 toggle 的「关→开」再触发。此前的 load(false) 自启解析移除：
-      // 页面 load 自启解析已由 content.ts boot 承担（interactive=false），面板只在打开时自动推进。
-      if (open.value) maybeAutoAdvance();
-    }
+    if (!needAuth.value) void loadProfiles();
   });
 });
 </script>
@@ -1257,21 +1770,23 @@ onMounted(() => {
       v-if="!open"
       class="ar-ball"
       type="button"
-      title="Auto Resume：解析当前表单"
+      title="Auto Resume：打开面板"
       @click="toggle"
     >
       简
     </button>
 
-    <div v-else class="ar-panel">
+    <div v-else class="ar-panel" :style="panelStyle">
+      <div class="ar-resize-handle" title="上下拖动调整面板高度" @pointerdown="onResizeHandleDown"><i class="ar-resize-grip" /></div>
       <header class="ar-head">
         <div class="ar-title">
           Auto Resume
+          <span class="ar-time">v{{ extensionVersion }}</span>
           <span v-if="view === 'parse' && parsedAtText" class="ar-time">{{ parsedAtText }}</span>
         </div>
         <div class="ar-actions">
           <button
-            v-if="view === 'parse'"
+            v-if="runMode && diagnosticsOpen && view === 'parse'"
             class="ar-btn"
             type="button"
             :disabled="loading || needAuth"
@@ -1280,7 +1795,7 @@ onMounted(() => {
             {{ loading ? '解析中…' : '重新解析' }}
           </button>
           <button
-            v-if="view === 'parse'"
+            v-if="runMode && diagnosticsOpen && view === 'parse'"
             class="ar-btn"
             type="button"
             title="页面表单还开着（编辑态）时站点会忽略分区切换——点此点页面「取 消」退出编辑（不保存）"
@@ -1307,7 +1822,7 @@ onMounted(() => {
       <!-- 档案切换：连接后始终可见（此前无法切换简历） -->
       <div v-if="!needAuth && profiles.length" class="ar-profile">
         <label class="ar-profile-label" for="ar-profile-select">档案</label>
-        <select id="ar-profile-select" class="ar-select" :value="profileId ?? ''" @change="onSwitchProfile">
+        <select id="ar-profile-select" class="ar-select" :disabled="autonomousRunning" :value="profileId ?? ''" @change="onSwitchProfile">
           <option v-for="p in profiles" :key="p.id" :value="p.id">
             {{ p.name }}{{ p.is_default ? '（默认）' : '' }}
           </option>
@@ -1324,15 +1839,64 @@ onMounted(() => {
       </div>
 
       <div v-if="error" class="ar-error">{{ error }}</div>
+      <div v-if="!needAuth" class="ar-autonomous">
+        <div class="ar-autonomous-actions">
+          <template v-if="!autonomousRunning">
+            <button class="ar-btn ar-btn-primary" type="button"
+              :disabled="loading || resolving || filling || autoAdding" @click="startAutonomous('guided')">按步骤开始</button>
+            <button class="ar-btn" type="button"
+              :disabled="loading || resolving || filling || autoAdding" @click="startAutonomous('automatic')">自动化开始</button>
+          </template>
+          <template v-else>
+            <button v-if="guidedStep === 'section'" class="ar-btn ar-btn-primary" type="button" @click="advanceGuided">
+              解析个人信息
+            </button>
+            <button class="ar-btn" type="button" @click="stopAutonomous">停止</button>
+          </template>
+        </div>
+        <p v-if="!runMode" class="ar-autonomous-status">请选择开始方式。打开面板不会自动处理页面。</p>
+        <p v-else class="ar-autonomous-status">{{ runMode === 'guided' ? '按步骤模式' : '自动化模式' }} · {{ runSection || '正在识别大项' }}</p>
+        <ol v-if="runMode === 'guided'" class="ar-guided-steps">
+          <li :aria-current="['identify', 'section'].includes(guidedStep) ? 'step' : undefined">1. 确认个人信息</li>
+          <li :aria-current="guidedStep === 'parse' ? 'step' : undefined">2. 解析并自动填写（覆盖项不自动写）</li>
+          <li :aria-current="guidedStep === 'execute' ? 'step' : undefined">3. 覆盖项勾选执行、回读与保存</li>
+        </ol>
+        <p v-if="autonomousPlan && runMode === 'guided'" class="ar-autonomous-status">
+          待填写 {{ autonomousPlan.items.filter(item => item.action === 'fill').length }} 项 ·
+          待修正 {{ autonomousPlan.items.filter(item => item.action === 'correct').length }} 项 ·
+          保留 {{ autonomousPlan.items.filter(item => item.action === 'keep').length }} 项 ·
+          阻塞 {{ autonomousPlan.items.filter(item => item.action === 'blocked').length }} 项
+        </p>
+        <p v-if="autonomousMessage" class="ar-autonomous-status" role="status">{{ autonomousMessage }}</p>
+        <details v-if="autonomousPlan?.items.some(item => item.action === 'blocked')" class="ar-autonomous-details">
+          <summary>查看 {{ autonomousPlan.items.filter(item => item.action === 'blocked').length }} 项阻塞详情</summary>
+          <ul>
+            <li v-for="item in autonomousPlan.items.filter(item => item.action === 'blocked')" :key="item.fieldId">
+              {{ fieldOf(item.fieldId)?.label || item.fieldId }}：{{ item.reason }}
+            </li>
+          </ul>
+        </details>
+        <details v-else-if="autonomousPlan" class="ar-autonomous-details">
+          <summary>查看 {{ autonomousPlan.items.length }} 项处理说明</summary>
+          <ul>
+            <li v-for="item in autonomousPlan.items" :key="item.fieldId">
+              {{ fieldOf(item.fieldId)?.label || item.fieldId }}：{{ item.reason }}
+            </li>
+          </ul>
+        </details>
+      </div>
+      <details v-if="runMode || needAuth" class="ar-diagnostics" :open="needAuth || diagnosticsOpen" @toggle="diagnosticsOpen = ($event.target as HTMLDetailsElement).open">
+        <summary v-if="!needAuth">查看解析与执行详情</summary>
+      <fieldset :disabled="autonomousRunning" style="border: 0; padding: 0; margin: 0; min-width: 0">
 
       <!-- 未授权态：只显示授权引导 -->
       <div v-if="needAuth" class="ar-auth">
         <p class="ar-auth-title">先连接资料中心</p>
-        <p class="ar-auth-sub">授权后插件才能读取你的资料档案并预览匹配结果。登录管理站后点击连接。</p>
+        <p class="ar-auth-sub">授权后插件才能读取你的资料档案并预览匹配结果。点击连接会打开授权标签页：未登录先登录管理站，登录后回来点「批准连接」。</p>
         <button class="ar-btn ar-btn-primary" type="button" :disabled="connecting" @click="connect">
-          {{ connecting ? '等待授权窗口…' : '连接资料中心' }}
+          {{ connecting ? '等待你在授权页完成登录与批准…' : '连接资料中心' }}
         </button>
-        <p class="ar-auth-hint">连接地址 127.0.0.1:8321 · 授权码一次性，60 秒内有效</p>
+        <p class="ar-auth-hint">连接地址 127.0.0.1:8321 · 授权码一次性，60 秒内有效 · 批准后授权标签页自动关闭</p>
       </div>
 
       <!-- ① 解析 -->
@@ -1438,6 +2002,10 @@ onMounted(() => {
             </div>
           </div>
 
+          <div v-if="grouped.resolved.length" class="ar-stats">
+            <button class="ar-btn" type="button" @click="selectAllResolved(true)">全选（含覆盖）</button>
+            <button class="ar-btn" type="button" @click="selectAllResolved(false)">取消全选</button>
+          </div>
           <!-- resolved：逐项可取消勾选；已有值勾选=覆盖 -->
           <div v-for="item in grouped.resolved" :key="item.field_id" class="ar-field ar-plan-item">
             <label class="ar-check">
@@ -1545,10 +2113,11 @@ onMounted(() => {
           <button
             class="ar-btn ar-btn-primary"
             type="button"
-            :disabled="filling || fillCount === 0"
+            :disabled="filling || autoAdding || fillCount === 0"
+            :title="autoAdding ? '正在自动补条目（页面编辑态切换中），请稍候…' : ''"
             @click="confirmFill"
           >
-            {{ filling ? '填充中…' : `确认填充（${fillCount}）` }}
+            {{ autoAdding ? '补条目中…' : filling ? '填充中…' : `确认填充（${fillCount}）` }}
           </button>
         </footer>
       </template>
@@ -1592,6 +2161,8 @@ onMounted(() => {
       </template>
 
       <div v-else class="ar-loading">{{ loading ? '正在解析…' : '暂无数据' }}</div>
+      </fieldset>
+      </details>
     </div>
   </div>
 </template>
