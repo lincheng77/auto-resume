@@ -80,9 +80,16 @@ function memberLabel(control: ControlInfo, member: HTMLInputElement): string {
   return o?.label ?? member.value;
 }
 
-/** 填写控件。返回 false 表示定位失败/写入失败（执行器据此报 failed）。 */
-export async function fillNative(control: ControlInfo, locator: FieldLocator, value: string): Promise<boolean> {
-  const el = locate(locator);
+/** 填写控件。返回 false 表示定位失败/写入失败（执行器据此报 failed）。
+ *  target（T46，可选）：执行器按行锚核对/找回后的目标控件——省略时按 locator 定位（原行为）；
+ *  显式传 null 表示行锚核对后确认目标不存在（不再按 locator 误落到别的字段）。 */
+export async function fillNative(
+  control: ControlInfo,
+  locator: FieldLocator,
+  value: string,
+  target?: HTMLElement | null,
+): Promise<boolean> {
+  const el = target === undefined ? locate(locator) : target;
   if (!el) return false;
   const type = control.type;
   try {
@@ -147,9 +154,13 @@ export async function fillNative(control: ControlInfo, locator: FieldLocator, va
   }
 }
 
-/** 回读控件当前值（§3.3：真实回读，verified 必须来自这里）。 */
-export async function readBackNative(control: ControlInfo, locator: FieldLocator): Promise<string | null> {
-  const el = locate(locator);
+/** 回读控件当前值（§3.3：真实回读，verified 必须来自这里）。target 语义同 fillNative（T46）。 */
+export async function readBackNative(
+  control: ControlInfo,
+  locator: FieldLocator,
+  target?: HTMLElement | null,
+): Promise<string | null> {
+  const el = target === undefined ? locate(locator) : target;
   if (!el) return null;
   const type = control.type;
   try {
@@ -183,9 +194,9 @@ export async function readBackNative(control: ControlInfo, locator: FieldLocator
   }
 }
 
-/** blur（§3.2 规则 2：每次填写后 blur 再回读） */
-export async function blurControl(locator: FieldLocator): Promise<void> {
-  const el = locate(locator);
+/** blur（§3.2 规则 2：每次填写后 blur 再回读）。target 语义同 fillNative（T46）。 */
+export async function blurControl(locator: FieldLocator, target?: HTMLElement | null): Promise<void> {
+  const el = target === undefined ? locate(locator) : target;
   try {
     (el as HTMLElement | null)?.blur?.();
   } catch {

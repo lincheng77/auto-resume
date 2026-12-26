@@ -32,6 +32,7 @@
 // 会话在 tests/fixtures/forms/zhaopin-like/（Element Plus / s-cascader 真实类名夹具）上验证。
 
 import type { ControlInfo, FieldLocator, LabelSource } from '../parser/types';
+import { describeRowAnchor, resolveWithRowAnchor, type RowAnchor } from './rowAnchor';
 
 // ---------------------------------------------------------------------------
 // 纯函数：文本归一化与匹配（单测覆盖）
@@ -286,6 +287,9 @@ export interface PanelLocateAnchor {
   labelSource?: LabelSource;
   /** 字段 control（T11：date_panel + constraints.month_only → 月份 YYYY-MM 直填） */
   control?: ControlInfo;
+  /** T46：填充开始时记录的行锚（drivers/rowAnchor）。有值时路径命中须仍在锚行，漂移按行锚找回；
+   *  找不回如实抛错——上游选择后插入条件字段令旧路径指到别的字段时，绝不操作别的字段 */
+  rowAnchor?: RowAnchor | null;
 }
 
 /** 行标签归一化（对齐 adapters/zhaopin-campus findRowInputByLabel 的 normalizeFormLabelText：
@@ -384,13 +388,27 @@ function findRowInputByLabelText(doc: Document, labelText: string): HTMLInputEle
  * 行锚不随兄弟节点增删漂移，保证同字段「填与读」解析到同一行 input（避免填 A 读 B）。
  */
 export function locateInputAnchored(field: PanelLocateAnchor, doc: Document): HTMLInputElement {
-  let originalError: Error;
+  let hit: HTMLInputElement | null = null;
+  let originalError: Error | null = null;
   try {
-    const el = queryInput(field.locator, doc);
-    if (el) return el;
-    originalError = inputNotFound(field.locator);
+    hit = queryInput(field.locator, doc);
+    if (!hit) originalError = inputNotFound(field.locator);
   } catch (e) {
     originalError = e instanceof Error ? e : inputNotFound(field.locator);
+  }
+  if (hit) {
+    if (field.rowAnchor) {
+      // T46：路径命中须仍在锚行——上游选择后站点插入条件字段（如选学历后多出院系/专业/专业课程），
+      // 其后字段的旧路径整体后移、指到别的字段。仍在锚行直接用；漂移按行锚找回；找不回如实失败。
+      const resolved = resolveWithRowAnchor(hit, field.rowAnchor, doc);
+      if (!resolved) {
+        throw new Error(
+          `[panel] 字段位置路径已漂移：路径命中不在${describeRowAnchor(field.rowAnchor)}，且按行锚未能找回（页面结构已变化，多为上游选择后插入/移除了条件字段）；为避免写到别的字段已停止，请重新解析（selector=${field.locator.selector}）`,
+        );
+      }
+      return resolved as HTMLInputElement;
+    }
+    return hit;
   }
   const label = (field.label ?? '').trim();
   const wanted = normalizeRowLabelText(label);

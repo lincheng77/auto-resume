@@ -24,26 +24,13 @@
             @change="(v: boolean | undefined) => set(f.key, v ?? null)"
           />
 
-          <!-- 枚举/字典 -->
-          <a-select
-            v-else-if="f.type === 'enum' && f.values"
+          <!-- 枚举/字典：候选值按优先级排列（值内「|」候选链）——填写时取页面上有的第一个，只选一项，不是多选 -->
+          <CandidateEditor
+            v-else-if="f.type === 'enum' || f.type === 'dict_ref'"
             :id="inputId(f)"
-            :value="model[f.key] ?? undefined"
-            :options="toOptions(f.values)"
-            allow-clear
-            show-search
-            placeholder="请选择"
-            @change="(v: string | undefined) => set(f.key, v ?? null)"
-          />
-          <a-select
-            v-else-if="f.type === 'dict_ref'"
-            :id="inputId(f)"
-            :value="model[f.key] ?? undefined"
-            mode="tags"
-            :max-count="1"
-            :token-separators="[',']"
-            placeholder="暂为文本输入，字典选择器后续版本提供"
-            @change="(v: string[]) => set(f.key, v[0] ?? null)"
+            :model-value="model[f.key]"
+            :options="f.values ?? []"
+            @update:model-value="(v: string | null) => set(f.key, v)"
           />
 
           <!-- 多选 -->
@@ -112,6 +99,8 @@
 </template>
 
 <script setup lang="ts">
+import CandidateEditor from './CandidateEditor.vue'
+
 export interface FieldDef {
   key: string
   label: string
@@ -136,10 +125,6 @@ const boolOptions = [
 // FIX-C：key 唯一 → 控件 id 唯一，label 显式 for 关联（无障碍 + 自家解析器 label[for] 规则）
 function inputId(f: FieldDef): string {
   return 'ar-' + f.key.replace(/[^a-zA-Z0-9_-]/g, '-')
-}
-
-function toOptions(values: string[]) {
-  return values.map((v) => ({ label: v, value: v }))
 }
 
 function set(key: string, value: unknown) {

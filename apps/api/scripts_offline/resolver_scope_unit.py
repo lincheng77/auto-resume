@@ -112,7 +112,7 @@ except ModuleNotFoundError:
     sys.modules["app.schemas.fill"] = _fake_schemas()
 
 from app.catalog import load_catalog  # noqa: E402
-from app.schemas.fill import ControlMeta, CurrentValue, ResolveField  # noqa: E402
+from app.schemas.fill import ControlMeta, CurrentValue, OptionItem, ResolveField  # noqa: E402
 from app.services.resolver import matching  # noqa: E402
 from app.services.resolver import pipeline  # noqa: E402
 from app.services.resolver import deriving  # noqa: E402
@@ -780,7 +780,7 @@ check("G-f 别名「职务」宿主锁定（恰四区段，含 1.3.12 project.pr
 check("G-f' 别名「项目简述」宿主唯一（project.project_description）",
       _alias_keys(REAL, "项目简述"),
       ["project.project_description"])
-check("G-f'' 目录版本（1.3.12 批引入，当前 1.3.21）", load_catalog()["catalog_version"], "1.3.21")
+check("G-f'' 目录版本（1.3.12 批引入，当前 1.3.22）", load_catalog()["catalog_version"], "1.3.22")
 
 # G-g 端到端：project 组「职务」取值来自 project 记录的角色值，绝不串用 work 记录
 #     的职位值（scope 强约束的价值所在——同名别名跨区段取值隔离）
@@ -1032,7 +1032,7 @@ check("I-e ③ 绑定父亲记录：值=父亲",
 
 # J-a 版本纪律：1.3.15 两条新别名宿主唯一 + 无 scope「姓名」仍本人（basics.full_name，
 #     label 层精确命中优先于别名层——个人表单行为完全不回归）
-check("J-a 目录版本 1.3.21", load_catalog()["catalog_version"], "1.3.21")
+check("J-a 目录版本 1.3.22", load_catalog()["catalog_version"], "1.3.22")
 check("J-a' 别名「姓名」宿主唯一（family.member_name）",
       _alias_keys(REAL, "姓名"), ["family.member_name"])
 check("J-a'' 别名「工作职务」宿主唯一（family.position）",
@@ -1222,6 +1222,152 @@ check("T38-7 端到端 page_scope=basics：毕业时间 resolved（消解原因�
       (_item_t38.status, _item_t38.source.field_key, _item_t38.source.match_method,
        "表单" in _item_t38.source.reason),
       ("resolved", "basics.graduation_date", "alias", True))
+
+# ===========================================================================
+# Part T48. 目录 1.3.22：「企业名称」「职位名称」「职务名称」别名（2026-12-03 用户反馈）
+# 银联模板「实习/工作经历」表单的「企业名称 / 职位名称」此前不在目录 → 面板只能「仅本次填写」。
+# 加为 work / internship 的公司名称与职位别名。两区段同层命中：无 scope 时 ambiguous（回归
+# 保护，同「开始时间」口径）；按区段 scope 各自唯一命中；组绑定记录后端到端取值自绑定记录
+# （该分区是多候选分区，插件不标 section_candidates，scope 来自绑定记录的区段）。
+# ===========================================================================
+
+_T48_LABELS = (("企业名称", "company_name"), ("职位名称", "position"), ("职务名称", "position"),
+               ("经历类别", "employment_type"))
+for _lbl, _suffix in _T48_LABELS:
+    check(f"T48-1 无 scope：「{_lbl}」ambiguous（work / internship 同层别名）",
+          matching.match_field(make_field("f1", _lbl), REAL),
+          (None, "ambiguous", ""))
+    for _sec in ("work", "internship"):
+        check(f"T48-2 scope={_sec}：「{_lbl}」→ {_sec}.{_suffix}（section_scope/medium）",
+              matching.match_field(make_field("f1", _lbl), REAL, None, _sec),
+              (f"{_sec}.{_suffix}", "section_scope", "medium"))
+
+_PROFILE_T48 = types.SimpleNamespace(id="p1", user_id="u1", revision=3, basics_json={}, intention_json={})
+_REC_WORK_T48 = types.SimpleNamespace(
+    id="rec-work-t48", profile_id="p1", section="work", sort_order=0,
+    content_json={"work.company_name": "某银行", "work.position": "开发工程师", "work.employment_type": "全职"},
+)
+_REC_INTERN_T48 = types.SimpleNamespace(
+    id="rec-intern-t48", profile_id="p1", section="internship", sort_order=0,
+    content_json={"internship.company_name": "某科技公司", "internship.position": "实习生",
+                  "internship.employment_type": "实习"},
+)
+def _sig_t48(it):
+    """结果签名（未 resolved 的项可能没有 source/value 属性——getattr 取，失败时如实 FAIL 不崩溃）。"""
+    src = getattr(it, "source", None)
+    val = getattr(it, "value", None)
+    return (it.status, getattr(src, "field_key", None), getattr(val, "value", None),
+            getattr(src, "record_id", None))
+
+
+for _g, _rec, _sec, _company, _position, _etype in (
+        ("g-work", _REC_WORK_T48, "work", "某银行", "开发工程师", "全职"),
+        ("g-intern", _REC_INTERN_T48, "internship", "某科技公司", "实习生", "实习")):
+    for _lbl, _suffix, _expect in (("企业名称", "company_name", _company),
+                                   ("职位名称", "position", _position),
+                                   ("职务名称", "position", _position),
+                                   # 经历类别（选项 实习/全职）= 记录自己的用工性质：工作记录→全职、实习记录→实习
+                                   ("经历类别", "employment_type", _etype)):
+        _it = pipeline._build_result(
+            make_field(f"t48-{_g}-{_lbl}", _lbl, group_id=_g, control_type="text"),
+            REAL, _by_key(REAL), _PROFILE_T48, [_rec], {_g: _sec}, {_g: _rec}, None,
+        )
+        check(f"T48-3 端到端：绑定 {_sec} 记录的组「{_lbl}」resolved {_sec}.{_suffix}（值取自绑定记录）",
+              _sig_t48(_it),
+              ("resolved", f"{_sec}.{_suffix}", _expect, _rec.id))
+
+# ===========================================================================
+# Part T48c. 目录 1.3.22 续（2026-12-13 用户在真实页面「个人信息」反馈的字段）
+# 「是否接受职位调配」→ intention.accept_adjustment（是否接受调剂）别名（profile JSON 区段，不受表单区段强约束）；
+# 「户口所在地址」→ 新字段 basics.hukou_address——此前目录只有户口所在地（省/市/区），详细地址无处可存；
+# 既有标签「户口所在地」「户籍地址」仍归 basics.hukou_region（新字段不抢）。
+# ===========================================================================
+
+check("T48c-1 是否接受职位调配 → intention.accept_adjustment（alias/high）",
+      matching.match_field(make_field("f1", "是否接受职位调配", None, "select"), REAL),
+      ("intention.accept_adjustment", "alias", "high"))
+check("T48c-2 个人信息表单（scope=basics）：是否接受职位调配 仍命中 intention.accept_adjustment",
+      matching.match_field(make_field("f1", "是否接受职位调配", None, "select"), REAL, None, "basics"),
+      ("intention.accept_adjustment", "alias", "high"))
+check("T48c-3 户口所在地址 → basics.hukou_address（目录 label 命中，对外 match_method=alias）",
+      matching.match_field(make_field("f1", "户口所在地址", None, "text"), REAL),
+      ("basics.hukou_address", "alias", "high"))
+check("T48c-4 户籍所在地址 → basics.hukou_address（alias/high）",
+      matching.match_field(make_field("f1", "户籍所在地址", None, "text"), REAL),
+      ("basics.hukou_address", "alias", "high"))
+check("T48c-5 户口所在地 仍是 basics.hukou_region（目录 label 命中，新字段不抢原标签）",
+      matching.match_field(make_field("f1", "户口所在地", None, "text"), REAL),
+      ("basics.hukou_region", "alias", "high"))
+check("T48c-6 户籍地址 仍是 basics.hukou_region（alias/high，既有别名不变）",
+      matching.match_field(make_field("f1", "户籍地址", None, "text"), REAL),
+      ("basics.hukou_region", "alias", "high"))
+
+_PROFILE_T48C = types.SimpleNamespace(
+    id="p1", user_id="u1", revision=14,
+    basics_json={"basics.hukou_address": "某省某市某区某路1号"},
+    intention_json={"intention.accept_adjustment": False},
+)
+_item_t48c = pipeline._build_result(
+    ResolveField(
+        field_id="t48c-adj", group_id=None, label="是否接受职位调配", key_candidates=[],
+        control=ControlMeta(type="select", required=True, options_truncated=False,
+                            options=[OptionItem(value="是", label="是"), OptionItem(value="否", label="否")]),
+        current_value=CurrentValue(state="empty"),
+    ),
+    REAL, _by_key(REAL), _PROFILE_T48C, [], {}, {}, None, page_scope="basics",
+)
+check("T48c-7 端到端：是否接受职位调配（选项 是/否）取简历「否」",
+      _sig_t48(_item_t48c),
+      ("resolved", "intention.accept_adjustment", "否", None))
+_item_t48c2 = pipeline._build_result(
+    make_field("t48c-addr", "户口所在地址", None, "text"),
+    REAL, _by_key(REAL), _PROFILE_T48C, [], {}, {}, None, page_scope="basics",
+)
+check("T48c-8 端到端：户口所在地址 取 basics.hukou_address",
+      _sig_t48(_item_t48c2),
+      ("resolved", "basics.hukou_address", "某省某市某区某路1号", None))
+
+# ===========================================================================
+# Part T50. 值等价补登记（2026-12-13 用户在真实页面「个人信息」反馈「维护的简历里不是有健康状况吗，
+# 怎么没有匹配到」）。标签其实已命中 basics.health_status，卡在值这一步：简历存「健康」，智联校园该下拉
+# 为 优秀／良好／一般／其他，目录枚举为 健康／一般／有慢性疾病；converting._VALUE_SYNONYMS 补「健康 ↔ 良好」
+# （保守对应，不替用户选「优秀」；「有慢性疾病」仍如实失败，由用户当场选）。
+# ===========================================================================
+
+_HEALTH_OPTS = [OptionItem(value=v, label=v) for v in ("优秀", "良好", "一般", "其他")]
+_PROFILE_T50 = types.SimpleNamespace(
+    id="p1", user_id="u1", revision=15,
+    basics_json={"basics.health_status": "健康"}, intention_json={},
+)
+_item_t50 = pipeline._build_result(
+    ResolveField(
+        field_id="t50-health", group_id=None, label="健康状况", key_candidates=[],
+        control=ControlMeta(type="select", required=False, options_truncated=False, options=_HEALTH_OPTS),
+        current_value=CurrentValue(state="empty"),
+    ),
+    REAL, _by_key(REAL), _PROFILE_T50, [], {}, {}, None, page_scope="basics",
+)
+check("T50-1 健康状况 标签命中 basics.health_status（缺失态下命中键在 missing_field_key）",
+      getattr(getattr(_item_t50, "source", None), "field_key", None)
+      or getattr(_item_t50, "missing_field_key", None), "basics.health_status")
+check("T50-2 端到端：资料「健康」+ 选项 优秀／良好／一般／其他 → 取「良好」",
+      _sig_t48(_item_t50),
+      ("resolved", "basics.health_status", "良好", None))
+_item_t50r = pipeline._build_result(
+    ResolveField(
+        field_id="t50-health-r", group_id=None, label="健康状况", key_candidates=[],
+        control=ControlMeta(type="select", required=False, options_truncated=False,
+                            options=[OptionItem(value=v, label=v) for v in ("健康", "一般", "有慢性疾病")]),
+        current_value=CurrentValue(state="empty"),
+    ),
+    REAL, _by_key(REAL), types.SimpleNamespace(
+        id="p1", user_id="u1", revision=16,
+        basics_json={"basics.health_status": "良好"}, intention_json={}),
+    [], {}, {}, None, page_scope="basics",
+)
+check("T50-3 反向端到端：资料「良好」+ 选项 健康／一般／有慢性疾病 → 取「健康」",
+      _sig_t48(_item_t50r),
+      ("resolved", "basics.health_status", "健康", None))
 
 # ---------- 汇总 ----------
 failed = [r for r in results if not r[1]]

@@ -23,6 +23,8 @@ import { clearFieldMarks, setMarks } from '../parser/marks';
 import { beginStep, failStep, finishStep, pipeline, rebeginStep, resetPipeline, type StepId } from './progress';
 import { buildRematchFields } from './rematch';
 import type {
+  BackgroundRequest,
+  BackgroundResponse,
   ExtAuthState,
   FillResolveResponse,
   FillValue,
@@ -43,6 +45,7 @@ import {
   type IdentitySuggestion,
 } from './identityBinding';
 import { summaryToYaml } from './yaml';
+import catalogLite from './catalog-lite.json';
 import { activateRun, stopRun, isRunActive, runAutonomous, resolveExpiry } from './autonomous';
 import { requiresRecordBinding, type FormDecision } from './decision';
 import { verifySavedCard } from './savedCard';
@@ -85,6 +88,11 @@ function clearRunView(): void {
   fillItems.value = [];
   reportStats.value = {};
   autonomousPlan.value = null;
+  // 字段 id 按文档序自增：重新解析/切大项后旧 id 可能指向别的字段——补录输入/候选裁决一并作废
+  missingInput.value = {};
+  missingSaveMode.value = {};
+  chosenCandidate.value = {};
+  pendingRematch.value = [];
   clearFieldMarks(document);
   resetPipeline();
 }
@@ -99,6 +107,7 @@ function resetStart(): void {
   pageSaveState.value = 'idle';
   sectionSession.value = false; // 分步会话随整体复位结束（切档案/退出等）
   pendingSectionBinding.value = null; // T45：解析前预选随会话结束复位（防跨会话/跨大项串用）
+  mappedUnknownKeys.value = {}; // T48：字段指定随会话结束清空
   stopSectionWatch();
 }
 
@@ -131,6 +140,7 @@ function resetSectionSession(newSection: string | null, message: string): void {
   guidedStep.value = 'section';
   sectionSwitching.value = false;
   pendingSectionBinding.value = null; // 新大项重新选择
+  mappedUnknownKeys.value = {}; // T48：字段指定只在本大项内有效
   autonomousMessage.value = message;
 }
 
@@ -414,7 +424,7 @@ async function startAutonomous(mode: 'guided' | 'automatic'): Promise<void> {
     }, 150);
 
     // T45：记录摘要在会话开始（等待解析点击之前）就加载——解析前的「重复组绑定」下拉靠它出选项
-    const listed = await requestBackground({ type: 'AR_LIST_RECORDS' });
+    const listed = await requestWithReconnect({ type: 'AR_LIST_RECORDS' }); // T49：登录过期自动重连后续接
     if (!listed.ok || !('records' in listed) || !Array.isArray(listed.records)) {
       throw new Error(!listed.ok ? listed.error : '无法读取当前档案记录');
     }
@@ -463,6 +473,12 @@ async function startAutonomous(mode: 'guided' | 'automatic'): Promise<void> {
         const firstGid = groupOrder.value[0];
         if (firstGid) identity[firstGid] = { recordId: prebound.id, basis: '解析前手动指定绑定' };
       }
+      // T47 接续轮：沿用本表单上一轮已确认的绑定（刚被写入的同一张表单；运行中有值的组不做本地身份推导）
+      for (const [gid, recordId] of Object.entries(continuation?.carriedBindings ?? {})) {
+        if (recordId && groupOrder.value.includes(gid) && !identity[gid]) {
+          identity[gid] = { recordId, basis: '沿用本表单已确认的绑定' };
+        }
+      }
       // 运行内沿用：同一张表单的后续轮次（已逐个写入值）本地推导不出绑定时，沿用本轮已确认的绑定
       //（bindings 在运行开始时清空，非空即本轮确认过）——不因重解析丢失决策依据；表单关闭由 parse 钩子拦截
       for (const gid of groupOrder.value) {
@@ -471,8 +487,15 @@ async function startAutonomous(mode: 'guided' | 'automatic'): Promise<void> {
         }
       }
       const nextBindings = Object.fromEntries(Object.entries(identity).map(([gid, suggestion]) => [gid, suggestion.recordId]));
+      // T48：用户为未匹配标签指定的简历字段按字段签名带回（本大项内持续有效；重新解析后字段 id 已重排）
+      const carried = Object.fromEntries(
+        current.fields
+          .map((f, i) => [f.fieldId, mappedUnknownKeys.value[fieldKeyOf(f, i, current.fields)] ?? ''] as const)
+          .filter(([, key]) => !!key),
+      );
+      const request = Object.keys(carried).length ? { ...current, fields: buildRematchFields(current.fields, carried) } : current;
       rebeginStep('think', '匹配中…'); // 进度卡：智能匹配（分步运行由面板上报，content 只推进到标记）
-      const res = await requestBackground({ type: 'AR_RESOLVE', summary: current, bindings: nextBindings, sectionScope: currentSectionScope() });
+      const res = await requestWithReconnect({ type: 'AR_RESOLVE', summary: request, bindings: nextBindings, sectionScope: currentSectionScope() }); // T49
       if (!res.ok || !('resolve' in res)) {
         const message = !res.ok ? res.error : '匹配响应错误';
         failStep('think', message);
@@ -526,12 +549,15 @@ async function startAutonomous(mode: 'guided' | 'automatic'): Promise<void> {
       if (!valid()) return;
       checked.value = {};
       let overrideCount = 0;
+      // T47 接续轮：只勾选「本轮新冒出」的空字段（上一轮已处理过的字段不再重复勾选）
+      const keyById = new Map((summary.value?.fields ?? []).map((f, i, arr) => [f.fieldId, fieldKeyOf(f, i, arr)]));
+      const eligible = (fieldId: string): boolean => !continuation || !continuation.knownKeys.has(keyById.get(fieldId) ?? '');
       for (const item of matched.response.results) {
         if (item.status === 'missing' && item.missing_field_key) missingSaveMode.value[item.field_id] = 'once';
         if (item.status !== 'resolved' || !item.value) continue;
         const hasValue = !!(fieldOf(item.field_id)?.current_value ?? '');
         if (hasValue) overrideCount += 1;
-        checked.value[item.field_id] = !userUnchecked.value[item.field_id] && !hasValue;
+        checked.value[item.field_id] = eligible(item.field_id) && !userUnchecked.value[item.field_id] && !hasValue;
       }
       const missingCount = matched.response.results.filter((item) => item.status === 'missing').length;
       const pendingCount = matched.response.results.filter((item) => item.status === 'ambiguous' || item.status === 'unsupported').length;
@@ -685,6 +711,9 @@ const missingInput = ref<Record<string, string>>({});
 const missingSaveMode = ref<Record<string, 'once' | 'profile'>>({});
 /** ambiguous 字段选中的候选 key（选中即加入待重新匹配） */
 const chosenCandidate = ref<Record<string, string>>({});
+/** T48：用户为「未匹配到资料字段的标签」指定的简历字段（字段签名 → key）。本大项内持续有效——
+ *  重新匹配、再次解析、自动接续（字段 id 重排）后都保留；切换大项/退出会话才清空 */
+const mappedUnknownKeys = ref<Record<string, string>>({});
 /** 组绑定：groupId → recordId（'' = 未绑定，走后端默认记录） */
 const bindings = ref<Record<string, string>>({});
 /** T18c-①：面板本地身份预绑定的「建议依据」（groupId → 文案；后端建议恒空后的展示源） */
@@ -758,6 +787,52 @@ async function connect(): Promise<void> {
   }
 }
 
+/** 登录过期自动重连（T49，2026-12-13 用户决策：「提示扩展令牌失效就直接跳转登录」）。
+ *  任一路径收到 AUTH_EXPIRED / NOT_CONNECTED 都自动发起连接流程——打开授权页（管理端网页登录过期时先登录，
+ *  再点一次「批准连接」），完成后授权页自动关闭、回到本页。single-flight：并发的多个失败请求只开一次授权页；
+ *  用户正手动连接时不重复开。成功返回 true；用户关掉授权页/超时返回 false（授权块保留「连接资料中心」可手动重试）。 */
+let reconnecting: Promise<boolean> | null = null;
+/** true = 本次连接由登录过期触发（授权块换文案，区别于首次连接） */
+const relogin = ref(false);
+
+function reconnect(): Promise<boolean> {
+  if (reconnecting) return reconnecting;
+  if (connecting.value) return Promise.resolve(false);
+  relogin.value = true;
+  authState.value = { connected: false, exp: null }; // 面板立即切到授权块，显示「等待你在授权页完成登录与批准…」
+  connecting.value = true;
+  error.value = null;
+  reconnecting = (async (): Promise<boolean> => {
+    try {
+      const res = await requestBackground({ type: 'AR_CONNECT' });
+      if (!res.ok) {
+        error.value = `连接失败：${res.error}`;
+        return false;
+      }
+      if (!('state' in res)) {
+        error.value = '连接响应异常，请重试';
+        return false;
+      }
+      authState.value = { connected: res.state.connected, exp: res.state.exp };
+      await loadProfiles();
+      return true;
+    } finally {
+      connecting.value = false;
+      reconnecting = null;
+    }
+  })();
+  return reconnecting;
+}
+
+/** 登录过期自动续接：只读/幂等请求（列记录、匹配、列档案、选档案）失败于 AUTH_EXPIRED / NOT_CONNECTED 时，
+ *  自动重连一次再重试同一请求；其余结果原样返回（重连失败则返回首次失败结果，调用方按原逻辑处理）。
+ *  写入类请求（填写、存到资料）不走这里——重连后由用户再点一次。 */
+async function requestWithReconnect(msg: BackgroundRequest): Promise<BackgroundResponse> {
+  const first = await requestBackground(msg);
+  if (first.ok || (first.code !== 'AUTH_EXPIRED' && first.code !== 'NOT_CONNECTED')) return first;
+  return (await reconnect()) ? requestBackground(msg) : first;
+}
+
 /** 当前档案展示名（下拉选项里的名称；列表没拿到时退化为 id 前 8 位） */
 const profileName = computed(
   () => profiles.value.find((p) => p.id === profileId.value)?.name ?? (profileId.value ? profileId.value.slice(0, 8) : '?'),
@@ -768,9 +843,9 @@ async function onSwitchProfile(e: Event): Promise<void> {
   if (autonomousRunning.value) return;
   const id = (e.target as HTMLSelectElement).value;
   if (!id || id === profileId.value) return;
-  const res = await requestBackground({ type: 'AR_SELECT_PROFILE', payload: { profileId: id } });
+  const res = await requestWithReconnect({ type: 'AR_SELECT_PROFILE', payload: { profileId: id } }); // T49
   if (!res.ok) {
-    if (!handleAuthError(res.code)) error.value = res.error;
+    if (!handleAuthError(res.code, false)) error.value = res.error;
     return;
   }
   profileId.value = id;
@@ -1010,10 +1085,12 @@ async function backToParse(): Promise<void> {
   await autoAdvanceAfterParse(); // T34：经完整链路（空分区可引导），不再只 load(true)
 }
 
-function handleAuthError(code?: string): boolean {
+function handleAuthError(code?: string, autoReconnect = true): boolean {
   if (code === 'AUTH_EXPIRED' || code === 'NOT_CONNECTED') {
-    authState.value = { connected: false, exp: null };
     view.value = 'parse';
+    // T49：登录过期自动跳转授权页；autoReconnect=false 用于已经经过 requestWithReconnect 的路径（避免连不上时反复弹）
+    if (autoReconnect) void reconnect();
+    else authState.value = { connected: false, exp: null };
     return true;
   }
   return false;
@@ -1190,7 +1267,7 @@ async function startResolve(): Promise<void> {
       bindings.value[gid] = s.recordId;
       identityBases.value[gid] = s.basis;
     }
-    const res = await requestBackground({
+    const res = await requestWithReconnect({
       type: 'AR_RESOLVE',
       summary: summary.value,
       bindings: Object.fromEntries(Object.entries(bindings.value).filter(([, v]) => v)),
@@ -1198,7 +1275,7 @@ async function startResolve(): Promise<void> {
     });
     if (!res.ok) {
       failStep('think', res.error);
-      if (!handleAuthError(res.code)) error.value = res.error;
+      if (!handleAuthError(res.code, false)) error.value = res.error;
       return;
     }
     if ('resolve' in res) {
@@ -1791,6 +1868,63 @@ function onChooseCandidate(fieldId: string): void {
   pendingRematch.value = [...new Set([...pendingRematch.value, fieldId])];
 }
 
+/** T48（2026-12-03 用户反馈）：未匹配到资料字段的标签 → 当场指定它对应简历里的哪个字段。
+ *  各公司模板字段名不同（如实习/工作经历用「企业名称 / 职务名称」，目录里是「公司名称 / 职位」），
+ *  标签匹配不到时系统不知道值该存到哪，「存到资料」无从谈起；由用户指定一次即可。
+ *  下拉选项 = 当前大项映射区段在字段目录里的全部字段（catalog-lite.json，npm run gen:catalog-lite 生成）；
+ *  无区段映射的分区（申请级）给个人信息/求职意向字段。真正的匹配与取值仍由后端按 key_candidates 完成。 */
+type CatalogOption = { key: string; label: string; hint: string };
+const catalogGroups = computed<Array<{ section: string; label: string; options: CatalogOption[] }>>(() => {
+  const name = getActiveSectionName(document);
+  const sections = name ? (lookupSection(name)?.sections ?? []) : [];
+  const pool = sections.length ? sections : ['basics', 'intention'];
+  // 分组标题用目录里的区段名（「工作经历 / 实习经历」），不显示英文 id
+  const sectionName = (section: string): string =>
+    catalogLite.sections?.find((s) => s.id === section)?.name ?? section;
+  // 枚举字段带候选值提示（最多 4 个、总长 24 字内）：「用工性质」这类只看名字认不出的字段，
+  // 带上「全职/兼职/…」才好和页面标签对应（用户 2026-12-03：「经历类别」应该对应哪一个）
+  const optionOf = (field: { key: string; label: string }): CatalogOption => {
+    const values = (field as { values?: string[] }).values ?? [];
+    const shown = values.slice(0, 4).join('/');
+    const hint = shown && shown.length <= 24 ? `${shown}${values.length > 4 ? '…' : ''}` : '';
+    return { key: field.key, label: field.label, hint };
+  };
+  const groups: Array<{ section: string; label: string; options: CatalogOption[] }> = [];
+  for (const section of pool) {
+    const options = catalogLite.fields
+      .filter((field) => field.section === section)
+      .map((field) => optionOf(field));
+    if (options.length) groups.push({ section, label: sectionName(section), options });
+  }
+  return groups;
+});
+
+/** 指定/取消指定后自动重新匹配（复用歧义裁决的 key_candidates 机制）：
+ *  资料里有值 → 变为可填；没有 → 缺失但已知字段，「仅本次 / 存到资料」即可用 */
+/** 当前字段 id → 用户指定的 key（按字段签名从 mappedUnknownKeys 投影；重新解析后字段 id 重排仍对得上） */
+const mappedUnknownById = computed<Record<string, string>>(() => {
+  const fields = summary.value?.fields ?? [];
+  const out: Record<string, string> = {};
+  fields.forEach((f, i) => {
+    const key = mappedUnknownKeys.value[fieldKeyOf(f, i, fields)];
+    if (key) out[f.fieldId] = key;
+  });
+  return out;
+});
+
+function onMapUnknownField(fieldId: string, e: Event): void {
+  const key = (e.target as HTMLSelectElement).value;
+  const fields = summary.value?.fields ?? [];
+  const index = fields.findIndex((f) => f.fieldId === fieldId);
+  if (index < 0) return;
+  const next = { ...mappedUnknownKeys.value };
+  const signature = fieldKeyOf(fields[index]!, index, fields);
+  if (key) next[signature] = key;
+  else delete next[signature];
+  mappedUnknownKeys.value = next;
+  pendingRematch.value = [...new Set([...pendingRematch.value, fieldId])];
+}
+
 /** 「存到资料」补录清单：missing + 选了存资料 + 已输入值 */
 const profileSaves = computed<Array<{ fieldId: string; fieldKey: string; value: string }>>(() => {
   const out: Array<{ fieldId: string; fieldKey: string; value: string }> = [];
@@ -1827,7 +1961,8 @@ async function rematch(): Promise<void> {
     // ambiguous 已选字段：二次请求 key_candidates=[所选 key]（协议 §4 多轮 resolve）。
     // T26（2026-11-11）：字段映射抽纯函数 buildRematchFields（panel/rematch.ts，identity-unit
     // 单测覆盖）；T31 清理临时调试插桩，正式逻辑不变。
-    const fields2 = buildRematchFields(summary.value.fields, chosenCandidate.value);
+    // T48：用户为未匹配标签指定的字段按签名随请求带回（否则一重匹配就退回「未匹配」）
+    const fields2 = buildRematchFields(summary.value.fields, { ...mappedUnknownById.value, ...chosenCandidate.value });
     const summary2: ParseSummary = {
       ...summary.value,
       fields: fields2,
@@ -1979,13 +2114,111 @@ function sourceText(item: ReportItem): string {
   return '';
 }
 
+/** 表单字段签名（标签 + 同标签序号）：识别「本轮写入后冒出的新字段」（T47 自动接续） */
+function fieldKeyOf(field: ParsedField, index: number, all: readonly ParsedField[]): string {
+  const label = (field.label ?? '').trim();
+  return `${label}#${all.slice(0, index).filter((x) => (x.label ?? '').trim() === label).length}`;
+}
+function fieldKeysOf(fields: readonly ParsedField[]): string[] {
+  return fields.map((f, i) => fieldKeyOf(f, i, fields));
+}
+
+/** 一次「确认填充」内，因写入冒出新字段而自动再走「解析→匹配→填写」的轮数上限（T47） */
+const AUTO_CONTINUE_MAX_ROUNDS = 3;
+/** 自动接续进行中（防用户此刻再点「确认填充」造成嵌套；按钮显示「接续中…」） */
+const autoContinuing = ref(false);
+/** 接续轮上下文：由 startAutonomous('guided') 的解析链消费——沿用本表单上一轮已确认的绑定、只勾选新字段 */
+let continuation: { carriedBindings: Record<string, string>; knownKeys: ReadonlySet<string> } | null = null;
+
+/**
+ * 「确认填充」入口（T47，2026-12-03 用户决策）：分步会话内，本轮写入让表单冒出新字段时
+ * （上游选择展开条件字段，如选学历后多出院系/专业/专业课程）自动接续——再走一轮
+ * 「解析 → 匹配 → 只勾选并填写新出现的空字段」，直到不再冒出新字段（上限 AUTO_CONTINUE_MAX_ROUNDS），
+ * 最后照常按门槛自动保存。写入仍只发生在用户点了「确认填充」之后；覆盖已有值仍不自动写。
+ */
 async function confirmFill(): Promise<void> {
+  if (autonomousRunning.value || autoContinuing.value) return;
+  if (autoAdding.value || loading.value || filling.value) return;
+  const continueOnNewFields = sectionSession.value && view.value === 'plan';
+  // original = 用户确认方案时的字段（判断「新字段里还有填不了的」）；known = 已处理过的字段（随接续轮累加，判断是否还冒出新字段）
+  const original = new Set(fieldKeysOf(summary.value?.fields ?? []));
+  const known = new Set(original);
+  const first = await confirmFillOnce(!continueOnNewFields);
+  if (!continueOnNewFields || !first || !first.ok) return;
+
+  autoContinuing.value = true;
+  const collected: ReportItem[] = [...first.items];
+  let allOk = true;
+  try {
+    for (let round = 0; round < AUTO_CONTINUE_MAX_ROUNDS; round++) {
+      const added = await continueWithNewFields(known, { ...bindings.value });
+      if (added < 0) {
+        allOk = false;
+        break;
+      }
+      if (added === 0) break;
+      // 本轮解析到的字段全部计入已知：下一轮只认「这一轮写入后再次冒出」的字段
+      for (const key of fieldKeysOf(summary.value?.fields ?? [])) known.add(key);
+      const next = await confirmFillOnce(false);
+      if (!next || !next.ok) {
+        allOk = false;
+        break;
+      }
+      collected.push(...next.items);
+    }
+  } finally {
+    autoContinuing.value = false;
+  }
+  // 跨轮汇总报告（接续轮的解析会重置 fillItems）
+  fillItems.value = collected;
+  reportStats.value = collected.reduce<Record<string, number>>((out, item) => {
+    out[item.status] = (out[item.status] ?? 0) + 1;
+    return out;
+  }, {});
+  // 新字段里仍有插件填不了的（资料缺失/不支持/歧义）→ 留在方案视图让用户现场处理，不自动保存
+  const keyById = new Map((summary.value?.fields ?? []).map((f, i, arr) => [f.fieldId, fieldKeyOf(f, i, arr)]));
+  const pendingNew = (resolve.value?.results ?? []).filter(
+    (item) => item.status !== 'resolved' && !original.has(keyById.get(item.field_id) ?? ''),
+  ).length;
+  if (!allOk || pendingNew > 0) {
+    view.value = 'plan';
+    autonomousMessage.value = pendingNew > 0
+      ? `已自动接续填写新出现的字段；其中 ${pendingNew} 项插件填不了（见下方），可现场补录后点「确认填充」，或直接「保存(添加)」`
+      : '自动接续未完成，原因见提示；已填内容未保存';
+    return;
+  }
+  const filled = (reportStats.value.filled ?? 0);
+  if (filled > 0) {
+    autonomousMessage.value = `已填写 ${filled} 项（含展开后自动接续的新字段），正在按门槛自动保存`;
+    void autoSavePage();
+  }
+}
+
+/** 接续一轮：只读快照看表单有没有冒出新字段；有 → 交互解析 + 匹配（与点「解析」同一条链），
+ *  只勾选新出现的空字段。返回新字段数（0 = 无新字段；-1 = 解析/匹配失败） */
+async function continueWithNewFields(known: ReadonlySet<string>, carriedBindings: Record<string, string>): Promise<number> {
+  const snap = await requestBackground({ type: 'AR_PARSE_SNAPSHOT' });
+  if (!snap.ok || !('summary' in snap)) return -1;
+  if (!fieldKeysOf(snap.summary.fields).some((key) => !known.has(key))) return 0;
+  continuation = { carriedBindings, knownKeys: known };
+  try {
+    await startAutonomous('guided');
+  } finally {
+    continuation = null;
+  }
+  if (!summary.value || !resolve.value || autonomousRunning.value) return -1;
+  return fieldKeysOf(summary.value.fields).filter((key) => !known.has(key)).length;
+}
+
+/** 单轮「确认填充」：写入勾选项并回读。autoSave=true（会话外 / 旧手动流程）时全部成功即自动保存；
+ *  返回本轮报告；前置校验未过返回 null */
+async function confirmFillOnce(autoSave: boolean): Promise<{ ok: boolean; filled: number; items: ReportItem[] } | null> {
   // T36（主会话定稿）：函数级三锁第一行——补条目进行中/解析加载中/填充中一律拒绝
   // （不只靠模板 disable；autoAdding 的 finally 在重解析前就会解锁，须函数自身守卫）。
-  if (autonomousRunning.value) return;
-  if (autoAdding.value || loading.value || filling.value) return;
+  if (autonomousRunning.value) return null;
+  if (autoAdding.value || loading.value || filling.value) return null;
   const res0 = resolve.value;
-  if (!res0 || !summary.value) return;
+  if (!res0 || !summary.value) return null;
   // 只核对本次勾选的记录字段；个人信息和申请级汇总值不需要绑定。
   const unboundItems = res0.results.filter((item) => {
     if (!checked.value[item.field_id] || userUnchecked.value[item.field_id]) return false;
@@ -1995,7 +2228,7 @@ async function confirmFill(): Promise<void> {
   });
   if (unboundItems.length > 0) {
     error.value = `本次选择的 ${unboundItems.length} 个经历或成员字段尚未确定对应记录，已停止填写；个人信息无需绑定。`;
-    return;
+    return null;
   }
   const values: Record<string, FillValue> = {};
   for (const item of res0.results) {
@@ -2024,7 +2257,7 @@ async function confirmFill(): Promise<void> {
     });
     if (!res.ok) {
       if (!handleAuthError(res.code)) error.value = `保存「${s.fieldKey}」失败：${res.error}`;
-      return;
+      return null;
     }
     adhoc[s.fieldId] = s.value;
     extraSelected.push(s.fieldId);
@@ -2048,7 +2281,7 @@ async function confirmFill(): Promise<void> {
     if (!res.ok) {
       failStep('act', res.error);
       if (!handleAuthError(res.code)) error.value = res.error;
-      return;
+      return null;
     }
     if ('report' in res) {
       fillItems.value = res.items;
@@ -2058,10 +2291,13 @@ async function confirmFill(): Promise<void> {
       // P4.4（用户决策 2026-11-02）：填充全部成功（failed=0 且 stale=0）→ 自动点页面「保 存」。
       // 失败/过期则不动页面，提示用户手动保存；投递/预览仍绝不点击。
       const stats = reportStats.value;
-      if ((stats.failed ?? 0) === 0 && (stats.stale ?? 0) === 0 && (stats.filled ?? 0) > 0) {
+      const ok = (stats.failed ?? 0) === 0 && (stats.stale ?? 0) === 0;
+      if (ok && autoSave && (stats.filled ?? 0) > 0) {
         void autoSavePage();
       }
+      return { ok, filled: stats.filled ?? 0, items: res.items };
     }
+    return null;
   } finally {
     filling.value = false;
   }
@@ -2346,8 +2582,10 @@ onMounted(() => {
 
       <!-- 未授权态：只显示授权引导 -->
       <div v-if="needAuth" class="ar-auth">
-        <p class="ar-auth-title">先连接资料中心</p>
-        <p class="ar-auth-sub">授权后插件才能读取你的资料档案并预览匹配结果。点击连接会打开授权标签页：未登录先登录管理站，登录后回来点「批准连接」。</p>
+        <p class="ar-auth-title">{{ relogin ? '登录已过期，请重新登录' : '先连接资料中心' }}</p>
+        <p class="ar-auth-sub">{{ relogin
+          ? '已自动打开授权页：未登录先登录管理站，登录后点「批准连接」；完成后自动回到本页——只读步骤会自动接着做，填写类请再点一次。'
+          : '授权后插件才能读取你的资料档案并预览匹配结果。点击连接会打开授权标签页：未登录先登录管理站，登录后回来点「批准连接」。' }}</p>
         <button class="ar-btn ar-btn-primary" type="button" :disabled="connecting" @click="connect">
           {{ connecting ? '等待你在授权页完成登录与批准…' : '连接资料中心' }}
         </button>
@@ -2504,6 +2742,20 @@ onMounted(() => {
                 >将存到资料</span
               >
             </div>
+            <!-- T48：标签没匹配到字段目录（各公司模板字段名不同）——当场指定它对应简历里的哪个字段；
+                 选定后自动重新匹配：资料里有值 → 可填；没有 → 仍缺失，但「仅本次 / 存到资料」变为可用 -->
+            <select
+              v-if="!item.missing_field_key || mappedUnknownById[item.field_id]"
+              class="ar-select ar-map-select"
+              :value="mappedUnknownById[item.field_id] ?? ''"
+              aria-label="指定对应的简历字段"
+              @change="onMapUnknownField(item.field_id, $event)"
+            >
+              <option value="">未匹配到资料字段——点此指定它对应简历里的哪个字段</option>
+              <optgroup v-for="group in catalogGroups" :key="group.section" :label="group.label">
+                <option v-for="opt in group.options" :key="opt.key" :value="opt.key" :title="opt.hint">{{ opt.label }}{{ opt.hint ? `（${opt.hint}）` : '' }}</option>
+              </optgroup>
+            </select>
             <div class="ar-missing-edit">
               <input
                 v-model="missingInput[item.field_id]"
@@ -2561,11 +2813,11 @@ onMounted(() => {
           <button
             class="ar-btn ar-btn-primary"
             type="button"
-            :disabled="filling || autoAdding || fillCount === 0"
-            :title="autoAdding ? '正在自动补条目（页面编辑态切换中），请稍候…' : ''"
+            :disabled="filling || autoAdding || autoContinuing || fillCount === 0"
+            :title="autoAdding ? '正在自动补条目（页面编辑态切换中），请稍候…' : autoContinuing ? '正在自动接续填写展开后冒出的新字段…' : ''"
             @click="confirmFill"
           >
-            {{ autoAdding ? '补条目中…' : filling ? '填充中…' : `确认填充（${fillCount}）` }}
+            {{ autoAdding ? '补条目中…' : autoContinuing ? '接续中…' : filling ? '填充中…' : `确认填充（${fillCount}）` }}
           </button>
         </footer>
       </template>

@@ -32,7 +32,9 @@ import {
   monthEquivalent,
   openElSelect,
   regionEquivalent,
+  type PanelLocateAnchor,
 } from '../drivers/panel';
+import { captureRowAnchor, describeRowAnchor, findByRowAnchor, resolveWithRowAnchor, type RowAnchor } from '../drivers/rowAnchor';
 import type { FillValue, ReportItem, ResolveResultItem } from '../messaging';
 import type { ControlInfo, ControlType, ParsedField } from '../parser/types';
 
@@ -94,18 +96,48 @@ const PANEL_CONTROL_TYPES = new Set<ControlType>([
  *  readonly 启发）已写入 control.type。
  *  T10：panel 型传整个字段（locator + label/labelSource 锚），驱动内部每次（重）定位统一走
  *  locateInputAnchored，位置路径错位时按行标签找回同一行 input；其余类型仍按裸 locator 走 native。 */
-async function fillByControlType(control: ControlInfo, field: ParsedField, value: string): Promise<boolean> {
+/** 填充开始时为各字段记录的行锚（fieldId → 行锚；null = 该字段行结构不适合做锚，维持原定位） */
+type RowAnchors = ReadonlyMap<string, RowAnchor | null>;
+
+/** 面板驱动入参：字段定位信息 + 行锚（T46） */
+function panelAnchor(field: ParsedField, rowAnchor: RowAnchor | null): PanelLocateAnchor {
+  return { locator: field.locator, label: field.label, labelSource: field.labelSource, control: field.control, rowAnchor };
+}
+
+/** 原生控件执行期目标（T46）：
+ *  无行锚 → undefined（驱动按 locator 定位，原行为）；
+ *  有行锚 → 路径命中核对/找回后的元素；路径落空按行锚找回，找不回 null（驱动不再按 locator 误落别处）；
+ *  路径命中漂移且按行锚找不回 → 抛错（不操作别的字段）。 */
+function nativeTarget(field: ParsedField, rowAnchor: RowAnchor | null): HTMLElement | null | undefined {
+  if (!rowAnchor) return undefined;
+  let hit: HTMLElement | null = null;
+  try {
+    hit = document.querySelector<HTMLElement>(field.locator.selector);
+  } catch {
+    return undefined;
+  }
+  if (!hit) return findByRowAnchor(rowAnchor, document);
+  const resolved = resolveWithRowAnchor(hit, rowAnchor, document);
+  if (!resolved) {
+    throw new Error(
+      `字段位置路径已漂移：路径命中不在${describeRowAnchor(rowAnchor)}，且按行锚未能找回（页面结构已变化，多为上游选择后插入/移除了条件字段）；为避免写到别的字段已停止，请重新解析（selector=${field.locator.selector}）`,
+    );
+  }
+  return resolved;
+}
+
+async function fillByControlType(control: ControlInfo, field: ParsedField, value: string, rowAnchor: RowAnchor | null): Promise<boolean> {
   switch (control.type) {
     case 'panel_select':
-      return openElSelect(field, value);
+      return openElSelect(panelAnchor(field, rowAnchor), value);
     case 'region_cascade':
-      return fillSCascader(field, value);
+      return fillSCascader(panelAnchor(field, rowAnchor), value);
     case 'date_panel':
-      return fillZhaopinDate(field, value);
+      return fillZhaopinDate(panelAnchor(field, rowAnchor), value);
     case 'search_select':
-      return fillAutocomplete(field, value); // P4.3 autocomplete（学校名称等，笔记 §6）
+      return fillAutocomplete(panelAnchor(field, rowAnchor), value); // P4.3 autocomplete（学校名称等，笔记 §6）
     default:
-      return fillNative(control, field.locator, value);
+      return fillNative(control, field.locator, value, nativeTarget(field, rowAnchor));
   }
 }
 
@@ -122,12 +154,18 @@ export function splitValueCandidates(input: string): string[] {
 
 /** 单字段执行：写入 → blur → 回读验证，产出 filled/failed 项（adhoc 字段标 source）。
  *  T43：值带「|」候选链时逐候选尝试填充+回读，任一候选成功即 filled；全部失败取末次原因。 */
-async function fillAndVerify(field: ParsedField, input: string, fieldId: string, adhoc: boolean): Promise<ReportItem> {
+async function fillAndVerify(
+  field: ParsedField,
+  input: string,
+  fieldId: string,
+  adhoc: boolean,
+  anchors: RowAnchors,
+): Promise<ReportItem> {
   const source = adhoc ? { source: 'adhoc' as const } : {};
   const candidates = splitValueCandidates(input);
   let last: ReportItem | null = null;
   for (const candidate of candidates) {
-    const item = await fillAndVerifyOnce(field, candidate, fieldId, adhoc);
+    const item = await fillAndVerifyOnce(field, candidate, fieldId, adhoc, anchors);
     if (item.status === 'filled' && item.verified) return item;
     last = item;
   }
@@ -142,12 +180,19 @@ async function fillAndVerify(field: ParsedField, input: string, fieldId: string,
 }
 
 /** 单候选一次尝试：写入 → blur → 回读验证 */
-async function fillAndVerifyOnce(field: ParsedField, input: string, fieldId: string, adhoc: boolean): Promise<ReportItem> {
+async function fillAndVerifyOnce(
+  field: ParsedField,
+  input: string,
+  fieldId: string,
+  adhoc: boolean,
+  anchors: RowAnchors,
+): Promise<ReportItem> {
   const source = adhoc ? { source: 'adhoc' as const } : {};
+  const rowAnchor = anchors.get(fieldId) ?? null;
   let ok = false;
   let failReason: string | null = null;
   try {
-    ok = await fillByControlType(field.control, field, input);
+    ok = await fillByControlType(field.control, field, input, rowAnchor);
   } catch (e) {
     // panel 驱动失败以 Error 抛出（含 data-role 上下文），转为 failed 并透传原因
     ok = false;
@@ -170,7 +215,7 @@ async function fillAndVerifyOnce(field: ParsedField, input: string, fieldId: str
   let readBack: string | null = null;
   if (PANEL_CONTROL_TYPES.has(field.control.type)) {
     try {
-      const el = locateInputAnchored(field, document);
+      const el = locateInputAnchored(panelAnchor(field, rowAnchor), document);
       try {
         el.blur?.();
       } catch {
@@ -182,8 +227,15 @@ async function fillAndVerifyOnce(field: ParsedField, input: string, fieldId: str
       readBack = null;
     }
   } else {
-    await blurControl(field.locator);
-    readBack = await readBackNative(field.control, field.locator);
+    // 回读阶段同款行锚核对；漂移且找不回时按回读为空处理（该字段如实 failed，不中断其余字段）
+    let target: HTMLElement | null | undefined;
+    try {
+      target = nativeTarget(field, rowAnchor);
+    } catch {
+      target = null;
+    }
+    await blurControl(field.locator, target);
+    readBack = await readBackNative(field.control, field.locator, target);
   }
   if (verifyReadBack(field.control, input, readBack)) {
     return { field_id: fieldId, status: 'filled', verified: true, ...source };
@@ -216,6 +268,9 @@ export async function executeFill(
   const items: ReportItem[] = [];
   // 本次执行中出现过的 field_id（resolved 或 adhoc），防止同一字段重复填
   const handled = new Set<string>();
+  // T46：填充开始时（DOM 与刚解析的 locator 一致）为各字段记录行锚——上游选择让站点插入条件字段后，
+  // 其后字段的旧位置路径会指到别的字段；执行期每一步定位据此核对/找回（见 drivers/rowAnchor）
+  const anchors: RowAnchors = new Map(descriptors.map((d) => [d.fieldId, captureRowAnchor(d.locator, document)]));
 
   for (const result of results) {
     if (opts.shouldStop?.()) break;
@@ -232,7 +287,7 @@ export async function executeFill(
       items.push({ field_id: result.field_id, status: 'skipped', reason: skip });
       continue;
     }
-    items.push(await fillAndVerify(field, valueToInputString(result.value), result.field_id, false));
+    items.push(await fillAndVerify(field, valueToInputString(result.value), result.field_id, false, anchors));
   }
 
   // P2.3：现场补录「仅本次」字段——不走 resolve 结果，直接填充并同样回读验证
@@ -252,7 +307,7 @@ export async function executeFill(
       items.push({ field_id: fieldId, status: 'skipped', reason: skip });
       continue;
     }
-    items.push(await fillAndVerify(field, value, fieldId, true));
+    items.push(await fillAndVerify(field, value, fieldId, true, anchors));
   }
 
   return items;

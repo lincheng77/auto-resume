@@ -756,6 +756,14 @@
   gap: 10px;
 }
 
+/* T48：未匹配到资料字段的标签——「指定对应的简历字段」下拉（整行，位于补录输入框上方） */
+.ar-map-select {
+  margin-top: 6px;
+  width: 100%;
+  flex: none;
+  color: #175cd3;
+}
+
 .ar-missing-edit .ar-input {
   margin-top: 0;
   flex: 1;

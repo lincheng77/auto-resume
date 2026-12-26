@@ -81,6 +81,7 @@ const probe = await build('src/parser/probe.ts', 'probe.unit.mjs');
 const marks = await build('src/parser/marks.ts', 'marks.unit.mjs');
 const generic = await build('src/parser/generic.ts', 'generic.unit.mjs'); // T15 表单即组回归
 const executor = await build('src/fill/executor.ts', 'executor.unit.mjs'); // T18b-② 报告一致性
+const rowAnchor = await build('src/drivers/rowAnchor.ts', 'row-anchor.unit.mjs'); // T46 执行期行锚
 
 // jsdom 环境（仅用于 probe 纯提取函数的弹层片段构造；无布局，提取函数按结构过滤、不做可见性判定）
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -1441,6 +1442,126 @@ eq('T43-d 空串回退空元素（原行为）', executor.splitValueCandidates('
 eq('T43-e 末尾分隔符不产生空候选', executor.splitValueCandidates('统招|'), ['统招']);
 
 // ---------------------------------------------------------------------------
+// T46. 执行期行锚（2026-12-02 用户反馈「统招反复填」）：选「学历」后站点插入院系/专业/专业课程三行，
+//      其后字段的旧位置路径整体后移、指到别的字段——学位类别的旧路径落到培养方式，其下拉被反复打开后放弃。
+//      覆盖：填充开始记录行锚 / 无行锚复现错位 / 漂移按行锚找回 / 锚行移除如实抛错 / 未漂移零改动 /
+//      同名行按序号区分 / executeFill（原生 text）填充中途插入行仍写对字段、不写插入行
+// ---------------------------------------------------------------------------
+{
+  // jsdom 无布局：getClientRects 恒空 → 行锚可见性判定需补桩（用例内生效，finally 恢复）
+  const t46RealInput = globalThis.HTMLInputElement;
+  const t46RealElement = globalThis.HTMLInputElement ? undefined : globalThis.HTMLInputElement;
+  const t46RealRects = dom.window.Element.prototype.getClientRects;
+  dom.window.Element.prototype.getClientRects = function () {
+    return [{}];
+  };
+  globalThis.HTMLInputElement = dom.window.HTMLInputElement;
+  try {
+    const row = (id, label) =>
+      `<div class="el-form-item"><label class="el-form-item__label">${label}</label><div class="el-form-item__content"><input id="${id}" type="text" /></div></div>`;
+    const root = domDocument.createElement('div');
+    root.innerHTML = `<div class="el-form" id="t46-form">${row('t46-a', '学历 *')}${row('t46-b', '培养方式')}${row('t46-c', '学习形式')}${row('t46-d', '学位类别')}</div>`;
+    domDocument.body.appendChild(root);
+    const sel = (n) => `#t46-form > div:nth-of-type(${n}) > div:nth-of-type(1) > input:nth-of-type(1)`;
+    const field = (fieldId, n, label) => ({
+      fieldId,
+      label,
+      labelSource: 'form-item-label',
+      keyCandidates: [],
+      control: { type: 'text', required: false },
+      locator: { strategy: 'css', selector: sel(n), framePath: [] },
+      current_value: null,
+    });
+    const fields = [field('a', 1, '学历'), field('b', 2, '培养方式'), field('c', 3, '学习形式'), field('d', 4, '学位类别')];
+    const anchors = new Map(fields.map((f) => [f.fieldId, rowAnchor.captureRowAnchor(f.locator, domDocument)]));
+    check('T46-a 填充开始为行内字段记录行锚（行标签去星号/空白）', anchors.get('a')?.label === '学历' && anchors.get('d')?.label === '学位类别');
+    eq('T46-a2 行锚记录同标签行序号 / 控件标签 / 行内控件序号', [anchors.get('d')?.ordinal, anchors.get('d')?.tag, anchors.get('d')?.index], [1, 'input', 1]);
+
+    // 上游选择「学历」后：站点在其后插入院系 / 专业 / 专业课程 三行
+    root.querySelector('#t46-form').children[0].insertAdjacentHTML(
+      'afterend',
+      row('t46-x1', '院系') + row('t46-x2', '专业') + row('t46-x3', '专业课程'),
+    );
+    // 复现（无行锚 = 修复前行为）：旧路径命中的是插入行，不是本字段
+    eq('T46-b 复现：无行锚时「学位类别」旧路径命中插入行「专业课程」', panel.locateInputAnchored(fields[3], domDocument).id, 't46-x3');
+    eq('T46-b2 复现：无行锚时「培养方式」旧路径命中插入行「院系」', panel.locateInputAnchored(fields[1], domDocument).id, 't46-x1');
+    // 修复：有行锚 → 路径命中不在锚行，按行锚找回
+    const anchored = (f) => ({ ...f, rowAnchor: anchors.get(f.fieldId) });
+    eq('T46-c 有行锚：「学位类别」旧路径漂移 → 找回学位类别', panel.locateInputAnchored(anchored(fields[3]), domDocument).id, 't46-d');
+    eq('T46-c2 有行锚：「培养方式」旧路径漂移 → 找回培养方式', panel.locateInputAnchored(anchored(fields[1]), domDocument).id, 't46-b');
+    eq('T46-d 未漂移字段（学历）仍返回路径命中', panel.locateInputAnchored(anchored(fields[0]), domDocument).id, 't46-a');
+    // 锚行被移除（条件收起）：路径命中别的行且按行锚找不回 → 如实抛错，不返回别的字段
+    root.querySelector('#t46-d').closest('.el-form-item').remove();
+    check(
+      'T46-e 锚行已移除：抛「位置路径已漂移」，不返回别的字段',
+      throwsWith(() => panel.locateInputAnchored(anchored(fields[3]), domDocument), /位置路径已漂移.*学位类别/),
+    );
+    eq('T46-e2 纯函数：锚行找不回返回 null', rowAnchor.findByRowAnchor(anchors.get('d'), domDocument), null);
+    domDocument.body.removeChild(root);
+
+    // 同名行（多成员表单）：两个「姓名」行各自有独立行锚（按同标签行序号区分）
+    const dup = domDocument.createElement('div');
+    dup.innerHTML = `<div class="el-form" id="t46-dup">${row('t46-m1', '姓名')}${row('t46-r1', '关系')}${row('t46-m2', '姓名')}</div>`;
+    domDocument.body.appendChild(dup);
+    const dupSel = (n) => `#t46-dup > div:nth-of-type(${n}) > div:nth-of-type(1) > input:nth-of-type(1)`;
+    const m1 = rowAnchor.captureRowAnchor({ strategy: 'css', selector: dupSel(1), framePath: [] }, domDocument);
+    const m2 = rowAnchor.captureRowAnchor({ strategy: 'css', selector: dupSel(3), framePath: [] }, domDocument);
+    eq('T46-f 同名行：第 1/2 个「姓名」行的行锚序号', [m1?.ordinal, m2?.ordinal], [1, 2]);
+    eq('T46-f2 同名行：按行锚各自找回', [rowAnchor.findByRowAnchor(m1, domDocument)?.id, rowAnchor.findByRowAnchor(m2, domDocument)?.id], ['t46-m1', 't46-m2']);
+    check(
+      'T46-f3 同名行：第 2 个「姓名」行的路径命中第 1 个「姓名」行 → 判定漂移',
+      rowAnchor.matchesRowAnchor(dup.querySelector('#t46-m1'), m2, domDocument) === false,
+    );
+    domDocument.body.removeChild(dup);
+
+    // executeFill（原生 text 控件）：填第一个字段时站点在其后插入条件行——其后字段仍写对，不写插入行
+    const t46RealDocument = globalThis.document;
+    const t46RealEvent = globalThis.Event;
+    globalThis.document = domDocument;
+    globalThis.Event = dom.window.Event;
+    globalThis.HTMLTextAreaElement = dom.window.HTMLTextAreaElement;
+    globalThis.HTMLSelectElement = dom.window.HTMLSelectElement;
+    try {
+      const eroot = domDocument.createElement('div');
+      eroot.innerHTML = `<div class="el-form" id="t46-ef">${row('t46-e1', '是否有证明人')}${row('t46-e2', '证明人姓名')}${row('t46-e3', '证明人电话')}</div>`;
+      domDocument.body.appendChild(eroot);
+      const esel = (n) => `#t46-ef > div:nth-of-type(${n}) > div:nth-of-type(1) > input:nth-of-type(1)`;
+      const efields = [
+        { ...field('e1', 0, '是否有证明人'), locator: { strategy: 'css', selector: esel(1), framePath: [] } },
+        { ...field('e2', 0, '证明人姓名'), locator: { strategy: 'css', selector: esel(2), framePath: [] } },
+        { ...field('e3', 0, '证明人电话'), locator: { strategy: 'css', selector: esel(3), framePath: [] } },
+      ];
+      // 上游字段写入（input 事件）后站点插入条件行「所在部门」
+      eroot.querySelector('#t46-e1').addEventListener('input', () => {
+        if (eroot.querySelector('#t46-x')) return;
+        eroot.querySelector('#t46-e1').closest('.el-form-item').insertAdjacentHTML('afterend', row('t46-x', '所在部门'));
+      });
+      const eresult = (id, v) => ({ field_id: id, status: 'resolved', value: { type: 'string', value: v } });
+      const items = await executor.executeFill(
+        efields,
+        [eresult('e1', '是'), eresult('e2', '张三'), eresult('e3', '13800000000')],
+        { skipNonEmpty: true, selected: new Set(['e1', 'e2', 'e3']), overrides: new Set(), adhocValues: new Map() },
+      );
+      check('T46-g executeFill：条件行插入后 3 字段全部 filled', items.length === 3 && items.every((x) => x.status === 'filled' && x.verified === true));
+      eq('T46-g2 插入行「所在部门」未被写入', eroot.querySelector('#t46-x').value, '');
+      eq('T46-g3 「证明人姓名」写对字段', eroot.querySelector('#t46-e2').value, '张三');
+      eq('T46-g4 「证明人电话」写对字段', eroot.querySelector('#t46-e3').value, '13800000000');
+      domDocument.body.removeChild(eroot);
+    } finally {
+      globalThis.document = t46RealDocument;
+      if (t46RealEvent === undefined) delete globalThis.Event;
+      else globalThis.Event = t46RealEvent;
+      delete globalThis.HTMLTextAreaElement;
+      delete globalThis.HTMLSelectElement;
+    }
+  } finally {
+    dom.window.Element.prototype.getClientRects = t46RealRects;
+    if (t46RealInput === undefined) delete globalThis.HTMLInputElement;
+    else globalThis.HTMLInputElement = t46RealInput;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -1449,6 +1570,6 @@ if (failures.length) {
   console.error(`FAIL（${failures.length} 处不一致）\n${failures.join('\n')}`);
   process.exit(1);
 }
-console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / T29 month_only 判定收窄 / T30 日期重复去重 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性 / T22 单值字段分区判定 / T27 并列轮换挑卡 / T43 多候选值拆分）`);
+console.log(`PASS: ${pass} 项断言全部通过（纯逻辑：文本匹配 / bestSuggestion / 地区拆段与等价 / 日期数值等价 / 月份等价与归一 T11 / T29 month_only 判定收窄 / T30 日期重复去重 / probe 选项提取 / marks 可视化标记 / T15 表单即组 / SECTION_MAP / EDU_ROW_ALIASES / T10 行标签锚定定位 / T16b 激活分区名 / findAddEntryButton icon-box 兜底 / saveForm 提交语义 B / T18 分区上下文标注 / T18b-② 执行器报告一致性 / T22 单值字段分区判定 / T27 并列轮换挑卡 / T43 多候选值拆分 / T46 执行期行锚：条件字段插入后旧路径漂移找回、锚行移除如实报错、同名行序号、executeFill 中途插行写对字段）`);
 console.log('说明：DOM 薄壳（openPanelSelect/fillAutocomplete/fillDateInput/fillRegionCascade/probeFieldCapabilities 开弹层流程等）不在本脚本覆盖（enterEdit 空分区「添加」兜底已入 Part T41），');
 console.log('      由主会话在 tests/fixtures/forms/zhaopin-like/ 夹具上验证（见 expectations.json driverExpectations / probeExpectations / marksExpectations）。');

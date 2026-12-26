@@ -15,7 +15,8 @@
     "test:routing": "node scripts/background-routing-unit.mjs",
     "test:autonomous": "node scripts/autonomous-unit.mjs",
     "test:panel-startup": "node scripts/panel-startup-unit.mjs",
-    "test:yaml": "node scripts/yaml-unit.mjs"
+    "test:yaml": "node scripts/yaml-unit.mjs",
+    "gen:catalog-lite": "node scripts/gen-catalog-lite.mjs"
   },
   "dependencies": {
     "vue": "^3.5.44"

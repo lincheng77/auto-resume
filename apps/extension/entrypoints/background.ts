@@ -72,6 +72,9 @@ async function route(msg: BackgroundRequest, sender?: unknown): Promise<Backgrou
   switch (msg.type) {
     case 'AR_CONNECT': {
       const state = await connect();
+      // T49 登录过期自动重连（2026-12-13）：授权页关闭后把用户送回发起连接的标签页（面板所在页）
+      const tabId = (sender as { tab?: { id?: number } } | undefined)?.tab?.id;
+      if (typeof tabId === 'number') await browser.tabs.update(tabId, { active: true }).catch(() => {});
       return { ok: true, state };
     }
     case 'AR_GET_STATE': {
