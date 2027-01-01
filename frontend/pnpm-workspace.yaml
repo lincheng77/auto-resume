@@ -1,0 +1,9 @@
+packages:
+  - web
+  - extension
+
+onlyBuiltDependencies:
+  - esbuild
+
+ignoredBuiltDependencies:
+  - core-js

@@ -1,7 +1,7 @@
 {
-  "catalog_version": "1.3.22",
-  "updated_at": "2026-11-11",
-  "description": "auto-resume 字段目录 v1。唯一字段定义的权威来源；部署时同步至 field_definitions(scope=system)。「400+」口径说明：为竞品资料展开后的字段实例量级，非唯一字段定义数（P0 调研结论，底稿已清理）。",
+  "catalog_version": "1.3.31",
+  "updated_at": "2026-12-31",
+  "description": "auto-resume 字段目录 v1。API 直接读取 JSON，字段定义数量见 counts.unique_fields_total。",
   "conventions": {
     "field_defaults": {
       "control": "由 type 推导：string/enum→text 或 select，text→textarea，number/integer→number，date/date_month→date，boolean→select(是/否)，region→cascader，multi_*→multiselect",
@@ -10,7 +10,7 @@
       "derivation": null,
       "null_semantics": "unknown",
       "allows_present": false,
-      "aliases_note": "label 本身作为隐式别名；aliases 列出额外叫法"
+      "aliases_note": "label 为标准名称。aliases 收录通用叫法。section_aliases 仅在已确定的同区段内匹配字段标签。"
     },
     "types": {
       "string": "单行文本",
@@ -107,7 +107,9 @@
           "aliases": [
             "电子邮箱",
             "E-mail",
-            "邮件"
+            "邮件",
+            "电子邮件",
+            "Email"
           ]
         },
         {
@@ -245,7 +247,10 @@
             "居住地",
             "目前所在地",
             "现居住城市",
-            "居住地址"
+            "居住地址",
+            "目前居住地",
+            "现居地",
+            "当前居住地"
           ]
         },
         {
@@ -274,8 +279,25 @@
           "label": "籍贯",
           "type": "region",
           "aliases": [
-            "籍贯（省市）",
-            "出生地"
+            "籍贯（省市）"
+          ]
+        },
+        {
+          "key": "basics.birth_region",
+          "label": "出生地",
+          "type": "region",
+          "sensitive": true,
+          "aliases": [
+            "出生地点（省市区）"
+          ]
+        },
+        {
+          "key": "basics.pre_exam_hukou_region",
+          "label": "高考前户口所在地",
+          "type": "region",
+          "sensitive": true,
+          "aliases": [
+            "高考前户籍所在地"
           ]
         },
         {
@@ -296,6 +318,17 @@
             "家庭户口",
             "集体户口"
           ]
+        },
+        {
+          "key": "basics.is_collective_hukou",
+          "label": "是否为集体户口",
+          "type": "boolean",
+          "aliases": [
+            "是否集体户口",
+            "是否为集体户",
+            "是否属于集体户口"
+          ],
+          "description": "优先使用本人填写的答案。未填时仅按明确的集体户或家庭户判断。"
         },
         {
           "key": "basics.hukou_region",
@@ -423,7 +456,33 @@
           "unit": "年",
           "constraints": {
             "min": 0
-          }
+          },
+          "aliases": [
+            "实际工作年限",
+            "累计工作年限",
+            "累计工作年数"
+          ]
+        },
+        {
+          "key": "basics.first_work_date",
+          "label": "首次参加工作日期",
+          "type": "date",
+          "section_aliases": [
+            "参加工作日期",
+            "参加工作时间"
+          ],
+          "description": "本人确认的首次正式参加工作日期。工作记录可能不完整，不从工龄、毕业时间或某段入职时间自动推断。"
+        },
+        {
+          "key": "basics.has_work_experience",
+          "label": "是否有工作经验",
+          "type": "boolean",
+          "aliases": [
+            "有无工作经验",
+            "是否具备工作经验",
+            "是否有正式工作经历"
+          ],
+          "description": "仅指工作，实习不计。未填时根据工作记录或正数工作年限判断，缺少依据时保留为空。"
         },
         {
           "key": "basics.last_company",
@@ -528,7 +587,10 @@
           "aliases": [
             "紧急联系电话",
             "紧急联系手机",
-            "紧急联系人手机号码"
+            "紧急联系人手机号码",
+            "紧急联系方式",
+            "紧急联系人联系方式",
+            "紧急联系人手机号"
           ]
         },
         {
@@ -684,6 +746,9 @@
           "type": "text",
           "aliases": [
             "个人特长"
+          ],
+          "section_aliases": [
+            "特长"
           ]
         },
         {
@@ -753,6 +818,29 @@
             "是否取得境外长期居留许可（不包括留学签证）"
           ],
           "description": "是否取得境外长期居留许可（不包括留学签证）；留学签证不算"
+        },
+        {
+          "key": "basics.awards_summary",
+          "label": "获奖情况汇总",
+          "type": "text",
+          "derivation": "summarize_awards",
+          "section_aliases": [
+            "奖惩情况",
+            "获奖情况",
+            "奖励情况"
+          ],
+          "description": "汇总具名获奖记录，不推断处分情况。"
+        },
+        {
+          "key": "basics.club_activities_summary",
+          "label": "社团活动汇总",
+          "type": "text",
+          "derivation": "summarize_club_activities",
+          "section_aliases": [
+            "社团活动",
+            "学生社团活动"
+          ],
+          "description": "按档案顺序汇总明确属于学生社团的校园经历。无符合条件的记录时留空。"
         }
       ]
     },
@@ -850,7 +938,15 @@
           "key": "intention.expected_salary_yearly",
           "label": "期望年薪",
           "type": "integer",
-          "unit": "元/年(税前)"
+          "unit": "元/年(税前)",
+          "aliases": [
+            "预期年薪",
+            "期望年收入",
+            "意向年薪"
+          ],
+          "section_aliases": [
+            "年薪"
+          ]
         },
         {
           "key": "intention.current_salary_monthly",
@@ -876,7 +972,8 @@
           ],
           "scope": "application",
           "aliases": [
-            "信息获取渠道"
+            "信息获取渠道",
+            "招聘信息来源渠道"
           ]
         },
         {
@@ -892,7 +989,8 @@
           "scope": "application",
           "aliases": [
             "是否接受岗位/城市调剂",
-            "是否接受职位调配"
+            "是否接受职位调配",
+            "是否服从调剂"
           ]
         }
       ],
@@ -912,6 +1010,10 @@
             "学校",
             "院校",
             "毕业院校"
+          ],
+          "section_aliases": [
+            "毕业学校",
+            "就读学校"
           ]
         },
         {
@@ -926,7 +1028,10 @@
             "硕士研究生",
             "博士研究生"
           ],
-          "required_for_completion": true
+          "required_for_completion": true,
+          "section_aliases": [
+            "学历层次"
+          ]
         },
         {
           "key": "education.is_upgrade_from_associate",
@@ -943,6 +1048,16 @@
           ]
         },
         {
+          "key": "education.position",
+          "label": "在校职务",
+          "type": "string",
+          "section_aliases": [
+            "担任职务",
+            "在校担任职务"
+          ],
+          "description": "本段就读期间担任的职务。仅取本条教育记录，不从其他经历推断。"
+        },
+        {
           "key": "education.major",
           "label": "专业",
           "type": "string",
@@ -952,13 +1067,25 @@
           ]
         },
         {
+          "key": "education.minor",
+          "label": "辅修专业",
+          "type": "string",
+          "aliases": [
+            "辅修专业名称"
+          ]
+        },
+        {
           "key": "education.grade_rank",
           "label": "年级排名",
           "type": "string",
           "aliases": [
             "年级排名（名次/总数）"
           ],
-          "description": "年级排名档位（如 前5%/前10%）；用户 2026-11-11 口径：硕士前5%、本科前10%"
+          "description": "年级排名档位（如 前5%/前10%）；用户 2026-11-11 口径：硕士前5%、本科前10%",
+          "section_aliases": [
+            "学习成绩排名",
+            "学业成绩排名"
+          ]
         },
         {
           "key": "education.major_category",
@@ -1079,6 +1206,9 @@
             "学士",
             "硕士",
             "博士"
+          ],
+          "section_aliases": [
+            "最高学位"
           ]
         },
         {
@@ -1110,6 +1240,9 @@
           "aliases": [
             "学习形式",
             "学习形式（全日制/非全日制）"
+          ],
+          "section_aliases": [
+            "学习方式"
           ]
         },
         {
@@ -1196,6 +1329,10 @@
           "description": "名次/总人数，如 5/49",
           "aliases": [
             "班级排名(名次/总数)"
+          ],
+          "section_aliases": [
+            "学习成绩排名",
+            "学业成绩排名"
           ]
         },
         {
@@ -1212,7 +1349,11 @@
           "key": "education.major_rank",
           "label": "专业排名",
           "type": "string",
-          "description": "名次/总人数"
+          "description": "名次/总人数",
+          "section_aliases": [
+            "学习成绩排名",
+            "学业成绩排名"
+          ]
         },
         {
           "key": "education.major_rank_percent",
@@ -1316,6 +1457,18 @@
           "description": "申请级闸门题：由教育记录派生——任一记录 is_overseas_study/is_overseas_school/is_overseas 为真→是，全部缺失或假→否。与 is_overseas_study 的记录级「本段」口径区分（本字段为申请级汇总）。资料派生不编造。"
         },
         {
+          "key": "education.overseas_work_study",
+          "label": "海外工作/学习经历",
+          "type": "text",
+          "section_aliases": [
+            "海外工作或学习经历",
+            "境外工作/学习经历",
+            "境外工作或学习经历",
+            "海外学习及工作经历"
+          ],
+          "description": "只描述本段教育期间的海外工作或学习经历。确实没有时可填写“无”，留空表示尚未提供。"
+        },
+        {
           "key": "education.education_description",
           "label": "教育经历描述",
           "type": "text",
@@ -1336,6 +1489,10 @@
           "aliases": [
             "专业课程",
             "课程"
+          ],
+          "section_aliases": [
+            "主修课程及成绩",
+            "主要课程及成绩"
           ]
         },
         {
@@ -1431,6 +1588,10 @@
           "aliases": [
             "所属部门",
             "所在部门"
+          ],
+          "section_aliases": [
+            "工作部门",
+            "任职部门"
           ]
         },
         {
@@ -1443,6 +1604,11 @@
             "岗位",
             "职位名称",
             "职务名称"
+          ],
+          "section_aliases": [
+            "工作职位",
+            "工作岗位",
+            "工作职务"
           ]
         },
         {
@@ -1459,6 +1625,9 @@
           "aliases": [
             "开始时间",
             "参加工作时间"
+          ],
+          "section_aliases": [
+            "工作开始日期"
           ]
         },
         {
@@ -1468,6 +1637,9 @@
           "allows_present": true,
           "aliases": [
             "结束时间"
+          ],
+          "section_aliases": [
+            "工作结束日期"
           ]
         },
         {
@@ -1510,6 +1682,16 @@
             "工作性质",
             "经历类别"
           ]
+        },
+        {
+          "key": "work.social_insurance_paid",
+          "label": "工作期间是否缴纳社保",
+          "type": "boolean",
+          "section_aliases": [
+            "是否缴纳社保",
+            "是否缴纳社会保险"
+          ],
+          "description": "仅记录这段工作期间的社保缴纳情况。未知可留空，不能从工作性质、公司或任职日期推断。"
         },
         {
           "key": "work.annual_salary",
@@ -1617,6 +1799,10 @@
           "type": "string",
           "aliases": [
             "所在部门"
+          ],
+          "section_aliases": [
+            "实习部门",
+            "实习所在部门"
           ]
         },
         {
@@ -1896,6 +2082,12 @@
           ]
         },
         {
+          "key": "campus.is_club",
+          "label": "是否属于学生社团",
+          "type": "boolean",
+          "description": "选是时纳入社团活动，选否时排除。未填写时仅识别组织名称中的明确社团标识。"
+        },
+        {
           "key": "campus.org_level",
           "label": "组织级别",
           "type": "enum",
@@ -2083,6 +2275,10 @@
           "required_for_completion": true,
           "aliases": [
             "资格证书"
+          ],
+          "section_aliases": [
+            "职称/资格证书",
+            "资格证书/职称"
           ]
         },
         {
@@ -2130,7 +2326,25 @@
           "key": "certificates.description",
           "label": "证书说明",
           "type": "text",
-          "null_semantics": "unknown"
+          "null_semantics": "unknown",
+          "section_aliases": [
+            "备注"
+          ]
+        },
+        {
+          "key": "certificates.passed_subjects",
+          "label": "通过科目",
+          "type": "text",
+          "section_aliases": [
+            "已通过科目"
+          ]
+        },
+        {
+          "key": "certificates.named_note",
+          "label": "证书名称及说明",
+          "type": "text",
+          "derivation": "certificate_note",
+          "description": "站点要求将未列出的证书名称写入备注时使用。"
         }
       ]
     },
@@ -2211,6 +2425,18 @@
           "label": "备注",
           "type": "text",
           "null_semantics": "unknown"
+        },
+        {
+          "key": "language.exam_result",
+          "label": "语言考试及成绩",
+          "type": "string",
+          "derivation": "language_exam_result",
+          "section_aliases": [
+            "英语水平",
+            "其他外语",
+            "外语水平"
+          ],
+          "description": "只使用同一条语言记录的语种、考试和总分。"
         }
       ]
     },
@@ -2250,6 +2476,10 @@
           "aliases": [
             "关系",
             "请选择主要家庭成员"
+          ],
+          "section_aliases": [
+            "称谓",
+            "亲属关系"
           ]
         },
         {
@@ -2260,7 +2490,10 @@
             "男",
             "女"
           ],
-          "sensitive": true
+          "sensitive": true,
+          "section_aliases": [
+            "性别"
+          ]
         },
         {
           "key": "family.education",
@@ -2300,13 +2533,20 @@
           "type": "integer",
           "unit": "岁",
           "derivation": "derive_age_from_birthdate",
-          "sensitive": true
+          "sensitive": true,
+          "section_aliases": [
+            "年龄"
+          ]
         },
         {
           "key": "family.phone",
           "label": "成员联系电话",
           "type": "string",
-          "sensitive": true
+          "sensitive": true,
+          "section_aliases": [
+            "联系电话",
+            "手机号"
+          ]
         },
         {
           "key": "family.employer",
@@ -2325,6 +2565,9 @@
           "aliases": [
             "职位",
             "工作职务"
+          ],
+          "section_aliases": [
+            "职务"
           ]
         },
         {
@@ -2337,7 +2580,10 @@
             "群众",
             "民主党派"
           ],
-          "sensitive": true
+          "sensitive": true,
+          "section_aliases": [
+            "政治面貌"
+          ]
         },
         {
           "key": "family.residence_region",
@@ -2696,19 +2942,19 @@
   "counts": {
     "sections": 16,
     "repeatable_sections": 14,
-    "unique_fields_total": 279,
+    "unique_fields_total": 294,
     "by_section": {
-      "basics": 75,
+      "basics": 82,
       "intention": 15,
-      "education": 50,
-      "work": 21,
+      "education": 53,
+      "work": 22,
       "internship": 18,
       "project": 16,
-      "campus": 8,
+      "campus": 9,
       "social_practice": 8,
       "skills": 4,
-      "certificates": 8,
-      "language": 7,
+      "certificates": 10,
+      "language": 8,
       "family": 13,
       "awards": 9,
       "patents": 7,

@@ -19,3 +19,4 @@ backups/
 .zcode/
 .idea/
 .vscode/
+docker/.env.tmp.*

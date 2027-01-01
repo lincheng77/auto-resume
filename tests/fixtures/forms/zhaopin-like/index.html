@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>网申表填写（智联 Element Plus + s-cascader 风格夹具）</title>
 <script>
-  // 智联表单页 URL 模拟：适配器 detect 要求 pathname 以 /scrd/resume 开头（docs/adapter-zhaopin-campus.md §1）。
+  // 智联表单页 URL 模拟：适配器 detect 要求 pathname 以 /scrd/resume 开头（docs/pipeline-spec.md §4）。
   // 夹具从 /fixtures/forms/zhaopin-like/ 服务，这里用 replaceState 把地址换成智联网申路径；
   // 仅改地址栏不同步请求，刷新会 404 属预期（再从 /fixtures/ 入口进入即可）。file:// 打开时跳过。
   try {
@@ -200,7 +200,7 @@
           </div>
           <div class="el-form-item form-actions">
             <div class="el-form-item__content">
-              <!-- 红线：插件/驱动绝不点击以下按钮；保存由用户手动确认（adapter-zhaopin-campus.md §6.4） -->
+              <!-- 解析期间不操作保存或取消。执行后的保存条件见 docs/pipeline-spec.md §5。 -->
               <button type="button" id="save-btn" data-role="save" class="el-button el-button--primary">保 存</button>
               <button type="button" id="cancel-btn" data-role="cancel" class="el-button">取 消</button>
             </div>

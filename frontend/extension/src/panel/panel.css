@@ -1,0 +1,898 @@
+/* 面板样式：注入在 Shadow Root 内，与页面样式完全隔离。
+   所有选择器都挂在宿主根节点 .ar-root 下，避免污染也避免被污染。 */
+
+.ar-shell {
+  all: initial;
+  font-family: 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #1f2329;
+}
+
+.ar-shell * {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+}
+
+/* ---------- 悬浮球 ---------- */
+
+.ar-ball {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483646;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: none;
+  background: #1f2d3d;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(31, 45, 61, 0.35);
+  transition: transform 0.15s ease;
+}
+
+.ar-ball:hover {
+  transform: scale(1.06);
+}
+
+/* ---------- 面板 ---------- */
+
+.ar-panel {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483647;
+  width: 380px;
+  max-width: calc(100vw - 24px);
+  max-height: 72vh;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border: 1px solid #e5e6eb;
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(31, 45, 61, 0.22);
+  overflow: hidden;
+}
+
+/* 顶部高度拖拽把手（2026-11-30 用户需求：面板上下长度可调） */
+.ar-resize-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.ar-resize-grip {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: #e5e6eb;
+}
+
+.ar-resize-handle:hover .ar-resize-grip,
+.ar-resize-handle:active .ar-resize-grip {
+  background: #165dff;
+}
+
+.ar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #f0f1f3;
+  background: #f7f8fa;
+}
+
+.ar-title {
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ar-time {
+  margin-left: 6px;
+  font-weight: 400;
+  font-size: 11px;
+  color: #86909c;
+}
+
+.ar-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ar-btn {
+  border: 1px solid #d0d3d9;
+  background: #fff;
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ar-btn:hover:not(:disabled) {
+  border-color: #1f2d3d;
+}
+
+.ar-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.ar-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: #4e5969;
+}
+
+.ar-error {
+  padding: 10px 12px;
+  color: #b42318;
+  background: #fef3f2;
+  word-break: break-all;
+}
+
+/* ---------- 档案切换条 ---------- */
+
+.ar-profile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #f0f1f3;
+  background: #fbfcfd;
+}
+
+.ar-profile-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #4e5969;
+}
+
+.ar-bind-pre {
+  margin: 10px 12px 0;
+  padding: 6px 0 2px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid #f0f1f3;
+}
+
+.ar-bind-pre .ar-profile-label {
+  flex-shrink: 0;
+}
+
+.ar-bind-pre .ar-select {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 预选记录的「建议依据」（紧随其下的说明行；用户改选后不显示） */
+.ar-bind-basis-pre {
+  margin: 2px 12px 0;
+}
+
+.ar-profile .ar-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.ar-loading {
+  padding: 16px 12px;
+  color: #86909c;
+}
+
+.ar-meta {
+  padding: 8px 12px 0;
+  font-size: 11px;
+  color: #86909c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ar-autonomous {
+  /* 2026-11-30 两个滚动合为一：本盒不再独立滚动，统一由 .ar-session-body 滚动 */
+  min-width: 0;
+  padding: 8px 12px;
+  color: #4e5969;
+}
+
+.ar-autonomous-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ar-guided-steps {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+  color: #86909c;
+}
+
+.ar-guided-steps [aria-current='step'] {
+  color: #165dff;
+  font-weight: 600;
+}
+
+/* ---------- 详情区分隔线 + 平铺滚动容器（2026-11-30 用户决策：解析与执行详情不再做折叠面板） ---------- */
+
+.ar-divider {
+  height: 1px;
+  margin: 8px 12px;
+  background: linear-gradient(to right, transparent, #e5e6eb 15%, #e5e6eb 85%, transparent);
+}
+
+/* 详情区滚动容器：面板 flex 列的弹性尾部；横向上与 .ar-autonomous 的 12px 内边距对齐由
+   各视图自带的行内边距负责（此前 diagnostics 卡片即无横向 padding） */
+.ar-session-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* 详情区平铺内容（无独立滚动，随 .ar-session-body 统一滚动） */
+.ar-details-body {
+  padding: 0 0 10px;
+}
+
+/* 会话控制条（解析/下一个大项/退出分步/停止）吸附顶部 */
+.ar-autonomous-actions {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: #fff;
+  margin: 0 0 4px;
+  padding: 8px 12px 6px;
+  box-shadow: 0 4px 6px rgba(31, 45, 61, 0.05);
+}
+
+.ar-autonomous-actions .ar-btn {
+  flex: 0 0 auto;
+  align-self: flex-start;
+}
+
+.ar-autonomous-status {
+  margin: 6px 0;
+  max-height: 72px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.ar-stats {
+  display: flex;
+  gap: 14px;
+  padding: 6px 12px;
+  color: #4e5969;
+}
+
+.ar-stats b {
+  color: #1f2329;
+  font-weight: 600;
+}
+
+.ar-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 12px 8px;
+}
+
+.ar-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #f2f3f5;
+  color: #4e5969;
+  font-size: 11px;
+}
+
+/* ---------- 字段列表 ---------- */
+
+.ar-list {
+  flex: 1;
+  overflow-y: auto;
+  border-top: 1px solid #f0f1f3;
+}
+
+.ar-field {
+  padding: 7px 12px;
+  border-bottom: 1px solid #f5f6f7;
+}
+
+.ar-field-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ar-label {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* flex 行内（ar-check）标签可收缩省略，不再把值列挤窄（面板挤压修复） */
+.ar-check .ar-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.ar-req {
+  color: #d92d20;
+  font-style: normal;
+  font-weight: 700;
+  margin-left: 2px;
+}
+
+.ar-req-low {
+  color: #dc8f0f;
+}
+
+.ar-type {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #4e5969;
+  background: #f2f3f5;
+  border-radius: 4px;
+  padding: 0 6px;
+}
+
+.ar-field-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.ar-tag {
+  font-size: 11px;
+  color: #4e5969;
+  background: #f7f8fa;
+  border: 1px solid #eceef1;
+  border-radius: 4px;
+  padding: 0 5px;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ar-tag-group {
+  color: #175cd3;
+  border-color: #d4e4fb;
+  background: #f2f7fe;
+}
+
+.ar-value {
+  color: #067647;
+}
+
+.ar-empty {
+  color: #b8bcc4;
+}
+
+.ar-foot {
+  padding: 6px 12px;
+  border-top: 1px solid #f0f1f3;
+  color: #98a2b3;
+  font-size: 11px;
+  background: #fafbfc;
+}
+
+/* 2026-11-30 用户反馈：操作按钮条常驻——吸附在详情区滚动容器底部，不用滚到最下面才出现 */
+.ar-foot-sticky {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  box-shadow: 0 -4px 8px rgba(31, 45, 61, 0.05);
+}
+
+/* ---------- P2.2：授权引导 / 三步流 ---------- */
+
+.ar-auth {
+  padding: 18px 16px;
+  text-align: center;
+}
+
+.ar-auth-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.ar-auth-sub {
+  color: #646a73;
+  margin-bottom: 14px;
+}
+
+.ar-auth-hint {
+  margin-top: 12px;
+  color: #8f959e;
+  font-size: 11px;
+}
+
+.ar-btn-primary {
+  background: #2f66f6;
+  border-color: #2f66f6;
+  color: #fff;
+}
+
+.ar-btn-primary:hover:not(:disabled) {
+  background: #2557d6;
+}
+
+.ar-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ar-foot-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ar-foot-note {
+  color: #8f959e;
+  font-size: 11px;
+}
+
+.ar-stat-ok b {
+  color: #1f9254;
+}
+
+.ar-stat-warn b {
+  color: #d46b08;
+}
+
+.ar-warn {
+  margin: 4px 12px 0;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: #fff7e8;
+  color: #874d00;
+  font-size: 11px;
+}
+
+/* ---------- 流水线进度卡（任务书 目标1）：竖排步骤时间线，浅色紧凑卡 ---------- */
+
+.ar-progress {
+  margin: 4px 12px 0;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: #f2f7fe;
+  border: 1px solid #d4e4fb;
+  font-size: 11px;
+}
+
+.ar-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.7;
+  min-width: 0;
+}
+
+/* 「解析与匹配」分组框：解析表单/能力探查/标记字段/智能匹配四小步框在一起（2026-11-30 用户反馈） */
+.ar-progress-group {
+  margin: 3px 0;
+  padding: 2px 6px 3px 6px;
+  border: 1px solid #9cc2fb;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.ar-progress-group-name {
+  font-weight: 600;
+  color: #165dff;
+}
+
+.ar-progress-sub {
+  padding-left: 18px;
+  color: #4e5969;
+  position: relative;
+}
+
+.ar-progress-sub::before {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: -2px;
+  bottom: -2px;
+  width: 1px;
+  background: #d4e4fb;
+}
+
+.ar-progress-dot {
+  flex-shrink: 0;
+  width: 12px;
+  text-align: center;
+}
+
+.ar-progress-name {
+  flex-shrink: 0;
+}
+
+/* done：✓ 绿 */
+.ar-progress-done .ar-progress-dot {
+  color: #1f9254;
+}
+
+.ar-progress-done .ar-progress-name {
+  color: #4e5969;
+}
+
+/* current：⋯ 蓝 + 详情 */
+.ar-progress-current .ar-progress-dot {
+  color: #2f66f6;
+}
+
+.ar-progress-current .ar-progress-name {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.ar-progress-detail {
+  margin-left: auto;
+  color: #2f66f6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* pending：○ 灰 */
+.ar-progress-pending .ar-progress-dot {
+  color: #b8bcc4;
+}
+
+.ar-progress-pending .ar-progress-name {
+  color: #8f959e;
+}
+
+.ar-plan-item {
+  padding: 4px 0;
+}
+
+.ar-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.ar-check input[type='checkbox'],
+.ar-radio input[type='radio'] {
+  flex-shrink: 0;
+  accent-color: #2f66f6;
+}
+
+.ar-plan-value {
+  margin-left: auto;
+  color: #1f9254;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+  flex-shrink: 0;
+}
+
+.ar-tag-override {
+  color: #d46b08;
+  background: #fff3ea;
+  font-style: normal;
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+.ar-tag-low {
+  color: #8f959e;
+  background: #f2f3f5;
+}
+
+.ar-input {
+  margin-top: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid #cdd2da;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.ar-input:focus {
+  outline: none;
+  border-color: #2f66f6;
+}
+
+.ar-radios {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ar-radio {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #383a42;
+}
+
+.ar-radio code {
+  background: #f2f3f5;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+.ar-miss-reason {
+  color: #646a73;
+  font-size: 11px;
+}
+
+.ar-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 2px;
+  background: #bbb;
+}
+
+.ar-dot-filled {
+  background: #1f9254;
+}
+
+.ar-dot-skipped {
+  background: #8f959e;
+}
+
+.ar-dot-failed {
+  background: #d92d20;
+}
+
+.ar-dot-stale {
+  background: #d46b08;
+}
+
+.ar-foot code,
+.ar-meta code {
+  background: #f2f3f5;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 11px;
+}
+
+/* ---------- P2.3：重复组绑定区 / 现场补录 / 待重新匹配 ---------- */
+
+.ar-bind {
+  padding: 7px 12px;
+  border-bottom: 1px solid #f5f6f7;
+  background: #fbfcff;
+}
+
+.ar-sec-title {
+  font-weight: 600;
+  font-size: 11px;
+  color: #4e5969;
+  margin-bottom: 5px;
+}
+
+.ar-bind-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.ar-bind-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #175cd3;
+}
+
+.ar-select {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid #cdd2da;
+  border-radius: 4px;
+  font-size: 12px;
+  background: #fff;
+}
+
+.ar-select:focus {
+  outline: none;
+  border-color: #2f66f6;
+}
+
+.ar-bind-basis {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #8f959e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ar-tag-dirty {
+  color: #d46b08;
+  background: #fff7e8;
+  border-color: #f5d9a8;
+}
+
+.ar-missing-edit {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* T48：未匹配到资料字段的标签——「指定对应的简历字段」下拉（整行，位于补录输入框上方） */
+.ar-map-select {
+  margin-top: 6px;
+  width: 100%;
+  flex: none;
+  color: #175cd3;
+}
+
+.ar-missing-edit .ar-input {
+  margin-top: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+.ar-missing-edit .ar-radio {
+  flex-shrink: 0;
+}
+
+/* P4.4：自动保存状态条 */
+.ar-save-status {
+  margin: 8px 12px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ar-save-saving { background: #eef4ff; color: #1d4ed8; }
+.ar-save-saved { background: #ecfdf3; color: #067647; }
+.ar-save-unsupported { background: #f4f5f7; color: #475467; }
+.ar-save-failed { background: #fff4ec; color: #b54708; }
+
+/* 各站点共用单列模块导航，方案和长列表共用面板现有的一个滚动区。 */
+.ar-panel.ar-job51-panel {
+  width: 416px;
+  max-height: calc(100vh - 32px) !important;
+  border-radius: 14px;
+}
+.ar-job51-panel .ar-session-body { max-height: min(68vh, 690px); overscroll-behavior: contain; }
+.ar-jobs { padding: 12px 14px; font-size: 13px; color: #26364a; }
+.ar-jobs-top, .ar-jobs-list li, .ar-jobs-bottom { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ar-jobs-top b { background: #fff0df; color: #a0440b; font-weight: 700; border-radius: 6px; padding: 3px 7px; }
+.ar-jobs-top strong { flex: 1; font-weight: 650; font-size: 14px; }
+.ar-jobs p, .ar-jobs-top span, .ar-jobs-list li > span, .ar-jobs-bottom span { color: #586a80; font-size: 12px; }
+.ar-jobs p { margin-top: 6px; line-height: 1.65; }
+.ar-jobs-list { list-style: none; margin: 10px 0 4px; }
+.ar-jobs-list li { border-top: 1px solid #e9edf3; padding: 5px 0; min-height: 39px; }
+.ar-jobs-list li:hover { background: #f6f9fc; }
+.ar-jobs-name, .ar-jobs-use, .ar-jobs-link {
+  cursor: pointer; border: none; border-radius: 6px; padding: 5px 9px; line-height: 1.4;
+  font-size: 12px; font-weight: 550; color: #1559a6; background: #edf4ff;
+}
+.ar-jobs-name { font-size: 13px; text-align: left; flex: 1; padding-left: 2px; color: #1e3148; background: transparent; }
+.ar-jobs-name:hover { color: #1559a6; }
+.ar-jobs-use { background: #096c61; color: #fff; }
+.ar-jobs-warning { display: inline-block; margin-left: 5px; color: #984200; font-weight: bold; background: #ffedcc; width: 15px; line-height: 15px; text-align: center; border-radius: 50%; }
+.ar-jobs label, .ar-jobs summary { display: block; margin: 10px 0 5px; font-weight: 550; }
+.ar-jobs summary { display: list-item; color: #914216; cursor: pointer; }
+.ar-jobs details ul { padding-left: 18px; font-size: 12px; line-height: 1.7; }
+.ar-jobs .ar-select, .ar-jobs .ar-jobs-start { width: 100%; }
+.ar-jobs .ar-jobs-start { margin-top: 12px; padding: 8px; }
+.ar-jobs-bottom { justify-content: space-between; padding-top: 10px; border-top: 1px solid #e9edf3; }
+.ar-jobs button:disabled { opacity: .55; cursor: not-allowed; }
+.ar-jobs-preview { font-size: 12px; line-height: 1.6; margin: 4px 0 4px 20px; }
+.ar-jobs-preview summary { color: #1559a6; cursor: pointer; }
+.ar-jobs-preview div { white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 0; }
+.ar-jobs .ar-skill-skip { display: flex; gap: 6px; align-items: center; cursor: pointer; margin: 0 0 4px; }
+.ar-skill-skip input { accent-color: #096c61; }
+.ar-skill-menu { margin-top: 8px; color: #3d566e; font-size: 12px; overflow-wrap: anywhere; }
+.ar-skill-menu summary { cursor: pointer; }
+.ar-skill-menu p:last-child { max-height: 112px; overflow-y: auto; }
+.ar-skill-probe, .ar-skill-components { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ar-skill-probe { margin-top: 8px; color: #52627a; font-size: 12px; }
+.ar-skill-components { padding: 4px 0 6px 26px; }
+.ar-skill-components [aria-pressed=true] { background: #e8f7f3; color: #096c61; }
+.ar-skills-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
+.ar-skills-tools strong { flex: 1; color: #096c61; }
+.ar-skills-tools .ar-jobs-link { padding: 4px 7px; }
+.ar-jobs .ar-skill-row { display: flex; margin: 0; padding: 7px 4px; align-items: center; gap: 8px; border-bottom: 1px solid #e9edf3; cursor: pointer; }
+.ar-skill-row input { flex: none; accent-color: #096c61; }
+.ar-skill-row span:first-of-type { flex: 1; overflow-wrap: anywhere; }
+.ar-skill-row span:last-of-type { max-width: 40%; overflow-wrap: anywhere; text-align: right; color: #52627a; font-size: 12px; }
+.ar-skill-row small, .ar-jobs .ar-skill-note { color: #914216; font-size: 12px; }
+.ar-skill-update small { color: #ab5404; font-weight: 600; }
+.ar-skill-update span:last-of-type { color: #724316; font-weight: 600; }
+.ar-skill-update:has(input:checked) { background: #fff4e5; }
+.ar-skill-current { background: #e8f7f3; }
+.ar-skill-locked, .ar-skill-locked small { color: #637689; }
+.ar-skill-actions { position: sticky; bottom: 0; background: white; padding: 6px 0 10px; border-top: 1px solid #e1e8ef; }
+.ar-skill-actions [role=status] { font-weight: 550; overflow-wrap: anywhere; }
+.ar-target { margin: 10px 0; padding: 10px; border-radius: 8px; background: #f5f8fc; }
+.ar-target p:first-child { margin-top: 0; }
+.ar-target .ar-target-current { color: #096c61; font-weight: 600; overflow-wrap: anywhere; }
+.ar-target .ar-target-notice { color: #984200; }
+.ar-target-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.ar-target-actions:not(:empty) { margin-top: 7px; }
+.ar-target-actions button { flex: 1; }
+.ar-target-actions .ar-jobs-record { flex: 0 0 100%; min-width: 0; }
+.ar-target-actions button:disabled { opacity: .55; cursor: default; }
+.ar-jobs-record {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  text-align: left; font-size: 12px; line-height: 1.5; padding: 6px 9px; cursor: pointer;
+  border: 1px solid #e1eaf6; border-radius: 6px; background: #fff; color: #26364a;
+}
+.ar-jobs-record span { overflow-wrap: anywhere; }
+.ar-record-heading { display: flex; align-items: center; gap: 10px; }
+.ar-record-heading p { flex: 1; min-width: 0; }
+.ar-record-picker .ar-jobs-record b, .ar-btn-switch {
+  color: #1559a6; background: #e7f1ff; border: 1px solid #b8d4f8;
+  border-radius: 6px; padding: 4px 9px; font-weight: 600;
+}
+.ar-record-picker .ar-jobs-record[aria-pressed="true"] {
+  background: #e8f7f3; border-color: #6cbfb0; color: #075e53; opacity: 1;
+}
+.ar-record-picker .ar-jobs-record[aria-pressed="true"] b {
+  background: #096c61; border-color: #096c61; color: white;
+}
+.ar-btn-switch:hover:not(:disabled) { background: #d9eaff; border-color: #6197e2; }
+.ar-switch-next { padding: 6px 16px; font-weight: 600; }
+.ar-record-picker button:focus-visible, .ar-btn-switch:focus-visible, .ar-switch-next:focus-visible {
+  outline: 2px solid #2557d6; outline-offset: 2px;
+}
+.ar-jobs-record b { flex-shrink: 0; color: #1559a6; font-weight: 550; }
+.ar-jobs-record:hover, .ar-jobs-record:focus-visible, .ar-jobs-link[aria-expanded="true"] { background: #e7f1ff; }
+.ar-jobs .ar-member-note { flex-basis: 100%; color: #465971; margin: 0 0 4px; line-height: 1.55; }
+.ar-assist { margin: 8px 12px 14px; padding: 12px; border: 1px solid #cacde9; border-radius: 10px; background: #f8f8ff; color: #292948; font-size: 13px; }
+.ar-assist header { display: flex; align-items: center; justify-content: space-between; }
+.ar-assist p, .ar-assist-note { margin: 8px 0; font-size: 12px; line-height: 1.55; color: #515775; }
+.ar-assist-note { margin: 8px 14px; }
+.ar-assist-row { border-top: 1px solid #e2e5f4; padding: 7px 0; }
+.ar-assist-row small { color: #616a85; }
+.ar-assist-row label { display: block; padding: 3px 0; overflow-wrap: anywhere; }
+.ar-assist-row label + label { padding-left: 20px; font-size: 12px; color: #514795; }
+.ar-assist-row input { accent-color: #564baf; vertical-align: middle; }
+.ar-assist .ar-btn { margin: 3px 2px 0 0; }
+.ar-btn.ar-btn-assist, .ar-tag.ar-tag-ai { background: #efedff; color: #493e9c; border-color: #cac4f9; }
+.ar-btn.ar-btn-assist:hover:not(:disabled) { background: #dfdcff; }
+.ar-job51-panel .ar-foot-actions { flex-wrap: wrap; gap: 5px; }
+.ar-certs { border-top: 1px solid #e2e8f0; margin-top: 12px; }
+.ar-certs > b { display: block; margin: 12px 0 4px; color: #304962; }
+.ar-certs .ar-skill-actions { margin-top: 8px; }

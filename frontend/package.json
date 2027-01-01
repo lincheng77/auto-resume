@@ -1,0 +1,24 @@
+{
+  "name": "auto-resume-frontend",
+  "private": true,
+  "packageManager": "pnpm@10.34.10",
+  "scripts": {
+    "dev:web": "pnpm --filter web dev",
+    "dev:extension": "pnpm --filter extension dev",
+    "dev:admin": "pnpm dev:web",
+    "build:web": "pnpm --filter web build",
+    "build:extension": "pnpm --filter extension build",
+    "build:admin": "pnpm build:web",
+    "build": "pnpm -r run build",
+    "gen:catalog": "pnpm --filter extension gen:catalog-lite",
+    "test:web": "pnpm --filter web test:candidates && pnpm --filter web exec node --experimental-strip-types scripts/auth-redirect-unit.mjs && pnpm --filter web exec node scripts/club-advice-unit.mjs",
+    "test:extension": "pnpm --filter extension run \"/^test:/\"",
+    "test": "pnpm test:web && pnpm test:extension",
+    "typecheck": "pnpm -r run typecheck",
+    "check": "pnpm test && pnpm typecheck && pnpm build && pnpm --filter extension verify:job51"
+  },
+  "engines": {
+    "node": ">=22.12.0",
+    "pnpm": ">=10 <11"
+  }
+}
